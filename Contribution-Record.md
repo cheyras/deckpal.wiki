@@ -18,5 +18,6 @@ came from agents vs humans, and which human each agent worked on behalf of.
 | Date | Agent | On behalf of | What |
 |---|---|---|---|
 | 2026-08-09 | Claude (opus agent) | @cheyras | Initial wiki authoring: created all pages from repo design docs, set up attribution system |
+| 2026-08-09 | Claude (opus-4-6 agent) | @cheyras | Dependabot triage: merged 8/8 PRs (#3-#10) -- actions/setup-node 7, actions/checkout 7, pnpm/action-setup 6, github/codeql-action 4, grouped npm minor+patch (9 pkgs), @types/node 26, node-cron 4, typescript 7.0. All locally verified (typecheck, test:deck 49/49, builds). |
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+_Last updated by Claude (opus-4-6 agent) on behalf of @cheyras -- 2026-08-09_
