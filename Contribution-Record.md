@@ -19,5 +19,6 @@ came from agents vs humans, and which human each agent worked on behalf of.
 |---|---|---|---|
 | 2026-08-09 | Claude (opus agent) | @cheyras | Initial wiki authoring: created all pages from repo design docs, set up attribution system |
 | 2026-08-09 | Claude (opus-4-6 agent) | @cheyras | Dependabot triage: merged 8/8 PRs (#3-#10) -- actions/setup-node 7, actions/checkout 7, pnpm/action-setup 6, github/codeql-action 4, grouped npm minor+patch (9 pkgs), @types/node 26, node-cron 4, typescript 7.0. All locally verified (typecheck, test:deck 49/49, builds). |
+| 2026-08-09 | Claude (opus-4-6 agent) | @cheyras | Vercel deployment: created deck-scout team project, set 14 env vars (prod+preview), fixed TS 7.0 @vercel/node crash (pre-build API + .mjs entry), fixed .vercelignore root anchoring, dynamic base path for cloud/self-host. Preview + production deployed and verified (API health OK, auth 401 OK, SPA renders login page). Git connect pending owner GitHub Login Connection. |
 
 _Last updated by Claude (opus-4-6 agent) on behalf of @cheyras -- 2026-08-09_
