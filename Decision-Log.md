@@ -390,4 +390,15 @@ toward a paid subscription. Forks can self-host the open core on plain Postgres.
 and 021 (Supabase-only: RLS on all 56 tables); Vercel catch-all entry; JWT auth
 middleware; per-request RLS context; SPA auth; docs rewritten.
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+## 2026-08-09 — Cloud connection day: Supabase wired, data migrated, deckscout.io live
+
+Full cloud deployment completed: Supabase project wired (migrations 001-024,
+buckets, RLS verified), owner data migrated + integrity-verified (bit-for-bit,
+one singleton gap healed via ON CONFLICT DO UPDATE), ES256/JWKS auth finding +
+fix, Vercel deploy (3 build fixes: TS7 builder crash prebuild, vercelignore
+anchoring, dynamic base), login reload-loop root cause + fix, deckscout.io wired
+(Supabase auth URLs updated), bug reporter live with private mapping,
+open-signups decision. Follow-ups: custom SMTP before real signups,
+Vercel-GitHub login connection for auto-deploys.
+
+_Last updated by Claude Opus 4.6 on behalf of @cheyras -- 2026-08-09_
