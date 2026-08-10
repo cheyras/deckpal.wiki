@@ -401,4 +401,31 @@ anchoring, dynamic base), login reload-loop root cause + fix, deckscout.io wired
 open-signups decision. Follow-ups: custom SMTP before real signups,
 Vercel-GitHub login connection for auto-deploys.
 
-_Last updated by Claude Opus 4.6 on behalf of @cheyras -- 2026-08-09_
+
+
+## 2026-08-10 — The McDonald's mark was a trademark we drew ourselves (#15)
+
+The McDonald's Collection card on /series rendered a hand-authored SVG of the
+McDonald's Golden Arches in McDonald's brand yellow — app chrome reproducing a
+third-party corporate trademark, the same exposure the Poké Ball / POKÉMON
+wordmark icons were replaced for. It existed because **TCGdex publishes no logo
+for any of the twelve McDonald's Collection sets in any of its fourteen
+languages** (CDN 404s on `en|univ/mc/<set>/logo`), so `card_set.logo_url` is
+empty and the `rep` LATERAL left the series with no mark.
+
+The fallback ladder was walked and both rungs rejected on trademark grounds, not
+availability: pokemontcg.io's `mcd*` "logos" are byte-identical across nine sets
+and are McDonald's *corporate* logo used as a placeholder; Bulbagarden has
+genuine per-year product logos ("Match Battle" 2022, "Dragon Discovery" 2024)
+for two of twelve, under a fair-use trademark tag. **The line: a set's own logo
+as published by the catalog source is nominative use; the brand owner's
+corporate mark is not, however obtained.**
+
+Resolved with the real TCGdex set *symbol* (`univ/mc/2021swsh/symbol`, already
+warmed in both tiers with provenance) shown on the series card's white tile, a
+`rep`/`repHasLogo` change so logo-less series fall back to their rep set's
+symbol (Trainer kits benefits too; 17 logo-bearing series unchanged), and a
+typographic year tag (2011 … 2024) for the sets with no symbol. No image bytes
+added; `manifest:check` clean on both tiers.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-10_
