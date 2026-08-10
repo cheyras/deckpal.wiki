@@ -139,11 +139,52 @@ async function withUserContext(userId: string, fn: (client) => Promise<T>): Prom
 For catalog-only reads (search, series list without user progress): the service
 role is used (bypasses RLS, since catalog tables are world-readable).
 
-### The `defaultUserId()` replacement
+### Request identity — the one accessor
 
-The single-user choke point is replaced by extracting the user UUID from the
-verified JWT. Every route already passes `userId` as a parameter to SQL queries;
-the change is mechanical across ~40 call sites.
+**Correction (2026-08-10):** the original plan below (rewrite ~40 call sites to
+read `req.user!.id`) shipped and then had to be replaced — it is correct on
+cloud and silently `undefined` on self-host, where `authMiddleware` is
+deliberately a no-op (DECISIONS.md 2026-08-10, "One accessor for `who is the
+current user`"). `defaultUserId()` was never deleted; it became one branch
+behind a single seam, `apps/api/src/identity.ts`:
+
+```ts
+const userId = currentUserId(req);   // string, always — the only supported read
+```
+
+`resolveIdentity` (mounted once in `index.ts`, ahead of every user-scoped
+router) settles it per request:
+
+| | Cloud | Self-host |
+|---|---|---|
+| Credential present | JWT `sub`, or the personal access token's owner | same |
+| No credential | **401** — no fallback exists | the single local user (`defaultUserId()`) |
+
+The self-host branch is gated on *any* Supabase environment being absent
+(`SUPABASE_URL`, `SUPABASE_JWT_SECRET` **or** `SUPABASE_MODE`), so a
+half-configured cloud deployment fails closed instead of serving one tenant's
+rows to anonymous callers. `currentUserId()` returns `string` or throws — there
+is nothing for `!` to assert. A pure test (`__tests__/identity.test.ts`, run in
+CI via `test:auth`) exercises all branches without a database and fails if a
+route reaches for `req.user` directly again.
+
+### Anonymous identity (public catalog reads)
+
+Nine routes are readable without a session (see [§10, Public catalog
+browsing](#10-cloud-only-features-shipped-2026-08-10)): `resolveOptionalIdentity`
++ `optionalUserId()` is a second, explicit seam beside `currentUserId()` whose
+answer is `string | null`, where `null` means *settled: nobody* — distinct from
+*nobody has asked yet*, which still throws the loud 500 `currentUserId()`
+always threw. It is a separate function rather than a widened `currentUserId`
+on purpose: widening would make ~30 existing user-scoped call sites nullable,
+and a nullable user id inside a `WHERE` clause is exactly the bug this seam
+exists to prevent. The `null` is bound as a real SQL parameter
+(`ci.user_id = $2`), which evaluates to `UNKNOWN` for every row under
+three-valued logic — the anonymous result set is empty by the semantics of the
+language, not by an application-level filter someone could forget. Self-host
+never sets this branch: `optionalUserId()` always returns the single local
+user there, because the reverse proxy is the auth boundary and there is no
+signed-out state to model.
 
 ## 6. RLS schema model
 
@@ -197,6 +238,51 @@ service role and upserts the `image_asset` row with provenance. The contract is
 identical to the disk-based version: no direct writes to the bucket, every byte
 has an `image_asset` row. `provenance` is a required argument.
 
+**Per-tier metadata: `image_object` (added 2026-08-10, migration 025).**
+`image_asset` records an asset's *identity and provenance* — shared across
+tiers, because where the bytes originally came from does not change when you
+copy them. It does **not** record one physical copy: the disk cache and the
+Storage bucket can genuinely disagree in size, because TCGdex re-encodes
+between the day the disk cache was warmed and the day the bucket was filled
+(one measured example: `card:sv03.5-102:low` is 14,906 bytes on the Pi, 17,954
+in the bucket). `image_object` is a second table, one row per `(cache_key,
+tier)` with `tier IN ('disk','object')`, holding that specific copy's
+`byte_size`, `content_type` and storage `etag`. `image_object.cache_key` is a
+foreign key to `image_asset`, so a stored copy with no provenance record is
+unrepresentable, not merely discouraged. Each choke point writes only its own
+tier: `apps/images/src/store.ts` writes `tier='disk'`,
+`packages/storage/src/put-asset.ts` writes `tier='object'`.
+`manifest:check --object-store` reconciles the object tier against a real
+listing of the bucket — the first time B1 ("every byte has a row") is
+falsifiable on the cloud side rather than self-reported.
+
+### Cache-on-demand: the Vercel image function (added 2026-08-10)
+
+The cloud deployment does **not** eagerly mirror the ~1.9 GB image corpus into
+Supabase Storage. `/deckscout/images/*` is served by a serverless function
+(`api/images.mjs` → `apps/api/src/images/handler.ts`), routed **first** in
+`vercel.json`'s rewrites (ahead of `/api/(.*)` and the SPA catch-all):
+
+- **HIT** — the bucket already has the object → `302` to the public object URL
+  with `public, max-age=31536000, immutable`. Bytes are never proxied through
+  the function; the CDN caches the redirect.
+- **MISS** — read the `image_asset` row for that logical path, fetch the bytes
+  from its recorded `source_url`, write bytes + `image_object` row through the
+  `putAsset()` choke point, then `302`.
+- **FAIL** — no row, or upstream won't serve it → the same ~1 KB placeholder
+  WebP `apps/images` serves for cards, `404` for set imagery, both
+  `max-age=60` so they self-heal. An image URL never answers with HTML — that
+  invariant is what this function exists to restore: before it shipped, every
+  image URL on the cloud deployment fell through to the SPA's `index.html` and
+  served `200 text/html` as if it were a picture.
+
+Path validation (`parseImagePath()` in `@deckscout/storage`) is an allow-list
+regex with no separator character, so the parsed relative path — which becomes
+the Storage object key — cannot escape its subtree via `..` or percent-escape
+tricks. A full eager backfill of the disk cache remains available (the object
+key is the disk path verbatim) and is gated on the Supabase Pro tier (below);
+until then the bucket only ever holds what a real visitor actually requested.
+
 **CDN:** Supabase Storage includes a CDN. The SPA references Storage public URLs
 instead of relative paths. Image transforms (resize, format conversion) are
 available on Pro.
@@ -242,6 +328,33 @@ exactly 1 connection each. They run unchanged as GitHub Actions scheduled
 workflows with the Supabase connection string. Docker is available on GHA
 runners for the TCGdex catalog extraction.
 
+**Correction (2026-08-10):** the paragraph above describes the target, and it
+was not true in practice until this date. The `catalog` entry in
+`apps/sync/src/index.ts` was a logging stub and no GitHub Actions workflow
+called it, so the catalog snapshot rotted silently for 17 days — surfaced as a
+bug report (issue #21, a missing MEP promo) rather than a sync log, after which
+an audit found 102 cards genuinely absent from the app across six sets
+(DECISIONS.md 2026-08-10, "The catalog was never refreshed, and could not have
+been"). Re-running the import blind would also have failed outright: upstream
+had re-keyed four Trainer Gallery subsets without renaming them
+(`swsh9.5tg`→`swsh9tg` etc., colliding on a `UNIQUE` constraint) and retired
+variants kept their `sort_order` forever (colliding on commit, 5,081 rows
+across 77 sets). Both are now fixed in `apps/sync/src/catalog/import.ts`.
+
+`.github/workflows/catalog-refresh.yml` is the real, currently-live schedule:
+Sundays 04:30 UTC (`cron: '30 4 * * 0'`, matching `SCHEDULE.catalog`'s existing
+stub value) plus `workflow_dispatch` for "a set just dropped and I want it
+now". It calls `scripts/refresh-catalog.sh` rather than reimplementing the
+extraction, so the "never run the TCGdex API server" rule has one enforcement
+point; `PGPOOL_MAX=1`, one non-cancelling `concurrency` group, no
+`continue-on-error`. A set rename now fails the job **on purpose**, after the
+import has already committed — the catalog is correct at that point but the
+cached art is stranded under the old set id until an operator runs the printed
+`rekey:set` command, and a green run nobody reads is exactly how that would
+recur silently again. The repository secrets (`SUPABASE_DB_HOST/NAME/USER/
+PASSWORD`, taken from `.env.cloud`) must be added by the owner; the job fails
+fast on whichever is missing rather than timing out against `127.0.0.1`.
+
 ### Sync invariants
 
 - **Skip-if-unchanged** is the first step of every job, gated on the upstream's
@@ -270,26 +383,102 @@ Self-host deployments run 001-020 and skip 021+. Auth is handled by the reverse
 proxy. Images are served by `apps/images`. Sync jobs run via cron or any
 scheduler.
 
-## 10. What is parked and why
+## 10. Cloud-only features shipped 2026-08-10
 
-### Scanner (Wave 3)
+Everything in this section was listed as "parked" in an earlier draft of this
+page (Scanner, MCP server, both "Wave 3"). Both shipped on 2026-08-10, along
+with two more cloud-only features from the same day. Note that the repo's own
+canonical `ARCHITECTURE.md` §10, as of this writing, still describes the MCP
+server as parked -- that line is stale versus the code and versus
+`DECISIONS.md`; what follows here is verified against `apps/mcp/`,
+`apps/api/src/routes/`, `apps/api/src/scan/`, and the relevant migrations.
 
-The in-memory scanner loads ~23k 64-bit hashes into typed arrays and ranks them
-with 26 rotation/keystone probes per query. This is incompatible with serverless
-(no persistent memory, no ImageMagick for probe generation).
+### Card scanner -- unparked, matching in SQL
 
-**Future path:** Hamming distance in SQL. Supabase runs Postgres 15+, which has
-`bit_count()`. A single-probe query over 23k rows benchmarks at ~60ms -- well
-under 100ms. Multi-probe via a Postgres function + client-side WASM probe
-generation can recover most of the current ~99.6% accuracy. The `card_image_phash`
-table and data are preserved; only the query path changes.
+See [§12, Card scanner](#12-data-model) below for the full mechanism
+(`dhash8v3`, `card_image_phash`, threshold 9, 96.9% accuracy). The short
+version of why it was parked and how it got un-parked: the in-memory
+typed-array index really was incompatible with serverless, exactly as this
+page used to say -- but that was never what broke it in production. The hosted
+scanner matched *zero* cards because it shelled out to `magick`, and a Vercel
+function has no system ImageMagick (`spawn magick ENOENT` on every request,
+100% of the time, since the cloud pivot). Fixing the decoder (`sharp`, which
+ships prebuilt binaries for both deployments) forced a full re-index, because
+`sharp`'s hash differs from ImageMagick's by 0-9 bits -- most of a 9-bit
+threshold budget. See DECISIONS.md 2026-08-10, "The hosted card scanner
+matched nothing: it died at `spawn magick` (#20)".
 
-### MCP server (Wave 3)
+### MCP server -- multi-user, live at `/mcp`
 
-The MCP auth model (`x-brain-key` shared secret) is fundamentally single-user.
-Multi-user requires per-user PATs or Supabase JWT auth. The 21 existing tools
-map cleanly to API calls, so the port is straightforward once auth is settled.
-Self-host continues to use `x-brain-key`.
+`rotom-mcp` (21 tools) is no longer single-user. It is served to any signed-up
+user from a Vercel function at `https://deckscout.io/mcp`
+(`api/mcp.mjs` → `apps/mcp/src/cloud.ts`), authenticated per-user by a personal
+access token rather than the old shared `x-brain-key`. Self-host is unchanged
+and keeps `x-brain-key` (`apps/mcp/src/index.ts`).
+
+**Tokens.** Migration **026** adds `api_token` (portable Postgres), migration
+**027** its `@supabase-only` RLS. A token is `dsk_` + 32 CSPRNG bytes
+(base64url, 256 bits); only its hex SHA-256 is stored (`token_hash`) --
+deliberately SHA-256 rather than bcrypt/argon2, since the secret is
+machine-generated (no dictionary to stretch against) and the lookup sits on
+the hot path of every tool call. The raw value is returned exactly once, at
+creation, and is unrecoverable after. `POST /tokens` and the rest of token
+*management* sit behind `requireSession`, so a leaked token can call tools but
+can never mint or revoke a credential (403).
+
+**Request path:** `Authorization: Bearer dsk_…` (or the token as the last path
+segment of `/mcp/dsk_…`, which the UI also hands out as a personal connector
+URL — the query string is avoided on purpose, since both the MCP spec and
+Anthropic's docs prohibit access tokens there) → SHA-256 → `api_token` row
+(`revoked_at IS NULL`) → `user_id` → `withUserContext(user_id)`: one
+transaction with `request.jwt.claims.sub` set and `SET LOCAL role =
+'authenticated'` → one `McpServer`, one exchange, commit. Every tool call is
+therefore checked twice: the `WHERE user_id = $1` it already had, and
+migration 021's RLS policies underneath it. Verified in production with a
+throwaway user against the real owner's data: all ten hostile cross-user write
+attempts (deck rename, add-card, battle-log edit/delete, deck delete) failed
+closed with "row not found" rather than a permission error -- the row is
+invisible, not merely unwritable.
+
+### Public catalog browsing (logged-out visitors)
+
+The catalog -- series, sets, card detail, search, the Pokédex -- is now
+readable without an account: `GET /search`, `/series`, `/series/:slug`,
+`/sets/:setId`, `/cards/:cardId`, `/dex`, `/dex/:speciesId`,
+`/insights/pokedex(/:speciesId)`, plus `/health`. Everything per-user
+(collection, decks, lists, binders, battle logs, insights, the scanner,
+profile, bug reports, MCP tokens) still 401s exactly as before. See
+[§5, Anonymous identity](#5-auth-and-multi-user) for the identity/SQL/RLS
+mechanism that keeps ownership data out of an anonymous response, verified
+live against production: as the pool-owning `postgres` role, `collection_item`
+held 455 rows; as `anon`, the same query returned **0**. Anonymous JSON also
+*omits* ownership keys rather than sending zeroes -- "0 of 1,823 collected" is
+a claim about a specific person, and there is no person. Self-host has no
+signed-out state (the reverse proxy is the auth boundary), so none of this
+branch is reachable there.
+
+### Profile photos (avatars)
+
+Users can upload, replace and remove a profile photo (migration **029**).
+Bytes live in a new **public** Supabase Storage bucket, `user-avatars`, under
+a random 32-hex-character object key (never derived from the user id, so it
+can't be enumerated) — served straight off Supabase's CDN,
+`max-age=31536000, immutable`. Uploads are validated by magic bytes (not
+`Content-Type`, not the filename) and unconditionally re-encoded server-side
+to 256×256 WebP with `sharp`, which also strips EXIF/GPS and rejects anything
+that isn't a real, decodable JPEG/PNG/WebP (GIF and SVG are refused outright).
+Body cap is 3 MB, below Vercel's 4.5 MB function-request limit, so the
+rejection is DeckScout's own message rather than the platform's.
+
+The avatar record deliberately does **not** live in `image_asset` (a
+documented, written-down exception to the "every stored byte has a provenance
+row" contract): an avatar's source is *this user, at this time*, which fits no
+member of the `Provenance` union, and `image_asset` is world-readable, which
+would leak every user's avatar key. It lives on `user_profile` instead, with
+its own per-object metadata (byte size, sniffed content type, stored-at) in
+the same shape `image_object` uses for card art. Self-host has no object
+store, so the feature is absent rather than broken: `GET /avatar` answers
+`enabled:false` and the write verbs answer `501`.
 
 ## 11. Correctness traps that shape the design
 
@@ -327,6 +516,49 @@ materialized into `user_set_progress`.
 
 `user_id` is on every user-owned row; catalog and pricing tables are global.
 
+### Card scanner -- the table is the index
+
+A photo becomes a 64-bit dHash; the catalog's ~22.7k hashes live in
+`card_image_phash`; the match is one SQL query that ranks them by Hamming
+distance, computed natively with Postgres 14+'s `bit_count()`. There is no
+in-process index and no vector extension:
+
+```sql
+LEAST(bit_count(hash_bits # probe.p0), …, bit_count(hash_bits # probe.pN))
+```
+
+**Column names, exactly as migrated:** `card_image_phash.hash` is the raw
+64-bit hash as an 8-byte `BYTEA` (that's what round-trips cleanly to a JS
+`bigint`). `hash_bits` (migration **030**) is a `GENERATED ALWAYS ... STORED`
+`bit(64)` mirror of it — added because Postgres has bitwise XOR for `bit` but
+not for `bytea`, and converting per row per probe inline in the query measured
+3x slower than the stored generated column (190 ms vs 64 ms over the live
+22,771-row index). `algo` (default `'dhash8'` at the table's creation in
+migration 016) is now **`dhash8v3`** for every current row — bumped and fully
+re-indexed on 2026-08-10 when the decoder changed from a shelled-out
+ImageMagick to `sharp` (a Vercel function has no system ImageMagick binary,
+which is what made every hosted scan fail outright — issue #20). The `algo`
+column is what makes a re-index safe: the matcher filters on it, so a
+half-migrated index under-reports matches rather than mis-reporting them.
+
+**Threshold and accuracy — corrected 2026-08-10.** An earlier draft of this
+page (and of `ARCHITECTURE.md` itself) cited **~99.6%** accuracy as the target
+for a SQL-based matcher. That figure described the superseded v2
+(ImageMagick-based) pipeline against a different degradation set and **does
+not carry over** to `dhash8v3`. The verified number for the current pipeline,
+measured against the live cloud index (not a fixture) over 60 cards × 7
+realistic degradations (re-encode, JPEG noise, 4°/8° tilt, off-centre, 7.5%
+keystone, dim+glare — 389 scans total): p50 distance 3, p90 distance 8, p95
+distance 9, p99 distance 12. Five synthetic no-card frames (gradient, plasma,
+noise, bare mat, printed text) bottom out at distance 10-15. The threshold
+therefore stays **9**: **96.9%** of correct scans fire, every junk frame is
+still rejected, and a threshold of 10 would already admit a false positive
+(the plasma frame). Live query cost: 22,652 rows × 34 geometry probes ≈ 770k
+popcounts, ~69ms of server time. See DECISIONS.md 2026-08-10, "The hosted card
+scanner matched nothing: it died at `spawn magick` (#20)" for the full
+measurement writeup, including the byte-identical cross-architecture proof
+(arm64 Pi vs. x86-64 Vercel function) that the shared index depends on.
+
 ## 13. Frontend
 
 Built against the [UI Spec](UI-Spec). Full rationale: [Frontend Research](Frontend-Research).
@@ -340,4 +572,4 @@ always. Tier 1: visited art, LRU-capped ~2,000 images. Tier 2: opt-in pack
 (owned cards + tracked sets). Offline means full metadata browse, search and
 edit everywhere; real art for what you own.
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+_Last updated by Claude (sonnet agent) on behalf of @cheyras -- 2026-08-10_

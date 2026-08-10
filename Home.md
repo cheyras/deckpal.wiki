@@ -21,6 +21,7 @@ The repo is AGPL-3.0 and lives at
 | [Frontend Research](Frontend-Research) | Frontend stack selection, virtualization, image delivery, offline/PWA, build strategy. |
 | [Dex Data](Dex-Data) | Species mapping, sprites, capture semantics -- how TCG cards link to the National Pokedex. |
 | [UI Spec](UI-Spec) | Design tokens, component inventory, layout measurements -- the visual contract the frontend is built against. |
+| [MCP Setup](MCP-Setup) | Connecting an AI assistant to your collection -- personal access tokens, the claude.ai connector flow, verification, and revocation. |
 
 ### Prior art and project history
 
@@ -53,4 +54,4 @@ These documents live in the repo because they are tightly coupled to the code:
 | `research/SCHEMA.md` | research/ | Data model, variant taxonomy, tier/goal derivation |
 | `README.md` | repo root | Project overview |
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+_Last updated by Claude (sonnet agent) on behalf of @cheyras -- 2026-08-10_

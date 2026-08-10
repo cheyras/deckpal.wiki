@@ -403,6 +403,469 @@ Vercel-GitHub login connection for auto-deploys.
 
 
 
+## 2026-08-10 — Public marketing landing at `/` for logged-out visitors
+
+`/` used to redirect straight into the app. It now resolves three ways:
+self-host keeps that old behavior (no signup flow to send a CTA to); cloud with
+a persisted Supabase session still redirects to `/series`; cloud with no
+session renders a new marketing `Landing` route. The session probe runs in
+`beforeLoad` rather than an effect, so a signed-in user never sees a flash of
+marketing on their own homepage. The landing is added to both public-path
+allowlists (`RootComponent` and `AppShell`) to avoid the same 401 → redirect →
+reload loop `/auth` hit on 2026-08-01 — verified with Playwright: zero
+`/api/*` requests on a logged-out load. The five product illustrations are
+DOM/CSS/SVG built from existing design tokens, not screenshots or card art —
+no Pokémon character names or Poké Ball/wordmark, with a trademark disclaimer
+in the footer. Motion is one IntersectionObserver plus CSS transitions, fully
+neutralized under `prefers-reduced-motion`. Shipped with no image bytes (the
+imagery lane was blocked on a Vercel billing precondition) — `MarketingImage`
+unmounts on load error so nothing renders as a broken image. `/auth` also
+gained a `?mode=signup` param for the landing's CTA.
+
+## 2026-08-10 — Landing copy quotes English-only catalog counts, not raw table counts
+
+The landing shipped quoting the raw catalog totals — 23,444 cards / 40,107
+variants / 218 sets / 21 series — but the app's own series index reports 20
+series, because `GET /api/series` excludes Pokémon TCG Pocket (`tcgp`), a
+separate digital game whose 15 sets / 2,480 cards aren't browsable anywhere
+in the product. Quoting the raw figures would overstate what the app actually
+covers by ~12% and be falsified on the first click in. Landing now quotes the
+English-only figures instead: 20,964 cards, 37,627 printings, 203 English
+sets, 20 series, 1,025 Pokédex species, verified against the live Supabase
+DB. If TCG Pocket is ever surfaced as browsable, four numbers in
+`Landing.tsx` and three in `index.html` need revisiting together.
+
+## 2026-08-10 — The auth surface is a product surface: /auth polish, reset, change-password, /signed-out
+
+Cloud DeckScout shipped with a bare sign-in/sign-up screen and nothing else —
+no password reset, no way to change a password from inside the app, Sign out
+dumped you back at the login form, and GoTrue's raw developer error strings
+("Invalid login credentials") rendered verbatim. Auth was rebuilt to the
+landing page's visual bar: `/auth` now keeps its mode in the URL
+(`?mode=signup`, `?mode=forgot`) so the CTA, toggle, and browser history
+can't disagree; `/auth/reset` and `/signed-out` are new, cloud-only routes;
+Profile gained an Account card for changing password; and `lib/authErrors.ts`
+maps GoTrue error codes to one actionable sentence — raw API strings never
+reach the UI. Password policy (min length 6, no required character classes,
+2 emails/hour rate limit) was read from the Supabase Management API rather
+than assumed. Recovery-link handling accounts for a real auth-js race —
+`PASSWORD_RECOVERY` fires on a `setTimeout(0)` that React can miss — by
+treating any session on `/auth/reset` as permission to set a new password.
+`isPublicPathname` in `landingRoute.ts` now owns the full public-path set for
+all three call sites (RootComponent, AppShell, `handle401`), closing the
+class of bug that caused the 2026-08-01 auth-bounce loop. Two bugs found
+while verifying: Profile's Sign-out row could collapse into the banner and
+become unclickable when the insights query failed (fixed with
+`min-h-[96px]`); the landing's drifting hero glow was made static behind the
+auth forms.
+
+## 2026-08-10 — Cloud image tier: lazy cache-on-demand out of Supabase Storage
+
+Card art and set imagery never got a cloud image service — self-host answers
+`/deckscout/images/*` from a local WebP cache (`apps/images` :3701), but on
+deckscout.io every image URL fell through the SPA's catch-all rewrite and
+returned `200 text/html` (the index shell) for every `<img>` on every page,
+silently. The user chose lazy cache-on-demand over a 2.1 GB up-front
+backfill: a new serverless function (`api/images.mjs`) now fills a public
+Supabase Storage bucket (`card-art`) on demand — HIT redirects (302) to the
+object URL with a one-year immutable cache; MISS fetches from the recorded
+`source_url`, writes bytes + manifest row, then redirects; FAIL serves the
+existing ~1 KB placeholder for cards or 404 for set art — an image URL must
+never answer with HTML again. Path validation (`parseImagePath`) is the same
+allow-list `apps/images` already used, with 29 tests wired into CI. The pure
+path/cache-key/content-type logic moved into a new shared package,
+`@deckscout/storage`, so disk and object tiers can't drift. Writes are
+idempotent (`x-upsert`, unique constraint on `relative_path`) so racing cold
+requests are safe — verified with six parallel requests producing one intact
+object. Existing manifest rows are not rewritten when the cloud copy differs
+in size from the disk copy (upstream re-encodes), which is accepted as a
+known imprecision pending a `tier` column. A full 2.1 GB backfill remains
+available and cheap (object key = relative path) but is gated on Supabase Pro
+($25/mo, 100 GB) since Free's 1 GB can't hold the corpus. Noted, not fixed:
+the service worker's image cache doesn't engage on cloud because of a
+base-path mismatch.
+
+## 2026-08-10 — Image tier, round two: sprites, extension fallback, targeted backfill
+
+Follow-up to the lazy image tier, prompted by the owner noting sprites still
+weren't served and card art was still missing in places (e.g. the Pitch
+Black set logo). Three fixes: (1) Pokédex sprites now fill from the pinned
+`PokeAPI/sprites` commit into the bucket — deliberately given no per-file
+manifest row (the tree's provenance is the pinned SHA, not ~4,100 duplicate
+rows), with a test that fails if the SHA drifts between the fetch script and
+the path builder. (2) A `.webp` 404 is no longer treated as proof an asset
+is gone — TCGdex re-encodes and can serve `.png` at the same base (confirmed
+for the Pitch Black/me05 set logo, 131 KB PNG). The cold fill now walks
+`.webp → .png → .jpg` on 404 and records the URL and content type that
+actually served bytes, so a PNG is never stored under a lying `.webp` name.
+(3) `storage-backfill.mjs` mirrors local-cache subtrees straight into the
+bucket by relative path: `--prefix sets` uploaded all 326 logos/symbols
+(3.70 MB), and `--prefix images --missing-source` uploaded the 1,854 cards
+(~121 MB) whose art exists only on the Pi with no recoverable upstream URL.
+Remaining gap: 1,346 (card, quality) pairs have no manifest row and no
+upstream asset at all — concentrated in `tcgp/B2a`, `sv/mfb`, and the twelve
+Trainer Kit sets — because TCGdex simply hasn't published art for those
+cards yet; they render the placeholder correctly and need a future catalog
+re-sync, not a backfill.
+
+## 2026-08-10 — Page-load perf: kill the per-tile N+1 and the round trips nobody counted
+
+The owner's complaint was that every page felt slow. Measured against prod
+(commit `f9358de`), the DB round trip alone cost ~90 ms and most routes were
+paying for far more of them than anyone had counted — an authenticated
+`/api/` index that touches no table cost 270 ms more than the unauthenticated
+one purely from overhead. Four fixes: (1) the per-request RLS wrapper
+(`BEGIN` / `set_config` / `SET LOCAL role`) was three sequential round trips;
+collapsed into one batched statement. (2) `GET /cards/:cardId` ran ten
+sequential queries disguised as a `Promise.all` — under `SUPABASE_MODE` all
+queries share one pooled connection, so node-postgres serialized them anyway
+(confirmed by prod's own deprecation warning); folded into one statement of
+independent subqueries, ten round trips to two. (3) `GET /series` fanned out
+to ~21,000 rows before a per-row LATERAL that couldn't be memoized, costing
+661 ms (20,968 loops per `EXPLAIN ANALYZE`); aggregating counts in a CTE
+first dropped it to 46 ms. (4) The set page fired one `GET /cards/:id` per
+rendered tile just to read owned quantities — up to 18 extra requests,
+~900 ms each, blocking until the set response landed; `GET /sets/:setId`
+now returns each card's variants with quantities inline. Measured page-load
+results (Playwright, cold context): the set page's LCP went 2416→1180 ms at
+desktop width and its `/api/` request count went 18→2. All four fixes were
+verified against prod field-by-field with zero unexpected diffs. Found but
+explicitly NOT fixed here (needs a migration and the owner's call):
+`user_set_progress` has RLS with a SELECT-only policy, so every collection
+write 500s on cloud — the root cause resolved two entries later, in
+migration 028.
+
+## 2026-08-10 — One manifest row described two physical copies; `image_object` splits them
+
+Follow-up to the cloud image tier: the same `image_asset` row was being
+asked to describe both the disk-tier bytes (what TCGdex served when
+originally warmed) and the object-tier bytes (what TCGdex serves today,
+which can differ in size after a re-encode) — one field, two truths,
+whichever writer touched it last won. Migration 025 adds
+`image_object(cache_key, tier, byte_size, content_type, etag, stored_at)`,
+one row per physical copy, FK'd to `image_asset` so a stored copy with no
+provenance record is unrepresentable. `image_asset` keeps its original
+physical columns as the historical record of the first copy. `manifest:check`
+gained a `--object-store` mode that reconciles `image_object` against a real
+listing of the bucket — the first time bucket/manifest agreement became
+falsifiable on the cloud side rather than taken on the manifest's word.
+Backfilled 47,924 disk-tier rows (each one measured, never copied from the
+old column, so the check retains the ability to notice divergence) and 2,835
+object-tier rows from the bucket's own metadata. Two upstream facts found by
+probing: Supabase's upload API returns no ETag header, but the object's
+served etag is provably the MD5 of its content (verified against all 1,854
+backfilled objects), so the choke point hashes bytes locally instead of a
+HEAD round trip; and the upload helper had no retry/backoff, so a bulk
+mirror at 6 parallel uploads (already past Supabase's throttle) silently
+dropped assets — fixed with exponential backoff, a 13/13 re-run confirming
+it.
+
+## 2026-08-10 — The 1,854 unrecoverable card images, and an audit of how they arrived
+
+1,854 `image_asset` rows have `source_url IS NULL` — their canonical TCGdex
+URL 404s, so the cloud lazy fill can never recover them (121.01 MiB, 927 low
++ 927 high). Investigating found the bytes already sitting in the bucket: an
+out-of-band run of the now-superseded `storage-backfill.mjs` (from another
+concurrent session) had uploaded all 1,854 directly, bypassing the
+`image_object` choke point. Rather than trust that, every one was audited:
+all 1,854 object sizes matched their on-disk file, and all 1,854 local-file
+MD5s matched the object's stored etag (Supabase's etag is a content MD5) —
+nothing needed re-filling, and zero objects were found outside the expected
+`images/`/`sets/`/`sprites/` prefixes or lacking a manifest row.
+`scripts/storage-backfill.mjs` was left in place rather than deleted, since
+it belongs to a concurrent session's committed work — deleting a peer's code
+was escalated rather than assumed. It's since been formally superseded by a
+module command, `pnpm --filter deckscout-images storage:backfill`, proven
+idempotent and resumable. Also corrected a prior report: Supabase Storage
+objects were flagged as serving `cache-control: no-cache` — that's a
+HEAD-request artifact of the public endpoint, not a real header; GET on the
+same object in the same second returns `public, max-age=31536000`. Nothing
+was re-uploaded to fix a non-bug.
+
+## 2026-08-10 — 028: `user_set_progress` had RLS on and no write policy; every collection write 500'd on cloud
+
+Root cause of issues #18/#19 (reported through the in-app bug reporter):
+migration 021 enabled RLS on `user_set_progress` with a SELECT-only policy,
+because the table reads as a derived cache rather than user-authored data.
+But it's rewritten on every collection mutation via
+`recomputeSetProgress()`'s `INSERT … ON CONFLICT DO UPDATE`, run as the
+`authenticated` role — with no INSERT policy, Postgres rejected it
+(`42501`), so increment/decrement/set-quantity/have-toggle all 500'd: the UI
+painted its optimistic count, the request failed, the count reverted.
+Migration 028 (`@supabase-only`) adds the missing INSERT and UPDATE
+policies, both scoped `WITH CHECK (auth.uid() = user_id)` so a user can't
+write or retarget another user's progress row. Verified in production
+against a throwaway confirmed user: every write path returned 2xx and was
+read back in a separate request (increment/decrement/set-quantity/have-toggle
+all confirmed), and a counterfactual run against the pre-028 RLS state
+reproduced the exact rejection. A sibling audit checked every other table an
+`authenticated`-role request can reach for the same gap (RLS on, write
+policy missing) — none found; `collection_event` and `bug_report` are
+correctly scoped, and `user_profile`/`app_user` rows are only ever written
+by a SECURITY DEFINER trigger, not application code.
+
+## 2026-08-10 — MCP goes multi-user: per-user personal access tokens at /mcp
+
+rotom-mcp (21 tools, previously single-user behind a shared key) is now
+served to any signed-up user at `https://deckscout.io/mcp`, authenticated
+per-user by a personal access token — self-host keeps the old shared-key
+process unchanged. Migrations 026/027 add `api_token` (user_id, token_hash,
+prefix, timestamps). The raw token (`dsk_` + 32 CSPRNG bytes) never touches
+the DB — only its SHA-256 is stored (not bcrypt/argon2, deliberately: the
+secret is machine-generated with no dictionary to stretch against, and the
+lookup sits on every tool call's hot path). The raw value is shown exactly
+once, at creation. Each request resolves token → user_id → an RLS-scoped
+transaction (`SET LOCAL role = 'authenticated'`, claims set to that user),
+so every tool has two independent locks: its own `WHERE user_id = $1` and
+migration 021's row-level policies underneath it. The token can be supplied
+as a header or as the last path segment of the URL — researched against
+current Anthropic docs rather than memory, since claude.ai's header-auth
+support is still beta/allowlisted; the path form is undocumented territory
+but disclosed honestly in the UI as "this whole URL is a password." Two real
+bugs surfaced during the tool audit: `ctx.userId` had been
+`Number(app_user.id)` — NaN on every deployment since the column became a
+UUID in migration 020 — and `Ctx.pool` was typed as `pg.Pool`, which
+prevented running tools on a per-request RLS client; both fixed. Isolation
+was proven adversarially in production: a throwaway user's token, given the
+real owner's deck/battle-log/variant ids explicitly as arguments, failed
+closed on all ten attempted cross-user writes/reads with "No deck" rather
+than a permission error — the row is invisible, not merely unwritable. The
+owner's 7 decks, 30 battle logs, 426 collection items were unchanged after
+the adversarial run.
+
+## 2026-08-10 — Landing imagery shipped, libpq `sslmode` semantics, `storage-backfill.mjs` removed
+
+Three independent fixes in one session. (1) The marketing landing's imagery
+shipped: 18 Flux-2-Pro candidates ($0.83 via Vercel AI Gateway, not to be
+regenerated) were reviewed and one per asset picked, producing 23 optimized
+derivatives (~800 KB total, 87 KB actually downloaded at 1440px). Two traps
+found while wiring it up: `.vercelignore`'s blanket `*.webp`/`*.avif` rules
+(meant for the image cache) were silently dropping every marketing asset
+from the Vercel upload — a deploy would 404 into the CSS fallback with a
+green build; fixed with the same negation pair `.gitignore` already carried.
+And `.gitignore` negations were verified by `git check-ignore`'s exit code,
+not its printed text, since a matching negation still prints a rule. (2)
+`packages/db/src/pool.ts` was implementing pg's `sslmode` semantics, not
+libpq's — pg maps `prefer`/`require`/`verify-ca`/`verify-full` all to
+full-verification TLS, so the exact command DEPLOYMENT.md told operators to
+run against Supabase died with "self-signed certificate in certificate
+chain". `pool.ts` now derives `ssl` itself to match libpq exactly (`require`
+encrypts without verifying unless `PGSSLROOTCERT` is set; only
+`verify-ca`/`verify-full` verify), and an unrecognized `PGSSLMODE` now
+throws instead of pg's previous silent fallback to plaintext. Proven on all
+four sslmode paths against real Supabase and local Postgres connections. (3)
+`scripts/storage-backfill.mjs` (the one that bypassed the `image_object`
+choke point, per the unrecoverable-images entry above) was deleted now that
+the supported module command fully supersedes it; DEPLOYMENT.md and the
+manifest-check diagnostic no longer reference the deleted file.
+
+## 2026-08-10 — One accessor for "who is the current user" (self-host regression)
+
+The cloud pivot (commit `730339c`) rewrote ~30 routes from
+`await defaultUserId()` to `req.user!.id`. Correct in cloud, but
+`authMiddleware` is deliberately a no-op in self-host (the reverse proxy is
+the auth boundary), so `req.user` was `undefined`, the `!` erased at compile
+time, and `undefined` went straight into `WHERE user_id = $1` —
+`/insights/overview` and every collection/deck write 500'd, and nothing
+caught it because CI runs only pure suites and the one route that kept a
+fallback (`/tokens`) kept working, making the breakage look partial. Fixed
+with a single seam, `apps/api/src/identity.ts`: a `resolveIdentity`
+middleware settles identity once per request (verified credential wins; no
+credential + Supabase configured → 401, no fallback; no credential + no
+Supabase → the single local user), and all 50 `req.user!.id` call sites
+across 10 route modules now read `currentUserId(req)`, which returns a real
+string or throws rather than ever handing SQL an `undefined`. A second,
+unrelated defect surfaced while chasing test failures: migration 020 added
+`deck_version.user_id`/`battle_log.user_id` as NOT NULL with no default, but
+no writer was updated to supply it, so every deck create/edit/revert and
+battle-log write violated the constraint — on both self-host and cloud
+equally, just never exercised on cloud since existing rows predated the
+migration. Fixed by having `recordDeckChange` read `user_id` off the owning
+deck row. A pure CI test (`identity.test.ts`, no DB) now scans route sources
+and fails the build if `req.user` is ever reached for directly again,
+mutation-tested by reintroducing the bug and confirming CI goes red.
+`test:collection` went from 34/52 passing to 66/66.
+
+## 2026-08-10 — The deck/battle-log cloud fix, verified through a real session; and #17: the bug reporter's screenshot had three independent breaks
+
+Two unrelated pieces of work in one session. Part 1: the previous entry's
+`deck_version.user_id`/`battle_log.user_id` fix had never been exercised
+against the cloud database through a real session. A throwaway confirmed
+user was driven through the deployed app (create deck → add cards → log a
+battle → edit → revert): zero 500s, zero console errors, and Postgres
+confirmed a populated `user_id` on every resulting row, with the
+version-bump/revert semantics behaving as documented. Part 2, issue #17: the
+in-app bug reporter's promised screenshot had been shipping as "Screenshot
+omitted" for reasons that turned out to be three stacked client-side
+defects, each invisible until the one before it was fixed. (1) html2canvas
+1.4.1 predates CSS Color 4 and can't parse the `oklab()` color functions
+Tailwind 4 compiles `/opacity` utilities to — fixed by switching to the
+maintained `html2canvas-pro` fork. (2) With that fixed, card art (fetched
+same-origin but 302-redirected cross-origin to Supabase Storage) tainted the
+canvas, since html2canvas decides CORS mode from the request URL rather than
+the final origin — fixed in the `onclone` hook by inlining every image as a
+`data:` URL before capture. (3) With inlining in place, images already
+`no-cors`-cached by the page's own `<img>` tags failed a subsequent CORS
+re-fetch — fixed by routing the capture's re-fetch through a distinct
+`?bugshot=1` marker URL. Also: the capture's silent `catch {}` was replaced
+with logging, since it was the reason #17 could only be reported as "no
+longer works" with no visible cause. Verified end-to-end: a report filed as
+a throwaway user produced a real issue with an attached screenshot showing
+actual card art, at both 1440 and 390px.
+
+## 2026-08-10 — The catalog was never refreshed, and could not have been
+
+Issue #21 reported a missing Binacle (#087) in MEP Black Star Promos, and
+guessed it wasn't the only gap — it wasn't. `data/catalog/en/*.json` was a
+point-in-time extract pulled 2026-07-24 and never refreshed since; both
+local and cloud databases agreed exactly because both were faithfully
+importing the same stale file. Against current upstream, the snapshot was
+short 222 card ids; 102 of those were genuinely missing cards (not renamed
+ones) across six sets — 29 in each of two HS Trainer Kits, 29 in MEP itself,
+11 in an SM Trainer Kit, 3 in SWSH promos, 1 in Aquapolis. The catalog
+hadn't simply gone stale, it was un-refreshable: two latent importer defects
+each aborted the entire import rather than skipping a row. (1) Upstream had
+silently re-keyed four Trainer Gallery subset ids (`swsh9.5tg`→`swsh9tg` and
+three siblings) without renaming — the importer's upsert-on-`(series_id,
+tcgdex_id)` treated the re-keyed set as new and collided with the old row's
+still-held unique slug. (2) Retired variants keep their `sort_order`
+forever, so the first time upstream reshuffled a card's variant order, a
+live variant collided with a dead row's slot at COMMIT time (5,081 retired
+rows across 77 sets, 847 colliding). Both were fixed in
+`apps/sync/src/catalog/import.ts`: renames are detected and re-keyed in
+place; retired variants are parked above the live sort range rather than
+pruned, since collection/deck/list rows point at `card_variant` and an
+import must never destroy user-owned data. Cloud went 23,444 → 23,546 cards
+with zero orphaned collection rows. `scripts/refresh-catalog.sh` now encodes
+the whole runbook, but there is still no automation — the sync stub for
+`catalog` is a no-op with no scheduled workflow, which is exactly why this
+rotted for 2.5 weeks before surfacing as a bug report rather than a sync
+log. Known follow-up: the four re-keyed sets left 240 `image_asset` rows
+stranded under the old set path, serving placeholders for 120 Trainer
+Gallery cards.
+
+## 2026-08-10 — Profile photos: a public avatar bucket, a random key, and a B1 exception that is written down
+
+Feature requested through the bug reporter (issue #14). Users can
+upload/replace/remove a profile photo; bytes live in a new public Supabase
+bucket (`user-avatars`) under a random 32-hex-char object key — not derived
+from the user id, since a public bucket with a derivable key would let
+anyone enumerate accounts by probing. Public rather than private/signed,
+since the header chip renders on every page load and a signing round trip
+there wasn't worth it. Uploads are validated by magic bytes (never the
+client's Content-Type or filename) and re-encoded server-side to 256×256
+WebP with `sharp` — which is simultaneously the real content check (a
+polyglot can't survive decode→resize→re-encode), the privacy fix (strips
+EXIF/GPS from phone photos before storing in a public bucket), and a size
+win (178 KB test PNG → 9.2 KB). Body cap is 3 MB, under Vercel's 4.5 MB
+function limit, so rejections carry our own error rather than a bare
+platform 413. Provenance is a documented exception to contract B1: avatars
+get their own record (migration 029, on `user_profile`) rather than an
+`image_asset` row, because `image_asset` is world-readable (would leak
+every user's key), participates in `manifest:check --object-store` (would
+read as permanent drift) and has LRU-eviction semantics that don't apply to
+an avatar. Found and fixed while building it: `user_profile` had no INSERT
+policy (rows are normally created only by the signup trigger), so a missing
+profile row would make an avatar UPDATE silently affect zero rows and orphan
+the uploaded object — migration 029 adds the policy. Account deletion
+cascades cleanly through Postgres but does not reach Storage, confirmed by
+deleting a throwaway account and finding its avatar object still in the
+bucket — a manual, deliberately-not-scheduled reaper query exists for this.
+Self-host has no object store, so the feature answers `enabled:false` and
+renders no UI at all rather than failing halfway.
+
+## 2026-08-10 — The hosted card scanner matched nothing: it died at `spawn magick` (#20)
+
+Issue #20: the scanner detected nothing at all on a deployed session.
+ARCHITECTURE.md had parked the scanner on grounds of its in-memory hash
+index being incompatible with serverless — true, but not what users were
+hitting. Every scan was dying at the decode step: the scanner shelled out to
+`magick` (ImageMagick), which doesn't exist on a Vercel function, so every
+scan since the cloud pivot failed 100% of the time with `spawn magick
+ENOENT`. It read as "not detecting anything" rather than an error because
+the live camera loop silently swallowed non-abort errors by design (to
+survive transient blips) — now it stops and surfaces a message after three
+consecutive failures. Fixed by decoding with `sharp` (ships prebuilt
+binaries for both deployments) and matching in SQL against Postgres's native
+`bit_count`, rather than an in-memory index — meaning the scanner is no
+longer parked at all. But `sharp`'s grayscale field isn't bit-identical to
+ImageMagick's (measured 0–9 bits off, median 2, against a 9-bit threshold),
+so this forced a full re-index of all 22,652 hashes under a new algorithm
+version (`dhash8v3`), guarded by an `algo` column so a half-migrated index
+can under-report but never mis-report matches. Two Postgres-specific perf
+traps found and fixed: bytea has no native XOR (only `bit` does — a
+generated `bit(64)` mirror column cut per-probe cost from 190 ms to 64 ms),
+and an unfenced query parameter isn't a plan-time constant, so the probe
+hashes needed a `MATERIALIZED` CTE to avoid re-converting per row. Live:
+22,652 rows × 34 geometry probes in 69 ms server time. Threshold
+re-validated against 389 degraded test scans (re-encode, tilt, keystone,
+glare) plus 5 synthetic no-card frames: p95 distance to the correct card is
+9, no junk frame scores below 10, so threshold 9 holds at a 96.9%
+correct-scan match rate. Upload path also fixed to handle iOS HEIC and
+oversize bodies via client-side canvas re-encoding. Known gap: 120 Trainer
+Gallery cards still carry stale v2 hash rows and are excluded from matching,
+pending the same set-rename re-key logged below.
+
+## 2026-08-10 — Re-keying stranded card art, and scheduling the refresh that prevents it
+
+Closes the two follow-ups left by the catalog-refresh entry above:
+upstream's silent rename of four Trainer Gallery subset ids
+(`swsh9.5tg`→`swsh9tg` and three siblings) had stranded 240 `image_asset`
+rows (120 cards × two tiers) under the old set path, all with `source_url IS
+NULL` — those bytes were originally warmed from pkmn.gg because TCGdex never
+had them, so a re-warm would have deleted the art rather than restored it.
+Decision: re-key the rows in place rather than refetch. Supabase Storage's
+server-side `/object/move` renames without moving bytes, preserving the
+measured size/etag; the disk tier uses `fs.rename`. `cache_key` (a derived
+path, not an identifier) had to change too, requiring an
+insert-new/repoint-children/delete-old sequence inside one transaction,
+since `image_object`'s FK cascades on delete with no ON UPDATE action.
+Verified 240/240 on both tiers with byte-identical row snapshots before and
+after; `manifest:check` and `manifest:check --object-store` both came back
+clean. Cloud cards with no art dropped from 894 to 774 — the remaining 774
+are genuinely absent from both tiers (upstream 404s on all three
+extensions), a third-party-sourcing problem, not a mirroring gap. Second
+half: added `.github/workflows/catalog-refresh.yml`, Sundays 04:30 UTC plus
+manual dispatch, turning the sync stub that let this rot for 2.5 weeks into
+a real scheduled job. It calls the existing `refresh-catalog.sh` rather than
+reimplementing extraction, and a rename is now a deliberate job failure (not
+swallowed) so a future re-key can't recur silently behind a green run — the
+importer prints the exact `rekey:set` commands needed. Not executable-tested
+(no `act`/`actionlint` on this box) but the underlying pipeline was run
+end-to-end locally as a clean idempotent no-op, and the rename/crash/
+unconfigured branches were exercised against crafted inputs. Owner still
+needs to add five DB secrets to GitHub Actions before the workflow can run
+for real. Flagged, not fixed: two PTCGL deck-import alias files still
+reference the old pre-rename set ids — left for a separate lane.
+
+## 2026-08-10 — Dark-inked set logos: measuring which ones vanish, and plating only those (#16)
+
+Report from /series on a 428px iPhone: the Pokémon Organized Play logo
+renders as a bare Poké Ball, because its black wordmark disappears against
+the dark `#282d38` surface — not a missing asset, a rendering problem, and
+not unique to POP: most TCG set logos are inked for white cardboard and any
+of them can lose their wordmark on a dark UI. Needed a rule, not a one-off
+asset swap. Two candidate detection metrics were tried and rejected on
+evidence — alpha-weighted mean luminance and light-vs-dark structure ratio
+both false-positived on Mega Evolution Pitch Black and Destined Rivals,
+which read perfectly despite being dark overall. The metric that held:
+composite each logo onto the surface color, mark every pixel whose
+max-channel color distance from the surface clears 27%, dilate that legible
+mask by 2px (so outlined dark ink reads as legible, only truly isolated dark
+ink counts), and score the fraction of ink falling outside the mask.
+Chromatic distance rather than luminance was essential — a luminance test
+wrongly condemned every red/magenta wordmark (Team Rocket, Lost Origin) as
+unreadable. Flagged at ≥0.25 against all 157 cached logos: 20 sets, all 9
+POP variants, 8 black-star promo sets, plus `base4`/`gym2`/`ex8`. Computed
+offline by `scripts/set-logo-contrast.sh` into a static id list — no
+per-request image analysis. Flagged logos render inside a new off-white
+plate (existing `--color-surface-on-light` tokens); a universal plate for
+every logo was rejected because it would have broken the lightest logos in
+the catalog (e.g. Silver Tempest's near-white wordmark). Verified locally at
+1440/428 with a pixel diff showing changes confined to the POP card only;
+not verified on deployed deckscout.io, since /series sits behind Supabase
+auth and this agent had no account.
+
 ## 2026-08-10 — The McDonald's mark was a trademark we drew ourselves (#15)
 
 The McDonald's Collection card on /series rendered a hand-authored SVG of the
@@ -428,4 +891,57 @@ symbol (Trainer kits benefits too; 17 logo-bearing series unchanged), and a
 typographic year tag (2011 … 2024) for the sets with no symbol. No image bytes
 added; `manifest:check` clean on both tiers.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-10_
+## 2026-08-10 — The deck lane also had the swsh*.5tg rename stranded (#21 sibling)
+
+Sibling fix to the set-rename re-keying above: the deck-import data files
+(`ptcgl-set-alias.json`, `banlist-expanded.json`) still mapped the four
+PTCGL Trainer Gallery aliases (`BRS-TG`/`ASR-TG`/`LOR-TG`/`SIT-TG`) to the
+retired `swsh9.5tg`-style ids — a separate reference the earlier image
+re-key pass had missed. Reproduced the real bug through the actual resolver:
+parsing a decklist line like "1 Flareon BRS-TG 1" silently resolved to the
+wrong card (a Scarlet & Violet promo Flareon) via the name-only fallback,
+with no warning, because the exact-match and name-in-set steps both no-oped
+against a set id that no longer existed. Fixed by re-keying all five stale
+references (four aliases plus one banlist entry) to the current ids;
+verified the same decklist line now resolves correctly. Requires a rebuild +
+redeploy of `deckscout-api` to reach production — not done here since
+another lane had `apps/api` mid-edit — left for the orchestrator to
+sequence. Added a pure regression test that pins the four aliases and
+sweeps every set reference in the alias table and all banlists for a
+reappearance of the retired ids, so a future upstream re-key of this kind
+fails CI instead of silently mis-resolving a decklist.
+
+## 2026-08-10 — The catalog goes public, and the leakage audit that made it safe
+
+Owner-approved product change: logged-out visitors can now browse the whole
+catalog on deckscout.io (series, sets, cards, search, Pokédex) while
+everything per-user — collection quantities, completion percentages, lists,
+decks, battle logs, insights, scanner, profile, bug reports, MCP tokens —
+stays gated exactly as before. The hard part wasn't routing, it was that
+catalog responses had quietly grown per-user fields over time (`/series`'s
+completion rollup, `/sets/:setId`'s per-card ownership, the Pokédex's
+capture/level state) — opening those routes naively would have leaked
+whichever user the route happened to resolve to an anonymous visitor. Three
+independent layers now sit between an anonymous request and anyone's
+collection: a new `optionalUserId()` accessor (distinct from the existing
+`currentUserId()`, which still throws for a real user-scoped route) that
+returns `string | null` where null means "settled: nobody"; SQL
+three-valued logic, since a `null` bound parameter makes `user_id = $2`
+evaluate to UNKNOWN for every row; and — the layer that was actually
+missing — RLS, since the API's pooled connection connects as `postgres`,
+which bypasses RLS entirely as table owner. Anonymous requests now open a
+real per-request transaction with `SET LOCAL role = 'anon'` and no JWT
+claims, same as authenticated ones. Measured directly against production:
+as `postgres`, `collection_item` returns 455 rows; as `anon`, 0. Anonymous
+responses omit ownership keys entirely rather than sending zeroes, since "0
+of 1,823 collected" is a false claim about a person who isn't there — the
+compiler caught all 14 frontend call sites that needed to handle the
+now-optional fields. Caching stays `private, no-cache` for both
+authenticated and anonymous shapes deliberately, to avoid a CDN ever serving
+the ownership-free copy to a signed-in visitor. A tri-state `useSignedIn()`
+hook fix was needed on the frontend after a real-browser catch: asking
+`!signedOut` reads true for one tick before the session loads from
+localStorage, which was enough to fire an authenticated request and take a
+401 on every catalog page.
+
+_Last updated by Claude (sonnet agent) on behalf of @cheyras -- 2026-08-10_
