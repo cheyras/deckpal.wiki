@@ -1270,4 +1270,55 @@ Worth its own issue.
   fixing that race means the new pipeline will eventually wedge itself the
   same way the dev verification runs did.
 
+## 2026-08-11 — Remove Stream Tools (#27): a product-scope pivot, not a bug fix
+
+**Decided by:** @cheyras (issue #27: "Let's remove all references to stream
+tools. Pivoting away from that as a focus.")
+
+**Decision:** Deleted the Stream Tools feature from `apps/web` entirely — a
+real, fully-built (never-shipped) `/overlay` route meant to be added to OBS
+as a transparent browser-source, popping a "just added: `<card>`" animation
+per collection event. It was never reachable: the sidebar nav entry was
+already a non-clickable "Soon" badge. Removed: the `NAV` entry + its comment
+in `AppShell.tsx`, the `'stream'` icon in `Icon.tsx` (confirmed zero other
+call sites), `routes/Overlay.tsx` outright, the route registration + import
+in `main.tsx`, `/overlay` from `CHROMELESS_PATHS` in `landingRoute.ts`, and
+the now-orphaned `collectionEvents` wrapper in `api.ts` (confirmed
+`Overlay.tsx` was its only caller). Also caught and fixed a stale
+`AppShell.tsx` comment beyond the traced list ("Chrome-free paths: the OBS
+overlay...") that referenced the now-deleted route.
+
+**Deliberately left alone:** `apps/api/src/routes/collection.ts`'s `GET
+/collection/events` and its test file — confirmed via the route's own doc
+comment and its `?source=rotom-mcp` test coverage that this is a general
+collection-activity/attribution log, not stream-tools-specific; the overlay
+was one consumer, not its reason for existing. `research/ROUTE-MAP.md` and
+`research/BEHAVIOR-SPEC.md` §13.5 — skimmed both, confirmed consistent
+`[D]`/`[O]`/`[I]` competitive-research notation documenting pkmn.gg's *own*
+Stream Tools feature, not a DeckScout spec. Both explicitly out of scope for
+"pivoting away from building this ourselves."
+
+**Why:** Direct product-scope directive from the repo owner, not an
+ambiguous bug report.
+
+**Verification:** `pnpm --filter deckscout-web typecheck` and the repo-wide
+`tsc --noEmit` both clean — no dangling imports from the deleted route or
+wrapper. Live browser, QA account, against `apps/api` standalone on
+`.env.cloud` behind a temporary (reverted before commit) Vite `/api` proxy,
+at 1440px and 390px on `/series` (where the issue was reported from):
+sidebar nav shows exactly six rows, no Stream Tools row disabled or
+otherwise. `/overlay` now renders ordinary app chrome + TanStack Router's
+built-in default "Not Found" (confirmed no custom `notFoundComponent` exists
+anywhere in `main.tsx`) — no trace of the overlay pop-up UI. Hit the same
+pre-existing `Promise.all`/`/insights/overview` pool-wedging bug from the
+#25/#26 entries above while verifying; confirmed unrelated (nav is a static
+array, `/overlay`'s not-found is pure routing) and not fixed here, same as
+those entries.
+
+**Implications:** No remaining reachable or discoverable Stream Tools
+surface. `collection.ts`'s doc comment and `API.md` both still say the
+`/collection/events` endpoint "powers the stream overlay" — half-stale
+prose left as-is since editing that file was explicitly out of scope; worth
+a follow-up doc pass if anyone touches that route next.
+
 _Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-08-11_
