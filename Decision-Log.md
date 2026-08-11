@@ -1400,4 +1400,163 @@ behavioral guidance is a legitimate, first-class mechanism per SPEC §4.
 ends with a price segment; `search_cards` ORDER BY adds `lower(c.name)` +
 `b.best_minor`; tool descriptions are longer (load-bearing, not bloat).
 
+### 2026-08-11 — Avatar upload "No image was uploaded" on Vercel (issue #28)
+
+**Decided by:** agent, on investigation of production failure evidence.
+
+**Decision:** Root cause confirmed via Vercel logs: `NODEJS_HELPERS` (default
+enabled) makes `req.body` a lazy getter that buffers and drains the request
+stream on first access; `express.raw()` then reads the already-drained stream
+and overwrites the valid body with an empty Buffer, producing "No image was
+uploaded." on both `POST /api/avatar` and `POST /api/scan`. Fixed by
+snapshotting `req.body` before `express.raw()` runs and restoring it if
+`express.raw()` comes back empty; a new `toBuffer()` utility in `http.ts`
+normalizes Buffer/Uint8Array/ArrayBuffer/binary-string uniformly. No-op on
+self-host (plain Node has no such getter).
+
+Ruled out: `express.json()` consuming the stream (confirmed it skips
+non-JSON content types entirely), auth/RLS middleware touching `req.body`,
+and a Mobile-Safari-specific bug (server logs show the same failures
+regardless of client, and the scanner route — camera frames, not a file
+picker — failed identically).
+
+**Verified:** typecheck clean; deployed a real Vercel preview
+(`deckscout-bi202q249-deck-scout.vercel.app`) and confirmed avatar upload
+(octet-stream, JPEG, PNG, chunked transfer, 3 concurrent uploads) and the
+scanner endpoint both now succeed against real Vercel infrastructure, while
+an empty body still correctly 400s.
+
+**Implications:** `NODEJS_HELPERS` left enabled (the fix is application code,
+not infra config, per contract B9); any future raw-body route should reuse
+the same snapshot pattern or disable helpers per-function.
+
+### 2026-08-11 — Bug reporter splits into bug vs. feature request (issue #32)
+
+**Decided by:** user (issue report), implemented by agent.
+
+**Decision:** The in-app reporter now carries `kind: 'bug' | 'feature'`
+end-to-end. Migration `034_bug_report_kind.sql` adds
+`bug_report.kind TEXT NOT NULL DEFAULT 'bug' CHECK (kind IN ('bug', 'feature'))`
+(no RLS changes needed — 023's policies are row-scoped). The backend's
+`labelsForKind()` files every issue with the unchanged umbrella
+`in-app-report` label plus a kind-specific second label — `bug` or
+`feature-request` (GitHub's conventional enhancement blue). The frontend
+gained a segmented Bug/Feature-request toggle (same idiom as the
+Overview/Trends and currency toggles in Insights) that drives the modal
+title and helper copy.
+
+**Why:** Every report previously went out as an undifferentiated bug —
+there was no way for a user to signal "this is an idea" vs. "this is broken,"
+and every filed issue got the same single label regardless of intent.
+
+**Verified:** typecheck clean; `bugs.test.ts` extended with
+`parseKind`/`labelsForKind` unit tests; end-to-end against a local, migrated
+dev Postgres with the real `GITHUB_TOKEN`/`GITHUB_REPO` (kept isolated from
+`SUPABASE_MODE` so production was never touched) — filed a real GitHub issue
+(cheyras/deckscout#36) with both labels confirmed, then closed it.
+
+**Implications:** Any future consumer of `bug_report` rows can filter/group
+by `kind`; production Supabase still needs this migration applied as its own
+deliberate deploy step.
+
+### 2026-08-11 — AI issue triage: scoped-down, comment-only, draft-labeled (issue #33)
+
+**Decided by:** user (scope-down), implemented by agent.
+
+**Decision:** Every reporter-filed issue now gets a lightweight AI triage
+comment from Claude Haiku 4.5 — `.github/workflows/issue-triage.yml` fires
+on `issues: opened` filtered to the `in-app-report` label, and
+`scripts/triage-issue.sh` assembles bounded wiki context (Project-Brief.md
+in full + the last 200 lines of this very log), calls the Anthropic API, and
+posts a comment headed "AI Triage (draft — for maintainer review, not
+authoritative)." The full autonomous version originally requested — Playwright
+bug reproduction with QA credentials in CI, and unreviewed auto-labeling/
+closing — was explicitly deferred as too risky for a first pass. The workflow
+is comment-only (never touches labels/state) and fails silently (exit 0) on
+any API error or a missing key.
+
+**Why this scope:** QA credentials in CI is a security-surface expansion
+that deserves its own review; autonomous unreviewed state changes on issues
+are hard to undo once they misfire; a draft comment captures most of the
+triage value at a fraction of the risk. Haiku over a pricier model because
+triage is high-volume, low-stakes work.
+
+**Activation:** dormant until the owner runs
+`gh secret set ANTHROPIC_API_KEY --repo cheyras/deckscout` — no secrets exist
+in this repo yet. Documented in DEPLOYMENT.md § "AI issue triage."
+
+**Verified:** YAML/bash syntax validated; label names and the Anthropic API
+request shape confirmed against source. No live end-to-end run was possible
+(the required secret doesn't exist yet) — honestly reported as an open
+verification gap, not papered over.
+
+### 2026-08-11 — Delete buttons buried in a kebab menu (issue #34)
+
+**Decided by:** agent, per issue #34 ("bury it in a kebab menu... do this in
+every similar instance, not just on this page").
+
+**Decision:** New reusable `KebabMenu` component (trigger + dismissible
+dropdown, outside-click/Escape to close, following `PokedexIndex`'s
+`OwnFilterMenu` pattern) replaces the standalone, always-visible,
+danger-colored "Delete deck"/"Delete list" buttons in `DeckBuilder.tsx` and
+`ListDetail.tsx` — the only two places matching the reported pattern (a
+whole-entity delete sitting exposed next to the editable title). Both still
+open the same, unmodified `ConfirmModal` on click. Built to hold more than
+one menu item on purpose, even though only one exists at either site today.
+
+**Scope confirmed, not touched:** per-row/per-item removes (`ListDetail`'s
+"Remove {item}", `Profile`'s showcase-card remove, `CardTile`'s hover
+remove, `AgentAccess`'s token Revoke) stay quick and visible on purpose —
+different UX context, not a whole-entity delete beside a title.
+`BattlesTab`'s "Delete Log" is already behind progressive disclosure (only
+shown once a log row expands), so it was left alone too.
+
+**Verified:** typecheck clean; browser-verified against the QA account
+(throwaway deck + list created and cleaned up) — kebab renders in place of
+the old button, opens/dismisses correctly (outside-click + Escape), and the
+delete flow is unchanged. Screenshotted closed + open at desktop and 390px.
+
+### 2026-08-11 — Fix Promise.all connection-pool exhaustion: the actual root cause of #35 (and the #25/#26/#27/#30 verification wedges)
+
+**Decided by:** agent, on behalf of @cheyras.
+
+**Decision:** Eliminated the remaining `Promise.all([...q() calls...])`
+instances in the API — the exact mechanism four separate, unrelated agents
+independently hit and documented across issues #25, #26, #27, and #30
+earlier the same day, and the confirmed root cause of #35 ("Decks take a
+very long time to load in"). `db.ts` runs a 2–3 connection pool; every
+authenticated request holds one `PoolClient` for its RLS transaction, and
+`q()`/`q1()` calls share that client via `AsyncLocalStorage`. `node-postgres`
+doesn't support concurrent queries on one connection, so `Promise.all` over
+several `q()` calls silently serializes while appearing parallel — and can
+leave the connection wedged, starving the pool. Since `AppShell` fires
+`/insights/overview` on every authenticated page, this alone was enough to
+starve first paint under real concurrent traffic; `/decks`' own query was
+never the problem (`decks.ts` has no `Promise.all` of its own).
+
+**What changed**, following the proven `cards.ts` precedent (line 97, fixed
+previously — "nine sequential round trips... folded into one statement"):
+`/insights/overview`'s three queries folded into one combined SQL statement
+(highest-impact fix — fires on every page); `/insights/value`'s three
+queries switched to sequential `await`s (each has enough JS post-processing
+that combining wasn't worth the complexity); `search.ts`'s 10-way
+`loadFacets()` folded into one combined statement. `scan/phash.ts`'s
+`Promise.all` (CPU-bound image decoding, not DB queries) is unrelated and
+untouched.
+
+**Verified:** typecheck clean; all 52 deck + 25 insights tests pass; ran the
+combined SQL and the original separate queries side by side against the
+real cloud database for both an empty and a populated account — byte-for-byte
+identical JSON in every case; 30 concurrent requests across 5 waves, zero
+failures, stable latency (avg 189ms, p95 371ms). Honest caveat: the QA
+account's empty collection made queries too fast (<10ms) to reliably
+reproduce the actual race in a test harness — the fix's correctness rests on
+the code-pattern match to `cards.ts`'s proven fix plus four independent
+agents' prior field evidence, not a freshly reproduced crash.
+
+**Implications:** no more `Promise.all` of `q()`/`q1()` calls anywhere in
+the API — the pattern is a lie under `SUPABASE_MODE` and must not return.
+Pool size was deliberately left unchanged — the fix addresses the actual
+bug, not the symptom.
+
 _Last updated by Claude Opus 4.6 on behalf of @cheyras -- 2026-08-11_
