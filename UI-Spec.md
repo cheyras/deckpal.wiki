@@ -701,6 +701,15 @@ Two presentations of the same concept:
 `set-151--1440.png` (empty state, top-right) · `home--1440.png` @ y≈770–930 (filled state) ·
 `profile-squalls--1440.png` (compact, on set cards)
 
+> **Superseded for DeckScout, 2026-08-11 (issue #30, [Decision Log](https://github.com/cheyras/deckscout/wiki/Decision-Log#2026-08-11--one-progress-bar-not-two-reversing-the-phase-1-two-bar-call-30)):**
+> the two-bar layout below is pkmn.gg's captured behavior and remains
+> accurate as *research*, but DeckScout's own `ProgressCluster` no longer
+> matches it — it now renders **one** bar, retargeted to whichever goal
+> (Complete/Master/Grandmaster) is currently selected, with a badge naming
+> the active goal next to the count label. The primary-track/fill/milestone-
+> dot rows below still apply to that single bar; the secondary-track/fill
+> rows (the old always-visible Master row) no longer exist in the app.
+
 | Property | Value | Conf |
 |---|---|---|
 | Primary track | **236px × 6px**, radius full, `--surface-primary`-ish `#1A1D24` | M |
@@ -1477,4 +1486,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-08-11_

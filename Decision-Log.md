@@ -1321,4 +1321,59 @@ surface. `collection.ts`'s doc comment and `API.md` both still say the
 prose left as-is since editing that file was explicitly out of scope; worth
 a follow-up doc pass if anyone touches that route next.
 
+## 2026-08-11 — One progress bar, not two: reversing the Phase 1 two-bar call (#30)
+
+**Decided by:** user (issue #30: "two collection bars → one bar configured to
+the current goal, colored per goal, with a badge") + agent on behalf of
+@cheyras.
+
+**Decision:** `ProgressCluster` now renders a single progress bar, keyed on
+`progress[goal]` (whichever of Complete/Master/Grandmaster is currently
+selected), instead of the fixed two-bar stack (Complete always on top, Master/
+Grandmaster always underneath) shipped under the "Corrections to the BRIEF
+forced by Phase 1 research" entry earlier in this log (~2026-07-24): "bar 1 is
+always Complete Set; bar 2 is Master, or Grandmaster... Label the second bar."
+This reverses that call outright, not just its styling — bar fill/milestone
+color, a new per-goal badge next to "X/X Collected", and the milestone dots
+all now key off the active goal via a `GOAL_COLOR`/`GOAL_BADGE_BG` map in
+`apps/web/src/components/ProgressCluster.tsx`. `LVL` deliberately stays
+keyed to Complete-Set `pct` regardless of goal (account-level reading, not
+per-goal). `GOAL_TITLE`/`GOAL_SHORT_LABEL` moved into shared maps in
+`setSearch.ts` so the goal-switcher tooltip and the new badge can't drift.
+
+**Why:** A fixed second bar for whichever goal isn't selected reads as
+clutter once the app already has a goal switcher in the filter strip. One
+retargeting bar plus a badge carries the same information with less noise.
+
+**Verified:** Full-repo typecheck clean. Live browser, QA account, against
+`apps/api` standalone on `.env.cloud` behind a temporary (reverted before
+commit) Vite `/api` proxy. Seeded 2 owned (card, variant) pairs on Base Set /
+Fossil #1 (Aerodactyl) via the real collection UI, read all three goal
+states (`?goal=complete` "1/62", `?goal=master` "2/124", `?goal=grandmaster`
+"2/177", correct color/badge each time, exactly one bar container in the DOM
+for all three, LVL unchanged), then cleaned up and confirmed back to 0/0/0
+both client- and server-side.
+
+**Incidentally re-confirmed (not fixed here):** the standalone-`apps/api`
+verification harness wedged its own connection pool on *every* fresh process
+before any of this pass's own test traffic — `pg_stat_activity` showed
+genuine leaked `idle in transaction` sessions from several different
+endpoints across repeated attempts (username lookup, avatar lookup, a
+Pokédex dex-capture query, a series count query), not only
+`/insights/overview`. `AppShell` fires `/insights/overview` globally on
+*every* authenticated page (not only the Insights page), so that route alone
+is enough to starve a 2–3 connection pool on first paint — this is the same
+`Promise.all`-shaped race against one RLS-scoped `PoolClient` the #25/#26/#27
+entries above already hit, just with a wider blast radius than previously
+scoped (more than one route affected, not one-off in `/insights`). Verified
+here by serializing all `/api/*` requests through Playwright's request
+routing (test-harness-only, no app code touched) so the backend never saw
+concurrent authenticated requests.
+
+**Implications:** `apps/web/src/routes/landing/Mockups.tsx` (marketing page)
+and the [UI Spec](https://github.com/cheyras/deckscout/wiki/UI-Spec) §3.6
+still document/render a two-bar cluster — §3.6 corrected with a note pointing
+here; `Mockups.tsx` itself left alone (separate illustrative component, own
+scope).
+
 _Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-08-11_
