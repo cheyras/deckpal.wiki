@@ -1376,4 +1376,28 @@ still document/render a two-bar cluster — §3.6 corrected with a note pointing
 here; `Mockups.tsx` itself left alone (separate illustrative component, own
 scope).
 
-_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-08-11_
+### 2026-08-11 — Agentic deck-building defaults to cheapest printing (issue #31)
+
+**Decided by:** user (issue report), implemented by agent.
+
+**Decision:** rotom-mcp now surfaces price in ambiguous-candidate resolution,
+sorts candidates cheapest-first, and carries explicit cheapest-printing guidance
+in `save_deck`, `search_cards`, and `ptcgl_text` tool descriptions — so LLM
+agents building decks naturally pick the affordable printing rather than a $200+
+Special Illustration Rare.
+
+Three coordinated changes: (1) `resolve.ts` joins best USD price per candidate,
+`describeCard()` renders it, candidates sort price-ascending (unpriced last);
+(2) `search_cards` groups same-name rows cheapest-first and its description tells
+agents to prefer the cheapest printing; (3) `save_deck`/`ptcgl_text`/`cards`
+field descriptions carry the same guidance.
+
+The "ambiguity is returned, not guessed" identity-correctness policy is
+preserved — nothing is auto-selected. Tool descriptions as LLM-facing
+behavioral guidance is a legitimate, first-class mechanism per SPEC §4.
+
+**Implications:** `ResolvedCard` now carries `bestMinor`; `describeCard()` output
+ends with a price segment; `search_cards` ORDER BY adds `lower(c.name)` +
+`b.best_minor`; tool descriptions are longer (load-bearing, not bloat).
+
+_Last updated by Claude Opus 4.6 on behalf of @cheyras -- 2026-08-11_
