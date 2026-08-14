@@ -1,5 +1,16 @@
 # UI Spec -- DeckScout design-system contract
 
+> **2026-08-14 — partially superseded by the shipped design system.** The
+> token values below describe the original pkmn.gg-derived dark scheme. The
+> design-system branch re-based every colour on named Tailwind-4 scales
+> (surfaces on warm stone, brand cyan/pink/amber), replaced Inter with
+> Figtree (body) + Fraunces (display), raised the type floor to 14px, and
+> shipped a reversible premium skin. The living source is now
+> `apps/web/src/theme.css` plus the `/design` reference surface (owner-only
+> in production; full editor under `pnpm dev`). Layout measurements and
+> behavioural sections below remain accurate. See Decision Log entries
+> 2026-08-11 → 2026-08-14.
+
 Design-system contract for the DeckScout frontend, distilled from observation of pkmn.gg. See also: [Frontend Research](Frontend-Research) for the stack rationale, [Architecture](Architecture) for the system design.
 
 
@@ -1486,4 +1497,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-08-11_
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-14_
