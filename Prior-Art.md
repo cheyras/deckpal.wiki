@@ -1,4 +1,4 @@
-# Prior Art — DeckScout
+# Prior Art — DeckPal
 
 Analysis of existing self-hosted TCG collection apps -- what to borrow, what to avoid, and the license landscape. See also: [Architecture](Architecture) for how these findings shaped the design.
 
@@ -222,7 +222,7 @@ creating `image_cache`]
 
 **Path layout: none — it is not on disk. Eviction: none. Size cap: none.** There is no TTL, no LRU,
 no prune job, and no configured maximum. The only disk-based cache is a separate one for Pokedex
-sprites/artwork at `DECKSCOUT_IMAGE_CACHE_DIR=/app/data/deckscout-images`. [verified: `docker-compose.yml`,
+sprites/artwork at `DECKPAL_IMAGE_CACHE_DIR=/app/data/deckpal-images`. [verified: `docker-compose.yml`,
 `backend/scripts/cache_pokedex_images.py`]
 
 > **Correction to the raw scan (see [Appendix](#appendix-raw-prior-art-scan)):** the raw scan states "Both also hotlink card images from

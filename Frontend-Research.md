@@ -1,10 +1,10 @@
 Frontend stack selection, virtualization, image delivery, offline/PWA, and build strategy research. See also: [Architecture](Architecture) for the synthesis, [UI Spec](UI-Spec) for the design contract.
 
-# FRONTEND.md — DeckScout front-end stack + performance plan
+# FRONTEND.md — DeckPal front-end stack + performance plan
 
 > **Scope.** Stack selection, virtualization, image delivery, offline/PWA, build strategy,
-> and specialist components for the DeckScout front-end. Written against [UI-SPEC.md](UI-Spec)
-> (design contract), [DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) (binding decisions), [research/DATA-LAYER.md](Data-Layer)
+> and specialist components for the DeckPal front-end. Written against [UI-SPEC.md](UI-Spec)
+> (design contract), [DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) (binding decisions), [research/DATA-LAYER.md](Data-Layer)
 > (corpus + image facts) and `research/BEHAVIOR-SPEC.md` (filter/sort surface).
 >
 > **Date of record: 2026-07-24.** Every version number below was read from the npm
@@ -34,7 +34,7 @@ Frontend stack selection, virtualization, image delivery, offline/PWA, and build
 | 5 | Virtualization? | **TanStack Virtual 3.14.8**, driven by a measured column count from `ResizeObserver`. Not `VirtuosoGrid` — it requires equally-sized items and owns the scroller. |
 | 6 | Charts? | **Hand-rolled SVG on `d3-scale` + `d3-shape` (21.1 KB gzip).** Recharts 3.10 is 143.9 KB gzip — 2.2× the entire React runtime, for one chart. |
 | 7 | Build on the Pi? | **Yes.** Rolldown removes the reason not to. Budget ~10–12 min cold, ~40–70 s warm, ~1.2 GB peak; run `nice -n 10`, keep `tsc` out of the deploy path. |
-| 8 | PWA on LAN? | **Blocked on plain HTTP.** `http://<lan-host>/deckscout/` is not a secure context → no service worker, no install, no offline. Fixable with split-horizon DNS (§C.1). This is the single most important finding in this document. |
+| 8 | PWA on LAN? | **Blocked on plain HTTP.** `http://<lan-host>/deckpal/` is not a secure context → no service worker, no install, no offline. Fixable with split-horizon DNS (§C.1). This is the single most important finding in this document. |
 | 9 | Offline on a phone? | **Catalog metadata: yes. All 1.87 GB of art: no, on any phone.** Ship a bounded "offline pack" (~50–120 MB) and be honest in the UI (§C.5). |
 | 10 | Virtualized grid + drag-and-drop? | **Do not build it.** Split the surfaces: grid is virtualized and never draggable; binder is paginated and never virtualized. The hard combination dissolves (§E.2). |
 
@@ -334,34 +334,34 @@ buggy encode/decode.
 
 ## A.6 Sub-path deployment — the constraint, made concrete
 
-[DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) (2026-07-24, remote access) fixes ingress as the existing nginx vhosts, and
-[Data Layer](Data-Layer) §1 already reserved the convention: `/deckscout/` + `/api/deckscout/` →
+[DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) (2026-07-24, remote access) fixes ingress as the existing nginx vhosts, and
+[Data Layer](Data-Layer) §1 already reserved the convention: `/deckpal/` + `/api/deckpal/` →
 `127.0.0.1:3700`. **[measured]** every existing app on this box follows
 `location /<name>/ { proxy_pass http://127.0.0.1:<port>/<name>/; }`. So the app is served
-from `/deckscout/`, never from a domain root, on **both** vhosts.
+from `/deckpal/`, never from a domain root, on **both** vhosts.
 
 Every layer that can get this wrong, and the setting that fixes it:
 
 | Layer | Setting | Notes |
 |---|---|---|
-| Vite | `base: '/deckscout/'` | **[verified]** rewrites JS-imported asset URLs, CSS `url()`, and `.html` asset refs at build. **Trailing slash required.** |
+| Vite | `base: '/deckpal/'` | **[verified]** rewrites JS-imported asset URLs, CSS `url()`, and `.html` asset refs at build. **Trailing slash required.** |
 | Runtime URL building | `import.meta.env.BASE_URL` | **[verified]** statically replaced — must be written *literally*; `import.meta.env['BASE_URL']` does not work. |
-| Router | `createRouter({ basepath: '/deckscout' })` | **[verified]** "useful for mounting a router instance at a subpath". Note **no** trailing slash here, unlike Vite. |
+| Router | `createRouter({ basepath: '/deckpal' })` | **[verified]** "useful for mounting a router instance at a subpath". Note **no** trailing slash here, unlike Vite. |
 | PWA manifest | `start_url`, `scope` | **[verified: vite-plugin-pwa src/options.ts]** both default to `resolveBasePath(viteConfig.base)` — inherited automatically. |
-| Service worker | `sw.js` emitted at `/deckscout/sw.js` | **[verified]** `src/html.ts` injects `${options.buildBase}${options.filename}`. A SW at `/deckscout/sw.js` can only control `/deckscout/*` — which is what we want. Do **not** try to widen it with `Service-Worker-Allowed`. |
-| Workbox SPA fallback | `workbox.navigateFallback` | Default is the *relative* `'index.html'` **[verified: options.ts]**, resolved against the SW's own URL → `/deckscout/index.html`. **Set it explicitly to `/deckscout/index.html`** rather than relying on that. |
-| API base | `/api/deckscout/` | Separate nginx location; keep it a sibling of `/deckscout/`, never nested, so the SW's navigation fallback can't swallow API 404s. |
-| Static images | `/deckscout/img/…` | nginx `alias`, never through Node (§B.3.6). |
-| Dev server | `base: '/deckscout/'` + `server.allowedHosts` | §D.4. |
+| Service worker | `sw.js` emitted at `/deckpal/sw.js` | **[verified]** `src/html.ts` injects `${options.buildBase}${options.filename}`. A SW at `/deckpal/sw.js` can only control `/deckpal/*` — which is what we want. Do **not** try to widen it with `Service-Worker-Allowed`. |
+| Workbox SPA fallback | `workbox.navigateFallback` | Default is the *relative* `'index.html'` **[verified: options.ts]**, resolved against the SW's own URL → `/deckpal/index.html`. **Set it explicitly to `/deckpal/index.html`** rather than relying on that. |
+| API base | `/api/deckpal/` | Separate nginx location; keep it a sibling of `/deckpal/`, never nested, so the SW's navigation fallback can't swallow API 404s. |
+| Static images | `/deckpal/img/…` | nginx `alias`, never through Node (§B.3.6). |
+| Dev server | `base: '/deckpal/'` + `server.allowedHosts` | §D.4. |
 
 **Reject `base: './'`.** Relative base is the usual "we don't know the deploy path" answer,
-but it breaks client-side routing: a deep URL like `/deckscout/series/sv/sv03.5/006` resolves
-relative asset URLs against `/deckscout/series/sv/sv03.5/`, 404ing every chunk. We know our
+but it breaks client-side routing: a deep URL like `/deckpal/series/sv/sv03.5/006` resolves
+relative asset URLs against `/deckpal/series/sv/sv03.5/`, 404ing every chunk. We know our
 path. Hard-code it.
 
-**Trap worth naming.** Because `base` is baked in at build time, a build made for `/deckscout/`
+**Trap worth naming.** Because `base` is baked in at build time, a build made for `/deckpal/`
 cannot be served at `/`. Add a `scripts/verify-base.mjs` postbuild check that greps `dist/index.html`
-for `/deckscout/assets/` and fails the build otherwise. That is thirty seconds of work and it
+for `/deckpal/assets/` and fails the build otherwise. That is thirty seconds of work and it
 prevents the exact expensive-late failure the brief warns about.
 
 ---
@@ -560,7 +560,7 @@ DPR-1 desktop deck grid (233) with margin, and is a clean 2× of the desktop DPR
   faster (~35 min) since it avoids per-image process spawn; `sharp` publishes prebuilt
   `linux-arm64` binaries. Neither tool is installed on this box today — `ffmpeg` and
   ImageMagick `convert` are **[measured]**; `libwebp7` is present but `cwebp` is not.
-- **Amends [DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md):** the open item currently reads "WebP only, **both** resolutions".
+- **Amends [DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md):** the open item currently reads "WebP only, **both** resolutions".
   This makes it three. Flag at the Phase 1 checkpoint; it is a +721 MB decision, not a
   free one.
 
@@ -575,10 +575,10 @@ nothing.
 <div class="relative w-full rounded-lg bg-surface-tertiary"
      style="aspect-ratio: 245 / 337">
   <img
-    src="/deckscout/img/en/sv/sv03.5/006.low.webp"
-    srcset="/deckscout/img/en/sv/sv03.5/006.low.webp  245w,
-            /deckscout/img/en/sv/sv03.5/006.mid.webp  400w,
-            /deckscout/img/en/sv/sv03.5/006.high.webp 600w"
+    src="/deckpal/img/en/sv/sv03.5/006.low.webp"
+    srcset="/deckpal/img/en/sv/sv03.5/006.low.webp  245w,
+            /deckpal/img/en/sv/sv03.5/006.mid.webp  400w,
+            /deckpal/img/en/sv/sv03.5/006.high.webp 600w"
     sizes="(min-width: 992px) 208px, (min-width: 576px) 33vw, 50vw"
     width="245" height="337"
     loading="lazy" decoding="async"
@@ -598,7 +598,7 @@ Point by point:
   and `object-fit: cover`: nothing is squashed and nothing is cropped. Consequence: the tile
   footprint becomes 207.81 × ~359.8 instead of 364.52 — **4.7 px shorter than the measured
   reference**. That is a conscious trade of 4.7 px of grid rhythm against not distorting
-  card art. Record it in [DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) so a future re-capture doesn't "fix" it back.
+  card art. Record it in [DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) so a future re-capture doesn't "fix" it back.
 - **`loading="lazy"`** is *partly redundant* under virtualization (off-window tiles aren't in
   the DOM) but still governs the overscan band. Keep it.
 - **`decoding="async"`** keeps WebP decode off the main thread — this is what protects INP
@@ -635,7 +635,7 @@ Consequences and actions:
    would ship as ~620 KB. Fix: `nginx -V` shows **`--with-http_gzip_static_module`** is
    compiled in **[measured]**, and `ngx_brotli` is **not**. So: precompress `dist/` at build
    time (`find dist -name '*.js' -o -name '*.css' -o -name '*.svg' | xargs gzip -9 -k`) and
-   add `gzip_static on; gzip_vary on;` to the DeckScout locations. This is better than runtime
+   add `gzip_static on; gzip_vary on;` to the DeckPal locations. This is better than runtime
    gzip — the Pi compresses once at `-9` instead of per-request at `-1`. **Do not** add
    `gzip_types` globally; that changes behaviour for six other services. Scope it to the
    pokedex locations only. **Never gzip `image/webp`** (already compressed; wastes CPU).
@@ -648,11 +648,11 @@ Consequences and actions:
    (the SSO auth subrequest snippet **[measured]**), is a self-inflicted DoS on a
    constrained host. Two mitigations, and the second needs a user decision:
    - **App-side (do this regardless):** the virtualizer already bounds in-flight images to
-     window+overscan. Additionally set `http2_max_concurrent_streams 32;` on the DeckScout
+     window+overscan. Additionally set `http2_max_concurrent_streams 32;` on the DeckPal
      server block.
-   - **Policy (ask the user):** exempt `location /deckscout/img/` from `auth_request`. The
+   - **Policy (ask the user):** exempt `location /deckpal/img/` from `auth_request`. The
      images are Nintendo/TPC card art, not personal data — the *collection* is the private
-     part, and that lives behind `/api/deckscout/`. Exempting images removes ~21,828 auth
+     part, and that lives behind `/api/deckpal/`. Exempting images removes ~21,828 auth
      subrequests from a full browse. **This is a security-posture change on a public vhost
      and must not be made silently.** Present it; do not decide it here.
 4. **Serve images from nginx, never from Node.** Use an nginx `alias` directive matching the origin's own `max-age=31536000`, and matching [Data Layer](Data-Layer) §5.3's plan. `sendfile` + the page cache means a warm image costs the Pi almost nothing.
@@ -800,7 +800,7 @@ Derivation for a mid-range phone (Pixel 6a class) on LAN:
 | Entry JS+CSS 185 KB gzip → ~600 KB raw | ~40 transfer | 50 Mbit/s effective Wi-Fi to a phone |
 | Parse + compile + execute 600 KB | ~600 | **[inferred]** ~1 MB/s main-thread JS on mid-tier mobile |
 | React mount + first shell paint | ~80 | |
-| Route loader → `/api/deckscout/sets/sv03.5` (9 KB gzip) | ~60 | Postgres keyset query + Express + LAN |
+| Route loader → `/api/deckpal/sets/sv03.5` (9 KB gzip) | ~60 | Postgres keyset query + Express + LAN |
 | Grid layout, 12 tiles | ~60 | Geometry precomputed; no measure pass |
 | Row-0 images: 6 × 16.4 KB, `fetchpriority=high` | ~80 | One HTTP/1.1 connection generation |
 | **Total** | **~945 ms** | |
@@ -885,7 +885,7 @@ and back for a device on the same LAN.
 address=/<public-hostname>/<lan-ip>
 ```
 
-LAN clients using this resolver then reach `https://<public-hostname>/deckscout/`
+LAN clients using this resolver then reach `https://<public-hostname>/deckpal/`
 over the LAN, with a valid cert, HTTP/2, and a real secure context — **no hairpin NAT, no
 second certificate, no new daemon.** Everything in this section then works identically on
 LAN and remote.
@@ -902,7 +902,7 @@ LAN and remote.
 
 **Alternatives, ranked:**
 1. **Split-horizon DNS (above).** Zero new components, reuses a valid public cert. ✅
-2. Second nginx server block on 443 for `deckscout.lan` with a private-CA cert, and install
+2. Second nginx server block on 443 for `deckpal.lan` with a private-CA cert, and install
    the CA on each device. Works, but iOS requires manually trusting the CA in Settings →
    General → About → Certificate Trust Settings, and it expires. Meh.
 3. Accept "no PWA on LAN; PWA only over the public hostname". Functional, but means the
@@ -923,13 +923,13 @@ us write `src/sw.ts` with Workbox 7.4.1 modules and still get the precache manif
 
 | Asset class | Strategy | Cache | Expiration |
 |---|---|---|---|
-| **App shell** (`index.html`, entry JS/CSS, Inter woff2, icons, brand `.webm` loader) | **Precache** (`precacheAndRoute(self.__WB_MANIFEST)`) | `deckscout-precache-<buildhash>` | Replaced wholesale on deploy; `cleanupOutdatedCaches: true` (plugin default **[verified]**) |
+| **App shell** (`index.html`, entry JS/CSS, Inter woff2, icons, brand `.webm` loader) | **Precache** (`precacheAndRoute(self.__WB_MANIFEST)`) | `deckpal-precache-<buildhash>` | Replaced wholesale on deploy; `cleanupOutdatedCaches: true` (plugin default **[verified]**) |
 | **Lazy route chunks** | Precache too | same | Total dist JS+CSS is ~600 KB raw. Precaching all of it makes every route work offline for the price of one background fetch. |
-| **Catalog API** (`/api/deckscout/sets/**`, `/cards/**`, `/pokedex/**`) | **StaleWhileRevalidate** | `deckscout-api-catalog` | `maxEntries: 300`, `maxAgeSeconds: 7d`. Catalog is immutable-ish; instant paint then refresh. |
-| **Price API** (`/api/deckscout/prices/**`) | **NetworkFirst**, `networkTimeoutSeconds: 3` | `deckscout-api-prices` | `maxAgeSeconds: 24h`. The [project brief](Project-Brief) §5 wants *last-known* prices offline — NetworkFirst gives exactly that. |
-| **Collection mutations** (POST/PATCH) | **Never cached.** Queue with `BackgroundSyncPlugin` | `deckscout-mutations` | `maxRetentionTime: 24h`. Lets you tick cards off in a card shop with no signal. |
-| **Card images** (`/deckscout/img/**`) | **CacheFirst** | `deckscout-img-v1` | See §C.5 — bounded, and the bound is the whole design problem |
-| **Set logos / symbols** (218 sets, ~4.4 MB **[[Data Layer](Data-Layer) §5.2]**) | **CacheFirst**, precache-on-install | `deckscout-chrome` | Never expire. 4.4 MB buys a fully-navigable offline app. |
+| **Catalog API** (`/api/deckpal/sets/**`, `/cards/**`, `/pokedex/**`) | **StaleWhileRevalidate** | `deckpal-api-catalog` | `maxEntries: 300`, `maxAgeSeconds: 7d`. Catalog is immutable-ish; instant paint then refresh. |
+| **Price API** (`/api/deckpal/prices/**`) | **NetworkFirst**, `networkTimeoutSeconds: 3` | `deckpal-api-prices` | `maxAgeSeconds: 24h`. The [project brief](Project-Brief) §5 wants *last-known* prices offline — NetworkFirst gives exactly that. |
+| **Collection mutations** (POST/PATCH) | **Never cached.** Queue with `BackgroundSyncPlugin` | `deckpal-mutations` | `maxRetentionTime: 24h`. Lets you tick cards off in a card shop with no signal. |
+| **Card images** (`/deckpal/img/**`) | **CacheFirst** | `deckpal-img-v1` | See §C.5 — bounded, and the bound is the whole design problem |
+| **Set logos / symbols** (218 sets, ~4.4 MB **[[Data Layer](Data-Layer) §5.2]**) | **CacheFirst**, precache-on-install | `deckpal-chrome` | Never expire. 4.4 MB buys a fully-navigable offline app. |
 
 `registerType`: **`'prompt'`**, not `'autoUpdate'`. **[verified: options.ts]** `'prompt'` is
 the plugin's own default. Auto-update swaps the SW mid-session, and this app holds
@@ -937,7 +937,7 @@ significant unsaved-feeling client state (a filter/sort/scroll position deep in 
 browse). Show the toast that [UI Spec](UI-Spec) §3.14 already specifies — bottom-right, `--shadow-sticker`,
 14px/700 — with "Update available · Reload".
 
-`navigateFallback: '/deckscout/index.html'` and `navigateFallbackDenylist: [/^\/api\//]` so an
+`navigateFallback: '/deckpal/index.html'` and `navigateFallbackDenylist: [/^\/api\//]` so an
 API 404 surfaces as a 404, not as a silently-served HTML shell (a bug that presents as
 "JSON.parse: unexpected token <").
 
@@ -1045,7 +1045,7 @@ but *never* default it on.
 error_page 401 =302 https://$host/<sso-path>/?rd=$target_url;
 ```
 
-An expired SSO session turns **every** request — including `fetch('/api/deckscout/...')`
+An expired SSO session turns **every** request — including `fetch('/api/deckpal/...')`
 from inside the service worker — into a **302 to an HTML login page**. The classic failure:
 the SW caches that HTML under the API's cache key, and from then on the app "loads" but every
 query returns a login page. Users experience it as permanent, unexplainable corruption that
@@ -1062,8 +1062,8 @@ Three guards, all mandatory:
 3. **Prefer `fetch(..., { redirect: 'manual' })`** for API calls so a 302 is observable rather
    than silently followed into HTML.
 
-Separately: **the service worker script itself must not be gated.** `/deckscout/sw.js` and
-`/deckscout/manifest.webmanifest` need to be reachable for registration and install. If
+Separately: **the service worker script itself must not be gated.** `/deckpal/sw.js` and
+`/deckpal/manifest.webmanifest` need to be reachable for registration and install. If
 the SSO gateway 302s `sw.js`, the browser refuses to register a SW whose response isn't JavaScript,
 and the PWA silently never installs — with no console error that names the cause. Give them
 their own `location` with `auth_request off;`, or accept that install only works while a
@@ -1148,19 +1148,19 @@ Guardrails:
    **6.84 GB/day** at idle. A cold `pnpm install` writes ~450 MB of tiny files. Prefer
    `--frozen-lockfile`, never `--force`, and don't rebuild `node_modules` on every deploy.
 
-**Escape hatch if it does struggle:** build in a `tmpfs` (`--outDir /dev/shm/deckscout-dist`,
+**Escape hatch if it does struggle:** build in a `tmpfs` (`--outDir /dev/shm/deckpal-dist`,
 then `rsync` to `dist/`). ~200 MB of the 8 GB RAM, and it removes the microSD from the build
 loop entirely. Worth doing on day one, honestly — it's one line and it protects the card.
 
 ## D.4 Dev-server workflow through nginx
 
-The dev server must serve from `/deckscout/` too, or every path assumption differs between dev
+The dev server must serve from `/deckpal/` too, or every path assumption differs between dev
 and prod — the exact class of bug the sub-path constraint is about.
 
 ```ts
 // vite.config.ts  (illustrative)
 export default defineConfig({
-  base: '/deckscout/',
+  base: '/deckpal/',
   plugins: [
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
     react(),
@@ -1179,20 +1179,20 @@ export default defineConfig({
     port: 3709,                          // inside the 3700–3709 block reserved by Data Layer
     strictPort: true,
     allowedHosts: ['localhost'],  // add production hosts as needed
-    proxy: { '/api/deckscout': { target: 'http://127.0.0.1:3700', changeOrigin: true } },
+    proxy: { '/api/deckpal': { target: 'http://127.0.0.1:3700', changeOrigin: true } },
   },
 })
 ```
 
 Two ways to reach it, and I recommend the first:
 
-- **Direct, over an SSH tunnel** (`ssh -L 3709:127.0.0.1:3709 pi`) → `http://localhost:3709/deckscout/`.
+- **Direct, over an SSH tunnel** (`ssh -L 3709:127.0.0.1:3709 pi`) → `http://localhost:3709/deckpal/`.
   `localhost` **is** a secure context **[verified: MDN]**, so the service worker, install
   prompt and storage APIs all work in dev *without* touching nginx. HMR works over the
   tunnel with no `hmr.clientPort` gymnastics. **This is the clean answer** and it means we
   never reload nginx for development.
 - **Through nginx**, only when testing the real ingress: a temporary
-  `location /deckscout/ { proxy_pass http://127.0.0.1:3709/deckscout/; }` with WebSocket upgrade
+  `location /deckpal/ { proxy_pass http://127.0.0.1:3709/deckpal/; }` with WebSocket upgrade
   headers for HMR, and `server.hmr.clientPort = 443` on the public vhost. Requires an nginx
   reload → **requires asking the user**. Reserve it for pre-Phase-7 verification.
 
@@ -1202,7 +1202,7 @@ message ("Blocked request") does not obviously point at nginx.
 
 **Caveat on `devOptions.enabled`:** leave the dev service worker **off**. A live SW in dev
 caches modules and produces "my change didn't apply" confusion that costs hours. Test the
-SW against `vite preview --base /deckscout/` over the SSH tunnel instead — a real build, a real
+SW against `vite preview --base /deckpal/` over the SSH tunnel instead — a real build, a real
 SW, on a secure `localhost` origin.
 
 ---
@@ -1283,7 +1283,7 @@ the profile's energy-type count grid (§3.18) and the deck-builder's `0/60` dock
   phones and tablets. Touch dragging behaves like it used to."* **Touch drag is a
   first-class, evidenced requirement.**
 - **Binder:** BEHAVIOR-SPEC §7 — 9 / 12 / 4-pocket pages, slot identity, empty slots as
-  placeholders, drag-reorder, search-to-slot. [DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) correction #8: *"The 9-pocket
+  placeholders, drag-reorder, search-to-slot. [DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) correction #8: *"The 9-pocket
   positioned binder is ours to build."*
 
 ### The library
@@ -1300,7 +1300,7 @@ the profile's energy-type count grid (§3.18) and the deck-builder's `0/60` dock
 abandonment (the team is shipping `@dnd-kit/react`), but it is a maintenance signal. The
 mitigation is that our usage is confined to one `<BinderPage>` and one `<SortableList>`
 component, so a future migration to `@dnd-kit/react` v1 is a two-file change. Note it in
-[DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) and revisit when `@dnd-kit/react` reaches 1.0.
+[DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) and revisit when `@dnd-kit/react` reaches 1.0.
 
 ### The known-hard combination — and how we avoid it entirely
 
@@ -1330,7 +1330,7 @@ component, so a future migration to `@dnd-kit/react` v1 is a two-file change. No
   (>200 items), offer *move-to-position* (a numeric input / "move to page N slot M") instead
   of a drag across 400 rows — which is a better interaction on a phone anyway.
 
-**Rule to write into [ARCHITECTURE.md](https://github.com/cheyras/deckscout/blob/main/ARCHITECTURE.md): a component is either virtualized or draggable. Never
+**Rule to write into [ARCHITECTURE.md](https://github.com/cheyras/deckpal/blob/main/ARCHITECTURE.md): a component is either virtualized or draggable. Never
 both.** If someone later proposes a virtualized draggable grid, this is the paragraph to
 point at.
 
@@ -1371,13 +1371,13 @@ Not for a subagent to decide. Each has a real cost or a real blast radius.
 1. **Split-horizon DNS for the public hostname via a local DNS resolver** — the only
    cheap way to get a secure context (and therefore *any* PWA) on LAN. Changes DNS behaviour
    for services the user depends on. **§C.1. Highest priority; everything PWA depends on it.**
-2. **Exempt `/deckscout/img/` (and `/deckscout/sw.js`, `/deckscout/manifest.webmanifest`) from
+2. **Exempt `/deckpal/img/` (and `/deckpal/sw.js`, `/deckpal/manifest.webmanifest`) from
    the SSO gate** on the public vhost. Security-posture change; also removes ~21,828 auth
    subrequests from a full browse and unblocks SW registration. **§B.3.5, §C.6.**
 3. **Add a third `mid` (400w, q75) image tier: +721 MB, ~5.5 h one-off encode.** Halves the
-   worst path in the app (mobile set page 14.4 MB → 6.8 MB). Amends [DECISIONS.md](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md)'s "both
+   worst path in the app (mobile set page 14.4 MB → 6.8 MB). Amends [DECISIONS.md](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md)'s "both
    resolutions". **§B.3.3.**
-4. **Scope `gzip_static on` to the DeckScout nginx locations** and precompress `dist` at build.
+4. **Scope `gzip_static on` to the DeckPal nginx locations** and precompress `dist` at build.
    JS/CSS/JSON are served **uncompressed on this box today** (`gzip_types` commented out).
    Do not change it globally — six other services share that config. **§B.3.5.**
 5. **Accept the 4.7 px tile-height deviation** from [UI Spec](UI-Spec) §3.2, in exchange for not

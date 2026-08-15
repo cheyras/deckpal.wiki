@@ -1,8 +1,8 @@
-**Canonical copy:** [`ARCHITECTURE.md`](https://github.com/cheyras/deckscout/blob/main/ARCHITECTURE.md) in the repo is the source of truth. This wiki page mirrors it and adds deep-dive context from the research documents.
+**Canonical copy:** [`ARCHITECTURE.md`](https://github.com/cheyras/deckpal/blob/main/ARCHITECTURE.md) in the repo is the source of truth. This wiki page mirrors it and adds deep-dive context from the research documents.
 
 ---
 
-# DeckScout — Architecture
+# DeckPal — Architecture
 
 **Status:** Target architecture for the cloud pivot, drafted 2026-08-09. This
 document supersedes the prior self-hosted architecture. Historical design
@@ -16,21 +16,21 @@ where it was measured.
 | Document | What it settles |
 |---|---|
 | [Data Layer](Data-Layer) | Catalog ingest, prices, images, storage engine, sync jobs |
-| [`research/SCHEMA.md`](https://github.com/cheyras/deckscout/blob/main/research/SCHEMA.md) | Tables, DDL, indexes |
-| [`research/DECK-FORMATS.md`](https://github.com/cheyras/deckscout/blob/main/research/DECK-FORMATS.md) | Legality rules, PTCGL grammar, format data sources |
+| [`research/SCHEMA.md`](https://github.com/cheyras/deckpal/blob/main/research/SCHEMA.md) | Tables, DDL, indexes |
+| [`research/DECK-FORMATS.md`](https://github.com/cheyras/deckpal/blob/main/research/DECK-FORMATS.md) | Legality rules, PTCGL grammar, format data sources |
 | [Dex Data](Dex-Data) | Species mapping, sprites, capture semantics |
-| [`research/BEHAVIOR-SPEC.md`](https://github.com/cheyras/deckscout/blob/main/research/BEHAVIOR-SPEC.md) | Product behavior -- the three goals, variants, lists |
-| [`research/ROUTE-MAP.md`](https://github.com/cheyras/deckscout/blob/main/research/ROUTE-MAP.md) | URL structure / IA |
+| [`research/BEHAVIOR-SPEC.md`](https://github.com/cheyras/deckpal/blob/main/research/BEHAVIOR-SPEC.md) | Product behavior -- the three goals, variants, lists |
+| [`research/ROUTE-MAP.md`](https://github.com/cheyras/deckpal/blob/main/research/ROUTE-MAP.md) | URL structure / IA |
 | [UI Spec](UI-Spec) | Design tokens, components, layout |
 | [Frontend Research](Frontend-Research) | Frontend stack + performance plan |
 | [Prior Art](Prior-Art) | What to borrow, what to avoid, license posture |
-| [`DECISIONS.md`](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) | Locked decisions + corrections to the original brief |
+| [`DECISIONS.md`](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) | Locked decisions + corrections to the original brief |
 
 ---
 
 ## 1. The one-paragraph version
 
-DeckScout is a multi-user Pokemon TCG collection platform deployed on Vercel
+DeckPal is a multi-user Pokemon TCG collection platform deployed on Vercel
 (serverless API + SPA) and Supabase (Postgres with RLS, Auth, Storage CDN). It
 holds its own copy of the card catalog, cached card art, and accumulating price
 history -- so it keeps working if every upstream vanishes. Card data is imported
@@ -95,7 +95,7 @@ apps/
 vercel.json             <- rewrites + function config
 ```
 
-**Base path:** The API serves at `/api/*` (previously `/deckscout/api/*` behind
+**Base path:** The API serves at `/api/*` (previously `/deckpal/api/*` behind
 a reverse proxy). The SPA serves from the domain root.
 
 **Why not individual functions or Hono?** The existing SQL is complex (multi-CTE
@@ -259,7 +259,7 @@ falsifiable on the cloud side rather than self-reported.
 ### Cache-on-demand: the Vercel image function (added 2026-08-10)
 
 The cloud deployment does **not** eagerly mirror the ~1.9 GB image corpus into
-Supabase Storage. `/deckscout/images/*` is served by a serverless function
+Supabase Storage. `/deckpal/images/*` is served by a serverless function
 (`api/images.mjs` → `apps/api/src/images/handler.ts`), routed **first** in
 `vercel.json`'s rewrites (ahead of `/api/(.*)` and the SPA catch-all):
 
@@ -276,7 +276,7 @@ Supabase Storage. `/deckscout/images/*` is served by a serverless function
   image URL on the cloud deployment fell through to the SPA's `index.html` and
   served `200 text/html` as if it were a picture.
 
-Path validation (`parseImagePath()` in `@deckscout/storage`) is an allow-list
+Path validation (`parseImagePath()` in `@deckpal/storage`) is an allow-list
 regex with no separator character, so the parsed relative path — which becomes
 the Storage object key — cannot escape its subtree via `..` or percent-escape
 tricks. A full eager backfill of the disk cache remains available (the object
@@ -410,8 +410,8 @@ matched nothing: it died at `spawn magick` (#20)".
 
 ### MCP server -- multi-user, live at `/mcp`
 
-`rotom-mcp` (21 tools) is no longer single-user. It is served to any signed-up
-user from a Vercel function at `https://deckscout.io/mcp`
+`deckpal-mcp` (21 tools) is no longer single-user. It is served to any signed-up
+user from a Vercel function at `https://deckpal.app/mcp`
 (`api/mcp.mjs` → `apps/mcp/src/cloud.ts`), authenticated per-user by a personal
 access token rather than the old shared `x-brain-key`. Self-host is unchanged
 and keeps `x-brain-key` (`apps/mcp/src/index.ts`).
@@ -468,7 +468,7 @@ can't be enumerated) — served straight off Supabase's CDN,
 to 256×256 WebP with `sharp`, which also strips EXIF/GPS and rejects anything
 that isn't a real, decodable JPEG/PNG/WebP (GIF and SVG are refused outright).
 Body cap is 3 MB, below Vercel's 4.5 MB function-request limit, so the
-rejection is DeckScout's own message rather than the platform's.
+rejection is DeckPal's own message rather than the platform's.
 
 The avatar record deliberately does **not** live in `image_asset` (a
 documented, written-down exception to the "every stored byte has a provenance
@@ -499,7 +499,7 @@ wrong. They are listed here because each one is silent when wrong.
 
 ## 12. Data model
 
-Full DDL, indexes and worked SQL: [`research/SCHEMA.md`](https://github.com/cheyras/deckscout/blob/main/research/SCHEMA.md).
+Full DDL, indexes and worked SQL: [`research/SCHEMA.md`](https://github.com/cheyras/deckpal/blob/main/research/SCHEMA.md).
 
 **Variants are the atomic unit.** `card_variant` is the ownership, pricing and
 buy-link row. The natural key is `(card_id, variant_kind_code)`.

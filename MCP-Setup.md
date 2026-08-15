@@ -1,14 +1,14 @@
-# DeckScout — Connecting an AI Assistant (MCP)
+# DeckPal — Connecting an AI Assistant (MCP)
 
-DeckScout speaks the **Model Context Protocol**, so an assistant can answer
+DeckPal speaks the **Model Context Protocol**, so an assistant can answer
 questions about *your* collection: what you own, what a set still needs, what
-a deck costs, how it has been performing. This is DeckScout's headline
+a deck costs, how it has been performing. This is DeckPal's headline
 feature — a multi-user MCP server, so each collector connects their own
 assistant to their own data. The cloud deployment serves it at
-`https://deckscout.io/mcp` (Streamable HTTP) for every signed-up user; a
+`https://deckpal.app/mcp` (Streamable HTTP) for every signed-up user; a
 self-host deployment runs the same server as its own process. This page is
 the setup guide; see
-[`DEPLOYMENT.md`](https://github.com/cheyras/deckscout/blob/main/DEPLOYMENT.md)
+[`DEPLOYMENT.md`](https://github.com/cheyras/deckpal/blob/main/DEPLOYMENT.md)
 in the repo for the canonical copy.
 
 ---
@@ -20,10 +20,10 @@ the MCP Authorization spec (OAuth 2.1 + PKCE + dynamic client registration —
 `apps/api/src/oauthServer.ts`).
 
 1. In your client, add a custom MCP connector pointed at
-   `https://deckscout.io/mcp` and choose **Connect** (not a manual-header
+   `https://deckpal.app/mcp` and choose **Connect** (not a manual-header
    option).
-2. Your client registers itself, then opens `https://deckscout.io/authorize`
-   in a browser tab. Sign in to DeckScout if you aren't already — an account
+2. Your client registers itself, then opens `https://deckpal.app/authorize`
+   in a browser tab. Sign in to DeckPal if you aren't already — an account
    is required (there is no anonymous or auto-created access).
 3. Approve the consent screen — it names the client asking and exactly what
    it can do (read/write your collection, decks, lists, battle logs; not your
@@ -38,15 +38,15 @@ like one you created by hand, with the same **Revoke** button.
 
 Some clients (or older versions) only take a static URL or header. For those:
 
-1. Sign in at <https://deckscout.io> and open **Profile** (the avatar, top
+1. Sign in at <https://deckpal.app> and open **Profile** (the avatar, top
    right).
 2. Scroll to **Agent access** and press **New token**.
 3. Name it after the client — e.g. `claude.ai` or `Claude on my laptop` — and
    press **Create token**.
-4. Copy the value **immediately.** DeckScout stores only a SHA-256 hash, so
+4. Copy the value **immediately.** DeckPal stores only a SHA-256 hash, so
    the token is shown exactly once and can never be recovered. Alongside it
    you also get a **personal connector URL** of the form
-   `https://deckscout.io/mcp/dsk_…` — copy that too.
+   `https://deckpal.app/mcp/dsk_…` — copy that too.
 
 Tokens are listed afterwards by their `dsk_…` prefix with their creation and
 last-used dates, and can be revoked from the same panel at any time — same as
@@ -54,7 +54,7 @@ an OAuth-connected client, because it's the same underlying credential.
 
 **A · If the dialog has a "Request headers" section**
 
-1. Remote MCP server URL: `https://deckscout.io/mcp`
+1. Remote MCP server URL: `https://deckpal.app/mcp`
 2. Open **Request headers**. Choose the header name `authorization` and set
    the value to `Bearer <your token>` — the word `Bearer`, one space, then
    the token. Mark it **Required**.
@@ -62,7 +62,7 @@ an OAuth-connected client, because it's the same underlying credential.
 
 **B · If there is no header field either — use your personal connector URL**
 
-1. Remote MCP server URL: paste `https://deckscout.io/mcp/dsk_…` (the
+1. Remote MCP server URL: paste `https://deckpal.app/mcp/dsk_…` (the
    personal connector URL from step 4 above).
 2. Add no headers. Click **Add**.
 
@@ -77,12 +77,12 @@ personal-connector-URL *and* letting it separately attempt OAuth has been
 observed to make some clients treat the token in the URL's last path segment
 as if it were an OAuth `client_id`, which can never resolve (it was never
 registered as one) and surfaces as "unknown client_id." If you hit that,
-delete the connector and re-add it with the bare `https://deckscout.io/mcp`
+delete the connector and re-add it with the bare `https://deckpal.app/mcp`
 URL via Connect (§1) instead.
 
 ## 3. Check that it works
 
-Start a new chat, enable DeckScout in the tools menu, and ask:
+Start a new chat, enable DeckPal in the tools menu, and ask:
 
 > what is my collection worth, and which set am I closest to finishing?
 
@@ -92,25 +92,25 @@ Profile → Agent access updates within a minute.
 ## 4. Claude Code
 
 ```bash
-claude mcp add --transport http deckscout https://deckscout.io/mcp
+claude mcp add --transport http deckpal https://deckpal.app/mcp
 ```
 
 Claude Code runs the OAuth flow itself and opens `/authorize` in your
 browser. To use a static token instead: `claude mcp add --transport http
-deckscout https://deckscout.io/mcp --header "Authorization: Bearer <your
+deckpal https://deckpal.app/mcp --header "Authorization: Bearer <your
 token>"`.
 
 `claude mcp list` should then print:
 
 ```
-deckscout: https://deckscout.io/mcp (HTTP) - ✔ Connected
+deckpal: https://deckpal.app/mcp (HTTP) - ✔ Connected
 ```
 
-Remove it with `claude mcp remove deckscout`.
+Remove it with `claude mcp remove deckpal`.
 
 ## 5. If it doesn't connect
 
-- Use `https://deckscout.io` **exactly** — not `www.deckscout.io`. The `www`
+- Use `https://deckpal.app` **exactly** — not `www.deckpal.app`. The `www`
   host 308-redirects to the apex, and a redirect to a different host
   silently drops the `Authorization` header (and breaks the OAuth
   redirect_uri exact-match check).
@@ -139,11 +139,11 @@ client or reconnect to get a new one.
 
 ## Any other MCP client
 
-Point it at `https://deckscout.io/mcp` over **Streamable HTTP** and either
+Point it at `https://deckpal.app/mcp` over **Streamable HTTP** and either
 let it run OAuth discovery (`.well-known/oauth-protected-resource` →
 `.well-known/oauth-authorization-server` → register → `/authorize` →
 `/token`), or give it an `Authorization: Bearer <token>` header, or point it
-at `https://deckscout.io/mcp/<token>` with no header at all.
+at `https://deckpal.app/mcp/<token>` with no header at all.
 
 ## What the token grants
 
@@ -173,16 +173,16 @@ The OAuth "Connect" flow above is cloud-only (it mints `api_token` rows tied
 to a Supabase user, which self-host has no concept of):
 
 ```bash
-pnpm --filter deckscout-mcp build
-ROTOM_MCP_KEY=$(openssl rand -hex 32) node apps/mcp/dist/index.js
+pnpm --filter deckpal-mcp build
+DECKPAL_MCP_KEY=$(openssl rand -hex 32) node apps/mcp/dist/index.js
 ```
 
 | Variable | Meaning |
 |---|---|
-| `ROTOM_MCP_KEY` | Shared secret required in the `x-brain-key` header. Startup fails without it. |
+| `DECKPAL_MCP_KEY` | Shared secret required in the `x-brain-key` header. Startup fails without it. |
 | `MCP_ALLOWED_HOSTS` | Comma-separated `Host` allowlist (DNS-rebinding protection). Default `127.0.0.1,localhost`. |
-| `DECKSCOUT_MCP_PORT` | Listen port. Default `3704`. |
-| `DECKSCOUT_API_BASE` | Where the REST API lives. Default `http://127.0.0.1:3700/deckscout/api`. |
+| `DECKPAL_MCP_PORT` | Listen port. Default `3704`. |
+| `DECKPAL_API_BASE` | Where the REST API lives. Default `http://127.0.0.1:3700/deckpal/api`. |
 
 Expose it through your reverse proxy at whatever path you like, add the
 `x-brain-key` header there (or have the client send it), and point your MCP

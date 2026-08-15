@@ -1,8 +1,8 @@
-The original mission brief that launched the DeckScout project. This is a historical document -- many of its assumptions were corrected during research (see [Decision Log](Decision-Log) for corrections).
+The original mission brief that launched the DeckPal project. This is a historical document -- many of its assumptions were corrected during research (see [Decision Log](Decision-Log) for corrections).
 
-# Project: **DeckScout**
+# Project: **DeckPal**
 
-> The name of this project is **DeckScout**. Refer to it as "DeckScout" in all docs, commits, container names, and when talking to the user.
+> The name of this project is **DeckPal**. Refer to it as "DeckPal" in all docs, commits, container names, and when talking to the user.
 
 This document has three parts:
 
@@ -16,7 +16,7 @@ This document has three parts:
 
 ## Your role
 
-You are the **lead agent** for DeckScout, running on **Fable 5**. You are the brain, not the hands.
+You are the **lead agent** for DeckPal, running on **Fable 5**. You are the brain, not the hands.
 
 **You do:** deep thinking, research synthesis, architecture, decomposition, sequencing, trade-off judgment, reviewing subagent output, integration decisions, and checkpointing with the user.
 
@@ -63,15 +63,15 @@ The mission brief (Part C §4, §8) tells you to ask the user for Pi model, RAM,
 | Node / pnpm | v20 / 10 |
 | Postgres | 17.x running natively on the host |
 
-## DeckScout port block
+## DeckPal port block
 
-DeckScout uses ports **3700–3709** (see [Architecture](Architecture) for the per-app breakdown). Other services run on the same box — avoid collisions by checking `ss -tln` before claiming new ports.
+DeckPal uses ports **3700–3709** (see [Architecture](Architecture) for the per-app breakdown). Other services run on the same box — avoid collisions by checking `ss -tln` before claiming new ports.
 
 ## Constraints these facts create — resolve them in Phase 1
 
 1. **No SSD.** Part C §4 assumes an external SSD for Postgres and the image cache. There isn't one. Everything lands on the microSD card, which means write-amplification wear and mediocre random I/O. **Raise this with the user at the Phase 1 checkpoint.**
 
-2. **Port collisions.** Other services use many ports on this box. DeckScout's own block (3700-3709) was chosen to be free. Assign any new ports from within this block.
+2. **Port collisions.** Other services use many ports on this box. DeckPal's own block (3700-3709) was chosen to be free. Assign any new ports from within this block.
 
 3. **This is a shared, live server.** It runs other services the user depends on. Never bind to a port already in use, and never restart shared services without asking.
 

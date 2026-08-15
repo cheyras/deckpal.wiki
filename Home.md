@@ -1,12 +1,12 @@
-# DeckScout Wiki
+# DeckPal Wiki
 
-DeckScout is an open-core TCG collection platform deployed on Vercel + Supabase
+DeckPal is an open-core TCG collection platform deployed on Vercel + Supabase
 (cloud) or plain Postgres (self-host). Browse a full card catalog, track your
 collection across printings, see prices, explore the Pokedex, build decks with
 battle-log intelligence, scan cards, and set completion goals.
 
 The repo is AGPL-3.0 and lives at
-[github.com/cheyras/deckscout](https://github.com/cheyras/deckscout).
+[github.com/cheyras/deckpal](https://github.com/cheyras/deckpal).
 
 ---
 
@@ -16,7 +16,7 @@ The repo is AGPL-3.0 and lives at
 
 | Page | What it covers |
 |---|---|
-| [Architecture](Architecture) | System architecture, RLS model, storage, sync design. **Note:** the canonical copy is [`ARCHITECTURE.md`](https://github.com/cheyras/deckscout/blob/main/ARCHITECTURE.md) in the repo; this wiki page adds deep-dive context. |
+| [Architecture](Architecture) | System architecture, RLS model, storage, sync design. **Note:** the canonical copy is [`ARCHITECTURE.md`](https://github.com/cheyras/deckpal/blob/main/ARCHITECTURE.md) in the repo; this wiki page adds deep-dive context. |
 | [Data Layer](Data-Layer) | Catalog ingest, prices, images, storage engine, sync jobs -- the feasibility and sizing research that shaped the architecture. |
 | [Frontend Research](Frontend-Research) | Frontend stack selection, virtualization, image delivery, offline/PWA, build strategy. |
 | [Dex Data](Dex-Data) | Species mapping, sprites, capture semantics -- how TCG cards link to the National Pokedex. |
@@ -29,7 +29,7 @@ The repo is AGPL-3.0 and lives at
 |---|---|
 | [Prior Art](Prior-Art) | What to borrow, what to avoid, license posture -- analysis of existing self-hosted TCG collection apps. |
 | [Project Brief](Project-Brief) | The original mission brief that launched the project (historical). |
-| [Decision Log](Decision-Log) | Snapshot of the running decision log. The living version is [`DECISIONS.md`](https://github.com/cheyras/deckscout/blob/main/DECISIONS.md) in the repo. |
+| [Decision Log](Decision-Log) | Snapshot of the running decision log. The living version is [`DECISIONS.md`](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) in the repo. |
 
 ### Meta
 
