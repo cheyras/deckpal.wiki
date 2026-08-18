@@ -611,9 +611,14 @@ the componentization ledger. It has two modes with one structural rule:
 
 ## 15. Deck-E — the 3D character runtime
 
-**Status: initial implementation, dev-only.** Route `/dev/decke`, gated with
-`notFound()` outside `import.meta.env.DEV` and lazy-loaded so three.js never
-enters the main bundle. `ARCHITECTURE.md` §15 in the repo is the canonical short
+**Status: complete, dev-only.** Route `/dev/decke`. The whole route — the lazy
+`import()` included — is built inside a block guarded by `import.meta.env.DEV`,
+so in a production build the chunk is never emitted; `beforeLoad` also throws
+`notFound()` as a second line of defence. Gating only `beforeLoad` is not
+enough, and the way that bites is not obvious: the `import()` stays reachable,
+rollup emits the chunk anyway, and `vite-plugin-pwa` puts it in the precache
+manifest, so every production user downloads 945 kB of three.js for a route they
+cannot open. `ARCHITECTURE.md` §15 in the repo is the canonical short
 version; this page carries the reasoning.
 
 Deck-E is a stylized robot Pokemon TCG deck box who will eventually be the AI
@@ -639,7 +644,8 @@ Verified wrong while porting:
 | `Eye_Stabilize` exists, defaults 0 | **does not exist in the file at all** |
 | `thinking` is a stepped 7.5 Hz register | rebuilt as a spring rock with **zero** step beats |
 | the grain normal map "was never wired" | it **is** wired — a different 2-node material had been inspected |
-| the 115 deg gape is the hinge angle | **split across two objects**, 105.10 deg + 9.85 deg |
+| the brow sockets are lid riders placed at `H_mouth · field(P)` | they are children of `Eye_Rig`, and their world position is measurably not `field(P)` |
+| the 115 deg gape is the hinge angle | carried by **two objects**, but not as a share of the gape - the second is a pivot correction (below). At frame 1834 it reads 105.10 + 9.85 deg, which is what made the share reading look right |
 
 The upstream playbook generator has also been broken since 2026-08-16 (it reads
 Catmull-Rom profile tables that were deleted when the flight timing became a
@@ -680,8 +686,134 @@ the PRNG, idle float and blink curve to 1e-12.
 
 For images, `/dev/decke?parity=1` reproduces Blender's exact camera and backdrop,
 and `markers.json` maps all 55 Blender timeline frames to their states, which is
-what makes frame-by-frame comparison possible at all. Silhouette IoU across eight
-reference poses runs 0.89–0.99.
+what makes frame-by-frame comparison possible at all. Silhouette IoU across **14 reference poses** runs 0.90-0.99, and the numbers are
+reproducible — two consecutive runs are bit-identical:
+
+| state | IoU | state | IoU | state | IoU |
+|---|---|---|---|---|---|
+| `alert_star` | 0.991 | `curious_hold` | 0.964 | `travel_far` | 0.934 |
+| `boot_pop` | 0.985 | `thinking` | 0.961 | `point` | 0.928 |
+| `loading` | 0.983 | `rest` | 0.957 | `confused` | 0.920 |
+| `card_present` | 0.983 | `sad_hold` | 0.947 | `happy_peak` | 0.912 |
+| `sleep` | 0.982 | | | `card_stash` | 0.904 |
+
+Getting that reproducibility took pinning two pieces of procedural state that
+survive the page warm-up — the blink schedule's monotonic cursor and the idle
+float's integrated clock. Unpinned, two identical runs differed by **up to 0.045
+IoU**, which is enough to hide a real regression or invent one; `card_stash`
+alone swung 0.907 to 0.952 between runs. That is a measurement fix, not a
+character fix: it does not make the port match Blender's baked float, and
+nothing can.
+
+Three clips are also compared **frame-by-frame**, because a pose error shows up
+in a still and a timing error does not. `alert_dizzy` — a spin, so any phase
+error is obvious — tracks to under a pixel of centroid drift for 1.7 seconds.
+That instrument is what caught `travel_far`.
+
+### Three hierarchy facts that each cost a day
+
+Every one of these is the same mistake twice over - modelling a relationship
+analytically when the file expresses it as **parentage** - and each was found by
+measuring one pose against the file rather than by reading the rig.
+
+**The lid pivot is a matrix pair, not an angle pair.** The two nodes carry
+
+```
+Lid_Hinge.basis   = Cf * MouthRot
+DeckBox_Lid.basis = Cf^-1 * T(H_rest)
+```
+
+where `Cf` is the deformation field's full frame at the hinge. Their product is
+`Cf * MouthRot * Cf^-1 * T(H_rest)` - a rotation about the *deformed* hinge that
+collapses to `T(H_rest)` at mouth 0, so the closed seam is untouched at every
+deformation value. The port originally set only `rotation.x` on each node and
+left both positions at rest. But `DeckBox_Lid.location` is **keyed** in the file
+and reaches `(0, 0.152263, -0.117046)` at the full gape; it is
+`R(-Cf) * (H_rest - F)`, the counter-translation that keeps the lid's origin on
+the hinge once the field has moved the hinge to `F`. Ignoring it put the lid
+**0.313 blender units** out of place, which is why `card_stash` was by a wide
+margin the worst-scoring frame (IoU 0.830, centroid 18.5 px out). Driving both
+nodes as full local matrices reproduces the file to 2e-6 at frame 1834 and to
+4e-6 at frame 716, and took that frame to 0.904 / 10.0 px.
+
+Taking only the X euler of `Cf` also silently discards its lean and twist
+components. Frames 300 and 700 carry real Y and Z rotations on both nodes, and
+they are exact negatives of each other - the signature of the `Cf` / `Cf^-1`
+relation, and the cheapest way to confirm the model is right.
+
+**`Eye_Rig` is VERTEX_3-parented to the morphed lid.** It follows three specific
+lid vertices (Blender indices 1975 / 2095 / 1935), so it tracks the shape keys,
+which no analytic field can represent. Left on the rider system it sat about
+0.05 BU proud of the lid panel - and since the eyeball is a shallow lens only
+0.012 BU behind that panel, 0.05 is enough to push it through and **draw the
+face on the inside of the open lid**. Two details make a portable implementation
+possible:
+
+- Blender's `ob_parvert3` builds the frame from **local** vertex coordinates and
+  premultiplies the parent's world matrix, so the lid's non-uniform world scale
+  (0.92 / 1.12 / 0.99 at the gape) has to be applied *after* the frame is built,
+  not before. Building the frame from world-space vertices is wrong by exactly
+  that scale.
+- An orthonormal basis built from the triangle in the obvious way turns out to
+  equal Blender's `tri_to_quat` **exactly**. Solving for the residual rotation
+  between the two gives the identity at rest and a pure uniform scale of 0.97971
+  at the gape - and that scale is the rig's own `delta_scale` driver, not a frame
+  mismatch at all. So no axis convention has to be reproduced.
+
+With those two, the port reproduces the file's `Eye_Rig` world matrix to **1e-6**.
+
+**The brow sockets hang off `Eye_Rig`, not off the lid.** `Brow_{L,R}_Socket` are
+children of `Eye_Rig` and so inherit that morph tracking for free. The port had
+them in the lid-rider list, placed analytically, which cost up to **0.36 BU** -
+and at `card_stash` the error was 0.2602, exactly equal to `Eye_Rig`'s own morph
+displacement there, which is the giveaway. Letting them inherit dropped 23 of the
+27 states below 0.07 BU and most below 0.02.
+
+They also carry a small keyed **follow-through** on top of that: as the body
+bends, the sockets counter-rotate. Nothing upstream describes it, so this is the
+one part of the port that is a FIT rather than a transcription, and it is
+labelled as one in the code. Measured across all 27 states,
+`rot.x = -0.10395 x effective_bend` with R^2 = 0.941, and the translation is a
+rigid rotation about a fixed pivot (`dy = -0.42276 x rot.x`, R^2 = 0.999;
+`dz = -0.60428 x rot.x`, R^2 = 0.944). Three things make it trustworthy rather
+than a curve through points: the six states with zero bend AND zero mouth all
+read exactly 0.0 in the file, so the model's zero is confirmed six times
+independently; the translation fitting a single rigid rotation is a structural
+prediction the data did not have to satisfy and does; and it is driven by the
+same clamped effective bend the field and the hinge pair use, so the three
+cannot disagree. It took the worst brow error from 0.067 BU to 0.006, and 25 of
+27 states are now under 0.023.
+
+Note also that the per-side `Ctrl_Brow_{L,R}` are fully **driven** - all six
+loc/rot channels - by the facing mirror `(1+f)/2*a + (1-f)/2*(+/-1)*b`, reading
+source properties off `SRC_ShapeKeys` with `f = DeckE_Control["facing"]`. The
+same driver shape appears on `Body_Twist_{L,R}`. Drivers do not export, so every
+one of them has to be reimplemented rather than inherited.
+
+### What is knowingly not matched
+
+Understood and bounded, not open bugs.
+
+| Residual | Size | Why |
+|---|---|---|
+| idle float phase | ~0.069 BU | `DeckE_Float` is a **seeded sum-of-sines** in the port and a baked curve in the file. It cannot be frame-matched, and should not be - he has to idle indefinitely. This is most of the remaining centroid error on every frame. |
+| blink phase | up to 0.05 IoU on two frames | same reason, same layer |
+| right-brow offset on `happy` / `sad` | <= 0.11 BU | a slow sway in the `.blend` over frames ~240-540 that drifts monotonically **across three state markers**, coupled to `Body_Twist_R`. It is not per-state data, so a per-state playbook cannot carry it. |
+| `confused` brow phase | up to 0.04 IoU | the state alternates its brows every 140 ms, so sub-frame jitter flips which brow is up |
+| `travel_far` timing | the `.blend` runs 2x fast | and the port is the correct one — see the flight note below |
+| hinge twist at frames 153 / 298 | <= 1.7 deg | `Lid_Hinge` has a small Z rotation there that is **not** the twist morph - `Body_Twist_*` reads exactly 0 at frame 153. Source not yet identified. |
+
+One disagreement is worth stating separately, because the port is the side that
+is right. **`travel_far`'s flight is baked into the `.blend` at 2x speed** and
+finishes 4.4 s early, leaving the rest of its slot idle. The port at t = 667 ms
+reproduces the file's frame 2262 to four decimal places, and at t = 1334 ms its
+frame 2272 — an exact factor of two, so the path is identical and only the time
+parameterisation differs. Marker spacing settles which is intended: across the
+whole timeline markers sit at `duration + ~900 ms` (happy 1560 -> 2467, curious
+1420 -> 2300, point 1920 -> 2833), and `travel_far`'s 7833 ms slot implies a
+duration of ~6933 ms against the playbook's 6917. Compared at matching POSE time
+the frame scores 0.926 with a 1.6 px centroid delta, against 0.263 and 69 px when
+compared at matching wall-clock.
 
 ### Traps worth knowing before touching it
 
@@ -700,8 +832,39 @@ reference poses runs 0.89–0.99.
   drive one and not the other and the shell tears down the mouth.
 - **Facing resolution must run after the procedural layers**, or gaze flits bypass
   the `gx` negation and every glance goes the wrong way at `facing = -1`.
+- **Blender's EEVEE firefly clamp has to be ported onto the HDRI TEXELS.**
+  `clamp_surface_indirect = 10.0` acts per sample, not on the result: capping the
+  finished IBL lookup moves this scene 0.08%, while capping the source texels
+  before PMREM changes it enormously, because `studio_small_09` runs to radiance
+  560 against a sphere mean of 0.86. Unported, his up-facing surfaces were 7.3x
+  too bright in linear terms.
+- **Diagnose lighting residuals by SURFACE NORMAL, not by pixel.** That is what
+  identified the above: the up-facing lid top was +44% while the front face was
+  +5%, a shape no occlusion term can produce. On a per-pixel read the same
+  residual had been mis-filed as "missing shadows" for weeks.
 - **Draco cannot carry morph targets** — `KHR_draco_mesh_compression` structurally
   bypasses them. Use meshopt, and never run bare `gltf-transform optimize`
   (`--simplify` defaults on and would average away the facial detail).
+- **The SDF glyph atlas must stay 16-bit.** At 1.07 MB (2560x1024 RGB16) it is
+  the most obvious asset to shrink, and an 8-bit greyscale version is 0.18 MB. It
+  does not work: the eye shader maps the glyph edge over `[0.4985, 0.5020]`, a
+  band **0.0035** wide — narrower than one 8-bit step (0.0039) — so the whole
+  antialiased edge collapses to a single quantisation level. `.r` is the glyph,
+  `.g` a second layer, `.b` unused.
+- **Never quantize the mesh either.** `KHR_mesh_quantization` normalises each
+  mesh's positions and parks the inverse transform on that mesh's **node** - and
+  the rider system computes an absolute placement and writes the whole TRS of
+  those same nodes, throwing the de-quantisation away. It shows up as
+  `Hinge_Pin_R` inflating into a cylinder wider than the character, and measures
+  as every parity frame losing 5-10 points of IoU at a uniform area ratio of
+  1.08. meshopt *without* quantize takes the asset 7.48 MB -> 2.92 MB, which is
+  where it ships. Quantizing would reach 1.39 MB and is not worth it.
+- **`Ctrl_Line_*` follows the pupil** through a `COPY_LOCATION` constraint
+  (local/local, Z only) off `Ctrl_Pupil_*`. Bind the node but never drive it and
+  the pupil's dark line stays stranded across the eye as a hard black bar.
+- **The alert reel travels one drum, not the gap between drums.** Travel is
+  `-symbol.position.y` = 1.30, read off the unconstrained glb bind. Deriving it
+  from the inter-drum gap (1.4579) is circular, because the line only matches the
+  pupil in the first place by copying it.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-18_
