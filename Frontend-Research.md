@@ -1388,4 +1388,88 @@ Not for a subagent to decide. Each has a real cost or a real blast radius.
    opt-in pack ~50–120 MB. The full 1.87 GB image cache is a desktop-only proposition and a
    phone will never hold it. **§C.5.**
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+---
+
+# F. 3D character rendering (added 2026-08-18)
+
+Written while porting Deck-E, the app's animated assistant character, from
+Blender to the browser. [Architecture](Architecture) §15 covers the subsystem;
+this section records the *stack* choices, which is what this page is for.
+
+## F.1 three.js, and vanilla over react-three-fiber
+
+`three@0.185.1`, pinned exactly, matching this repo's convention for
+frontend-critical packages.
+
+react-three-fiber was rejected for this use, not in general. The character is
+driven **imperatively** by an external agent — an LLM emits "fly to this element,
+look pleased" — which is precisely the case where a declarative scene graph buys
+nothing. r3f's own documentation tells you to bypass React for animation
+(`useFrame` plus a non-reactive store read, never `setState`), so adopting it
+would mean paying for a reconciler and then routing around it. Measured cost:
+**r3f 9.7.0 is ~53 kB gzip** on top of three itself, and drei's `useGLTF` ships a
+stale `three-stdlib` fork with a hardcoded gstatic Draco path.
+
+r3f 9.x is also React-19-only and currently pins `react >=19 <19.3`; this repo is
+on 19.2.8, so it *would* have worked — the decision is about fit, not
+compatibility.
+
+## F.2 Colour management, for matching an offline renderer
+
+The recipe that matters if you are ever comparing against Blender:
+
+```js
+THREE.ColorManagement.enabled = true
+renderer.outputColorSpace = THREE.SRGBColorSpace
+renderer.toneMapping      = THREE.AgXToneMapping          // r160+
+renderer.toneMappingExposure = 2 ** blenderExposureStops  // 1.0 at 0 stops
+```
+
+three's AgX is Filament's port of Blender's with `agxLook()` commented out, so it
+corresponds to Blender's **Look: None** — confirm the Blender scene is set that
+way or the two will never agree. ACES is *not* a substitute here: this character's
+symbol palette was deliberately authored deeper and more saturated *because* AgX
+desaturates, so swapping the operator does not merely shift the look, it
+invalidates the palette.
+
+## F.3 PMREM is not optional
+
+Handing a raw equirectangular HDRI to `scene.environment` leaves near-mirror
+surfaces point-sampling one texel per pixel. On this character it produced a fine
+woven moire across the eyes at small sizes — isolated by elimination (it vanished
+with `scene.environment = null` and survived turning every light off).
+`PMREMGenerator.fromEquirectangular()` builds the roughness mip chain the PBR
+shader actually wants.
+
+It also turned out to be a *correctness* fix, not just an aliasing one: the
+measured colour ratio against Blender went from 1.047 to 0.986. What looked like a
+5% tone-mapping gap was the unfiltered environment over-contributing.
+
+Size matters too — a 4K HDRI costs roughly **256 MiB in one synchronous PMREM
+burst**, a plausible OOM on mid-range Android. three's own JSDoc names 1024x512 as
+the ideal input, which is what we ship.
+
+## F.4 glTF with morph targets
+
+**Draco is unusable.** `KHR_draco_mesh_compression` structurally cannot carry
+morph targets — the exporter bypasses them — and glTF-Transform silently
+downgrades to sequential encoding with dedup off when targets are present. Use
+**meshopt** (`EXT_meshopt_compression`, a 7.7 kB decoder against Draco's 75 kB).
+
+And do not run bare `gltf-transform optimize`: `--simplify` defaults to on and
+will quietly average away exactly the facial detail a character is made of.
+
+On the Blender side, exporting with **Apply Modifiers ON emits zero morph
+targets** — no error, no warning, no log line. Every body deformation and mouth
+shape on this character is a morph target, so that setting alone produces a
+silently useless file. Always parse the exported glb and assert the target count.
+
+## F.5 Dev-only assets and the PWA precache
+
+`public/models/` is excluded from the service worker's `globPatterns` via
+`globIgnores`. Without it the 1 MB SDF glyph atlas landed in every production
+visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
+dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
+dev-only binary that has to live under `public/`.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-18_
