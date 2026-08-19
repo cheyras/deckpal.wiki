@@ -4988,4 +4988,45 @@ per-user answer cannot distinguish "you are not the owner" from "no owner
 exists", which is exactly the distinction that was missing. `/health` is the
 right surface because the question is about the deployment, not the caller.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-18_
+## 2026-08-19 — Write safety: the silent-success incident, idempotency, undo, and carts that fill
+
+**The incident was arithmetic.** `log_cards` made one HTTPS call per item, each
+with its own transaction and full-set progress recompute — 0.65 s/item measured
+in production, against a ~60 s serverless budget. A 99-item batch needed ~65 s,
+so the function was killed, the caller got a dead stream, and 87–99 committed
+writes stood. The agent retried, three times. Forensics, a live repro (60,060 ms,
+87 of 99 committed) and the Vercel runtime log (one invocation per item at 0.68 s
+intervals) all agree. Fix: `POST /collection/batch`, one transaction, one
+recompute per DISTINCT SET, batched resolution. 99 items now 2.9 s on production.
+
+**Idempotency is bucketed.** `UNIQUE (user_id, idempotency_key)`, key row written
+first so a duplicate collides before anything changes. Keys derive from the
+batch's *resolved* contents (never the note — agents rewrite notes on retry) plus
+a ~15-minute bucket, so a retry collides and a genuine second acquisition next
+month applies and is flagged rather than swallowed.
+
+**The mutation log stores before AND after**, plus requested and effective
+deltas — the [0,100000] clamp is not invertible and a revert has to know that. It
+is append-only at the RLS policy level (SELECT+INSERT, no UPDATE), because
+Supabase exposes every policied table through the Data API and an UPDATE policy
+would let a user rewrite their own history through PostgREST.
+
+**Revert defaults to `inverse`** so unrelated later edits survive, and REFUSES
+with a stated conflict where an exact undo is impossible rather than
+half-applying. It is itself logged, so it can be reverted.
+
+**Soft delete** for lists and decks, retention indefinite and said out loud,
+with `purge` as the one deliberate no-undo path — reachable from REST, MCP, and
+a *Recently deleted* section on both indexes.
+
+**Mass Entry is ALL-OR-NOTHING**, and a name line only resolves when the card
+name is unique inside its set — which stops being true the moment a set reprints
+names as Illustration and Special Illustration rares. Probed live: 40 Pitch Black
+cards added 0/40 in the old name format, 40/40 as `<qty>-<productId>`. Carts now
+name the product directly, and a card with no product id is reported rather than
+guessed at. `set_cart` also takes a `list_id`, so a filtered list can be carted
+as-is instead of the cart re-deriving from the set.
+
+Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-19_

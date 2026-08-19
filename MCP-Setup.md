@@ -196,4 +196,48 @@ same code the cloud function serves and expects
 
 ---
 
-_Last updated by Claude Opus 5 (1M context) on behalf of @cheyras -- 2026-08-11_
+---
+
+## Write safety (2026-08-19)
+
+Three things changed about how an assistant writes to your collection, all of
+them consequences of one incident: a 99-item `log_cards` call reported
+*"the connector's server isn't responding"* three times while every write
+committed, the agent retried, and quantities inflated up to 4x.
+
+**Retrying is now safe.** Every batch carries an idempotency key derived from
+its own resolved contents. Re-sending after an error returns the ORIGINAL result
+and writes nothing; the output says `REPLAYED` on its first line. The key is
+bucketed by time (about 15 minutes), so a retry collides while genuinely pulling
+the same cards again next month applies normally — and is flagged, so you can
+undo it if it *was* a retry after all.
+
+**A timeout tells the truth.** If the call fails ambiguously, the tool asks the
+mutation log what actually landed and reports that, instead of returning an
+error that hides committed work.
+
+**Everything is undoable.** `mutation_history` shows what any operation did,
+with a before/after snapshot per card. `revert` undoes a whole operation, one
+change, a time window, or every change to one card — dry-run first, always. It
+refuses rather than half-applying where an exact undo is impossible (the
+original change hit the zero floor, or something later asserted an absolute
+quantity), and it says why. The revert is itself logged, so it can be reverted.
+
+Deleting a list or a deck is reversible too: it moves to *Recently deleted* on
+the Lists and Decks pages, keeps its version history and battle logs, and is
+kept until you choose **Delete forever**.
+
+## Cart links
+
+`set_cart` builds TCGplayer Mass Entry links from a set, a **saved list**, or an
+explicit set of cards. Use `list_id` when you have already filtered a list —
+otherwise the cart is re-derived from the set and the cards you excluded come
+straight back.
+
+Lines name the TCGplayer product directly (`<qty>-<productId>`). Card names are
+not unique inside a set once it reprints them as Illustration and Special
+Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
+nothing at all, which is why a card with no TCGplayer product is now reported
+rather than guessed at.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-19_
