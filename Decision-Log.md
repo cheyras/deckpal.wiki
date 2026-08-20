@@ -5249,4 +5249,72 @@ rebuild, where the controller changes in 53 ms. If no new worker comes forward i
 unregisters instead, because reloading into the same stale worker would spend the
 one retry on a certainty.
 
+## 2026-08-20 — Deck-E shows real card art, and puts cards away in batches
+
+The cards he handles now carry the user's ACTUAL art from the catalog, the card
+back is the real Pokémon TCG back, and a stash of more cards than fit on screen
+plays as a sequence of batches rather than being clamped to what fits.
+
+Not a texture swap. The stash flight exists because "they add a whole bunch of
+cards to their collection, and this is his way of showing the actual cards they
+added going down into the deck box" — a card that is not one of theirs is a
+decoration. That also settles the batch question: clamping thirty to twelve would
+show twelve of their cards and silently drop eighteen, which is worse than
+showing none, because it looks correct.
+
+Three facts about the asset shaped the whole design. `Card_Front_Rose3` is ONE
+material shared by the left loose card and all five stash meshes, and three
+clones share materials by reference — so a texture assigned naively lands on
+every card at once. The unwrap is a clean 0..1 but the V axis is glTF's, so a
+texture made the obvious way comes out upside down. And `materials.ts` binds
+`emissiveMap = map` to tint the holographic foil by the artwork, so the two have
+to move together or a card glows in the shape of a card it is not showing.
+
+The CORS trap is the one the bug reporter's screenshots hit (2026-08-10): card
+images come from a same-origin path that 302s cross-origin, every `<img>` in the
+app fetches them with no `crossOrigin` and leaves an OPAQUE cache entry, and
+WebGL will not upload an image that is not origin-clean. Same fix — a marker
+query parameter, so the texture has its own cache entry.
+
+`BATCH_MAX` is `MAX_STASH` (12) and that coupling is asserted, because the fan's
+no-interpenetration proof only covers batching while the two are equal. Every
+batch but the LAST is a self-contained cycle; the last is exactly the animation
+that was reviewed and signed off — it hangs, and its close is the state's outro,
+so the lid shutting and the final cards diving in stay one authored beat. The
+card system never closes him; it raises `wantsClose()` and the state machine
+does. `MAX_RUN` is 48 and the rest are dropped loudly, in `notes[]` back to the
+model — a model told only `applied: 1` would narrate that all two hundred went in.
+
+`runCommands` became async, which is a real change to the surface: naming cards
+is a catalog lookup, and REJECT LOUDLY only works if an unresolvable id can be
+waited for and reported. Turns are queued per character, because async cost the
+surface an atomicity it had for free. Ids and never image URLs, so a model cannot
+express "load this arbitrary image into the page".
+
+Review found three defects, all of them the batching work breaking a rule the
+pre-batching code already had: an unbounded LRU loop that could hang the tab; a
+new set of cards being swallowed by the "a state you are already in is a no-op"
+guard, so he went on holding up the previous batch while the call reported
+success; and — worst — interrupting a non-final batch froze twelve cards rigid in
+mid-air for the length of the outro and then deleted them. That last one is why
+`closeProgress` is pure and exported: two clocks can start a close and they
+compose rather than choose, and the property test is that the answer never goes
+backwards, over every batch shape and every interrupt moment.
+
+One reported defect turned out not to be one, and chasing it made things worse
+before it was measured properly. A visual pass reported the stash fan
+interpenetrating at twelve cards; both that measurement and the property test it
+seemed to contradict were PROXIES that project a card to an axis-aligned box,
+which is nearly half again its real footprint once `splayPerX` turns it by 30
+degrees. Tuning the depth constants until the proxy went green made the real
+minimum separation WORSE — 0.166 units down to 0.058 at seven cards. The
+constants are unchanged; the test now measures closest approach between the two
+quads directly. Forty seconds of hang at every batch size: the closest two cards
+ever come is 0.050 units against a card 0.006 thick.
+
+The card back is the only asset in the character that is not ours (© Nintendo /
+Creatures / GAME FREAK). It is a file beside the glb rather than an entry in the
+image service, because it is a fixed graphic with nothing to key on, warm or
+invalidate.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
