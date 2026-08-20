@@ -5503,3 +5503,26 @@ tracking error settling to zero.
 so document-flow bouncing is reasoning rather than device measurement; and a
 repeatable 30 px excursion during a fast iOS scroll is at least partly the
 instrument sampling itself, which is recorded rather than explained away.
+
+## 2026-08-20 — Two faults the pinned path had, and neither was the pinning
+
+Review of the compositor change: great, with two defects, both introduced by it.
+
+Switching targets after scrolling sent him to the wrong place, and the next scroll
+snapped him right. While pinned the camera carries an off-axis frustum worth the
+distance scrolled, and the parking solve unprojects through whatever frustum it is
+handed — so `flyTo` computed its destination before `launch` unpinned, `drift`
+pixels wrong. `returnHome` had the same fault via an argument evaluated before the
+call, and `resize`'s trailing re-park had it because he re-pins during the 250 ms
+debounce. All three now unpin before they solve. The shape worth naming: the
+frustum offset is a rendering concern leaking into solving, and every solve
+outside the pinned frame has to run unpinned.
+
+He also juddered entering the viewport at both edges, because the canvas is one
+viewport tall and clips what it does not cover, so pinning was refused until his
+whole silhouette was inside. The canvas does not have to line up with the
+viewport — it is pinned to a document offset, and sliding that offset off the edge
+keeps him inside the canvas while he is half on screen. The frustum offset that
+already carries the drift carries the shift, so an aligned pin is just the zero
+case. Measured on three engines: zero frames where he is visible and not pinned,
+entering from either edge.
