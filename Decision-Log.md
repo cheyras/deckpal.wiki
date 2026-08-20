@@ -5553,3 +5553,28 @@ could not serve both — but the two separate on distance by an order of magnitu
 because the background plane sits at three times the camera distance. A depth
 change measures 24-27 world units where every same-depth leg is under 3, so a
 single distance ramp covers both and nothing needs to know what kind of leg it is.
+
+## 2026-08-20 — The clip was the pin's clamp, not the canvas unit
+
+The previous fix — a `100lvh` canvas so the strip Safari's toolbar vacates is
+covered — was a real defect and was not the reported one. The review was precise
+enough to name the cause: "it's whenever he comes in from the bottom edge. It
+rectifies itself if I scroll him out of the top edge and then scroll him back in
+from the top." Directional and self-correcting is state, not a CSS length.
+
+The pin's shift is chosen once, at the instant he becomes pinnable — which
+entering from an edge is the instant he is most constrained, so it lands on its
+clamp. Nothing revisited it. Measured on a 420x820 page: a bottom entry pinned him
+with 32px of surface below his feet and held that for the life of the pin, so the
+canvas edge travelled into the middle of the screen with him; a top entry landed
+526px clear, which is why the same code looked correct from one direction only.
+The pin now relaxes back to aligned as soon as aligned is legal.
+
+The margin was also measured against `screenHalf`, which is half the body height
+and not his size. Read back from rendered pixels, he reaches 148px above and 66px
+below it — the stash cards and the alert reel ride well outboard — so the old
+margin was under half what the worst state needs.
+
+Worth recording as process: a defect was reported, a plausible cause was found,
+fixed, verified and shipped, and it was a different defect with a similar symptom.
+The tell was in the report from the start, since a CSS unit has no direction.
