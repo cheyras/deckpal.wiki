@@ -5526,3 +5526,30 @@ keeps him inside the canvas while he is half on screen. The frustum offset that
 already carries the drift carries the shift, so an aligned pin is just the zero
 case. Measured on three engines: zero frames where he is visible and not pinned,
 entering from either edge.
+
+## 2026-08-20 — The strip at the bottom, and one pace for every leg
+
+His feet were being cut off, and the previous pass had written down why and called
+it an acceptable cost. The canvas was `100svh` — the viewport with Safari's
+toolbars showing — so the moment they slid away there was a bar's height of
+visible screen with no drawing surface in it, and the clip line sat well above the
+bottom edge, which is what "sometimes he's just cut off a bit at the bottom even in
+the middle of the screen" was describing. `svh` had been chosen over `lvh` for a
+real reason (the large viewport parks his lower body behind the toolbar), and the
+mistake was assuming one unit had to do both jobs. The canvas is now `100lvh` so
+coverage never runs out; he is placed against a `100svh` strut so he never stands
+behind the toolbar. Both stable — `innerHeight`, the one that moves, is used for
+neither, which is the rule `viewport.ts` exists to enforce.
+
+The projection follows: NDC spans the canvas, so it divides by the surface height
+while every placement decision keeps the viewport height, and the frustum covers
+the extra surface through the same off-axis shift the pinned path already uses.
+Keeping the camera's aspect at the frame's ratio rather than the surface's is what
+keeps pixels square once they differ.
+
+Travel pace now ramps with the length of the leg. "Foreground to background even a
+bit more fast" and "short travel a bit slower" pull opposite ways, so one number
+could not serve both — but the two separate on distance by an order of magnitude,
+because the background plane sits at three times the camera distance. A depth
+change measures 24-27 world units where every same-depth leg is under 3, so a
+single distance ramp covers both and nothing needs to know what kind of leg it is.
