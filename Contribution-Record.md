@@ -67,3 +67,21 @@ came from agents vs humans, and which human each agent worked on behalf of.
 | 2026-08-20 | Claude Opus 5 | Deck-E, real card art | The cards he handles now show the user's ACTUAL cards. `cardArt.ts` gives every card node its own material — `Card_Front_Rose3` is one material shared by six meshes and their clones, so the obvious assignment puts the same card on all of them — and `cardSource.ts` is the one file in the character that knows the product's API exists. Card images carry a marker query parameter, because they come from a same-origin path that 302s cross-origin and every `<img>` in the app poisons that cache entry for WebGL: the same trap as the bug reporter's screenshots. The card back is the real Pokémon TCG back, composited over its own border navy so its transparent rounded corners do not render as four black notches. `card_stash` runs in BATCHES past twelve — a batch comes up, files in, and the top of the stack in his box becomes whichever card went in last — up to forty-eight, past which the rest are dropped loudly in `notes[]` back to the model. `runCommands` is async now, and queued per character, because naming a card is a catalog lookup and REJECT LOUDLY only works if an unresolvable id can be waited for. Review found three defects and all three were batching breaking a rule the old code already had: an unbounded eviction loop that could hang the tab, a new set of cards silently swallowed by the no-op guard while the call reported success, and — worst — interrupting a non-final batch freezing twelve cards rigid in mid-air for the length of the outro and then deleting them. `closeProgress` is pure and exported because of that last one; its property test is that the close never runs backwards. A fourth reported defect — the fan interpenetrating at twelve cards — turned out to be an artefact of measuring bounding boxes instead of cards, and tuning the constants to satisfy that proxy made the real separation worse before it was measured properly; the constants are unchanged and the test now measures the quads. 114 tests. Then the card back did not ship, twice: `.gitignore` and `.vercelignore` both carry a blanket `*.webp` for the image cache, both already had a marketing negation for the same reason, and fixing one left the asset in git and still absent from the deploy — a state visible from neither a local build nor CI nor `git status`. `check-precache.mjs` gained a second gate that fails the build when an asset the character fetches is missing from `dist`; it caught the second half within minutes of being written. |
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
+
+## 2026-08-20 — Movement-engine pass (second review round)
+
+Nine notes from a screen recording, four with causes nowhere near where they were
+seen. Boot's "frame skip" was the float modulation stepping 0 -> 1 while only the
+pose was crossfaded (13.3x the idle floor in rendered pixels, now 1.8x). Travel
+pace is now a playback scale on the solved track rather than a cruise speed, which
+destabilises the solver — 45-47% of the old durations, and the change shipped a
+worse bug for an hour when `sampleTrack`'s frame-based index stopped agreeing with
+the scaled duration and he teleported the last half of every leg. Both mobile
+scale complaints were one cause: six viewport metrics, five of which ride iOS
+Safari's 82px toolbar, read independently all over the runtime — now one module,
+measured once from the canvas, which is pinned to `100svh`. Overscroll cannot be
+followed (every readable scroll metric is pinned flat through the bounce, measured
+under a synthesised compositor gesture) so it is prevented instead. Card colour was
+the AgX curve, not the lights: mean deltaE76 38.4 -> 8.8.
+
+Full reasoning, measurements and the not-fixed list in `Decision-Log.md`.
