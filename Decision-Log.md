@@ -5578,3 +5578,30 @@ margin was under half what the worst state needs.
 Worth recording as process: a defect was reported, a plausible cause was found,
 fixed, verified and shipped, and it was a different defect with a similar symptom.
 The tell was in the report from the start, since a CSS unit has no direction.
+
+## 2026-08-20 — An independent review found the premise, not the algebra
+
+A frontier-model review before merging the compositor change. It confirmed the
+coordinate and frustum algebra by hand and found no further sibling to the two
+bugs already fixed there. What it found instead were failures of the PREMISE,
+which is the more useful half and is not visible from inside the change.
+
+A `sticky` or `fixed` target breaks the hand-off outright: the whole thing rests
+on "his document position is constant while parked", and a stuck header's changes
+with every scrolled pixel. Worse, nothing notices quickly, because a stuck element
+resizes nothing so the ResizeObserver never fires — leaving a slide-and-snap cycle
+worse than the hand-tracked path it replaced. Navs are the canonical sticky
+element, and the parking solve's own edge exception names navs out loud.
+
+A pin near the end of a document grows the page, because the pinned canvas is an
+absolutely positioned box and anything hanging past the document's end extends the
+scrollable range — measured at 219px of blank space on a footer pin, snapping shut
+again on unpin. The earlier "scrollHeight does not grow" claim had been verified
+mid-page, where the canvas bottom is nowhere near the end: true, and not a test of
+the case that fails. Fixing it reintroduced a per-frame `scrollHeight` read, which
+had to be caught and cached in turn.
+
+Also worth recording: two tests were worthless. One compared a function against
+itself and could not fail; two others re-implemented the formula they were meant
+to guard, with the constants hardcoded, so they would have stayed green through
+any edit to the real one. Both classes look like coverage and are not.
