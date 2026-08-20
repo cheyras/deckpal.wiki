@@ -5226,4 +5226,27 @@ change.
 
 Full reasoning, measurements and rejected alternatives are in `DECISIONS.md`.
 
+## 2026-08-20 — A lazy route that is not precached breaks on every deploy
+
+Reported live, minutes after the Deck-E framing pass shipped: `Failed to fetch
+dynamically imported module: .../assets/Decke-DqREFuSk.js`.
+
+Every link in the chain is deliberate, which is why it took a report to find.
+Navigations are served the PRECACHED `index.html` (that is what makes the app
+work offline), so an old service worker keeps serving an old shell until the user
+accepts the update toast — and that is fine, because every chunk that shell can
+ask for is precached beside it. Except one: `assets/Decke-*.js` is excluded from
+the precache on purpose, because it is ~945 kB of three.js for a route exactly
+one account can open and precaching is eager. So that chunk alone is fetched from
+the NETWORK, by a shell that may be a deploy old, naming a content hash the
+server no longer has.
+
+Not a bug in the exclusion — the other half of it, which was never written, and
+it recurs on EVERY deploy for the one person who uses that route. A failed
+dynamic import now pulls the newest service worker forward and reloads once, so
+the fresh shell asks for a hash that exists; verified against a deploy-shaped
+rebuild, where the controller changes in 53 ms. If no new worker comes forward it
+unregisters instead, because reloading into the same stale worker would spend the
+one retry on a certainty.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
