@@ -5136,4 +5136,78 @@ are only meaningful against the authored clip timeline.
 
 Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
 
+## 2026-08-20 — Deck-E: he is oriented to the reader, and a loop is a loop
+
+Second narrated review pass over the character, ~30 notes. Four groups.
+
+**A loop that pops is not a loop.** "Most of the things have this unwanted little
+jutter when it loops — boom, boom, you know, it pops up." Two faults at one seam.
+The VALUES only nearly agreed, because beats are sparse and a channel missing
+from a beat reads as REST — so `curious` dropped 0.04 units and put them back
+once a second ("it does like a pop upward"), `happy` did it with 3% of his
+height, `proud` with a vertical shrink. And the VELOCITIES disagreed even where
+the values matched: `thinking` stepped 32.6 deg/s across a seam that agreed to
+the digit, because the window's ends are interior keys whose tangents were solved
+for neighbours the window cuts away.
+
+A sustain is therefore its own CYCLIC clip now, built at load: the window's
+beats, a head SAMPLED from the compiled curves, a tail that is a COPY of the
+head, one shared tangent at the seam. The ends are equal by construction, so no
+window can drift however it is retuned. Measured after: `curious`, `proud`,
+`happy` and `listening` show exactly zero frame-to-frame motion while
+sustaining. The stepped register on `confused` and `frustrated` and the alerts'
+vibrate all still step, and a test asserts they do — a seam rule that smoothed
+everything would have sanded off the thing that makes them robots.
+
+**How he is SEEN is not where he stands.** The Blender camera is fixed and aimed
+at the origin, so parking him anywhere else changes the 40.195-degree 3/4 angle
+the facing system is defined against, and a camera pitched down keystones him
+into a lean. Every position now gets its own view frame and he is rotated into
+it; then the ELEVATION component is deliberately given back, because the vertical
+parallax is wanted — "at the top of the page it's like he's above the camera, at
+the bottom of the page it's like he's below the camera... he should always be at
+this angle on the yaw, but then a higher or lower angle." Measured: the lean went
+from 6-22 degrees to 1-3, and the residual is perspective taper rather than roll
+(the two silhouette edges tilt in opposite directions). At the staging origin the
+solve is exactly the identity, which is what keeps the parity stills meaningful.
+The lighting rig and the environment take the same transform — "the lighting rig
+isn't traveling with him, which it should be; it's a rider on him" — and his mean
+body luminance at the background plane went 0.366 to 0.560.
+
+**`facing` is in HIS frame, and the parking solve had it backwards.** "He's
+always facing away from it." Always, and on both sides, which is the signature of
+a sign rather than of a rule: `+1` turns him to HIS right, which the reader sees
+as screen LEFT, and `parkBeside` assumed the reader's frame.
+
+**A presentation is anchored to the element,** so he scrolls with it, and where
+he is parked is now a STATION that can be re-solved rather than a coordinate —
+which is also how he starts at home instead of dead centre. Scroll him off and a
+beacon appears at the viewport edge: a 52 px chip with a pointer aimed at him and
+a LIVE second render of the scene inside it, drawn as a scissored second pass on
+the same canvas rather than in a second GL context.
+
+**The cards.** The `card_stash` fan was authored with all five converging on one
+point and interpenetrating; it is now a computed layout, and computed in the
+plane the READER sees. A polar version with even angular spacing failed its own
+property test at five cards, because `sin` flattens near 90 degrees. Dynamic to
+twelve cards, because the real use is "they add a whole bunch of cards to their
+collection". `loading` flashed a ghost card on entry (measured: 19% scale, a
+third of the way round the orbit, gone by 300 ms) because the playbook channel
+and the baked fade schedule disagree by 1.3 seconds on purpose and the code
+blended between them on a channel that ramps through the crossfade. And the
+loading spinner's glyph orbited instead of turning, because the shared parallax
+offset sat on the wrong side of a rotation — faithful to the .blend, and wrong.
+
+**A review pass found four ship-blockers,** all the same shape: the phase machine
+and the objects a state DEPLOYS disagreeing under interruption. Cutting away
+during an intro deleted cards that were already on screen; a short `durationMs`
+popped unspawned cards into existence; `setStashCount` teleported cards in the
+air; and the stash outro never faded the free float, putting a 0.18-unit jump on
+every card at the phase boundary — the exact jutter this pass exists to remove,
+relocated. The state machine has no unit tests (it needs a WebGL context), which
+is why review found these and CI did not; that gap is recorded rather than
+papered over.
+
+Full reasoning, measurements and rejected alternatives are in `DECISIONS.md`.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
