@@ -5084,4 +5084,56 @@ becoming a "Hide".
 
 Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
 
+## 2026-08-20 — Deck-E: a state is something he STAYS in
+
+**Decided by:** user, from a narrated screen recording of `/dev/decke`.
+
+About twenty notes, and nearly all of them one architectural mistake said in
+different words on different buttons: **the port had emotes but no states.** A
+clip played once and then held its last beat forever, and because almost every
+clip's last beat IS the rest pose, "be happy" resolved to "be briefly happy,
+then be nothing". The two clips whose last beat is not rest froze on a yawn and
+on a mouthful of orbiting cards.
+
+**A state now runs `intro -> sustain -> outro`,** with one loop window per
+state. That is not new animation: every oscillation the review asked to keep was
+already in the MIDDLE of its clip, where play-once-then-hold could never reach it
+twice. `setState` takes `durationMs` and `then`, so the driver can spend a state
+as a beat instead of a mood. A test compares both ends of every window and fails
+if they disagree by more than that channel's budget — it caught three, including
+one that would have re-introduced the reported "the cards keep going away and
+coming back" from the other end.
+
+**There was no `idle`.** `boot` was the entry state, 640 ms long, with
+`float_amp: 0, blink_rate: 0`, and nothing ever left it — so a freshly loaded
+page showed a character who was not breathing, blinking or looking at anything,
+ever.
+
+**The look-at constraint had never been ported.** `Ctrl_Target` tracks the
+camera in the `.blend`; constraints do not export, and the exporter emitted it
+as a childless ROOT node, so the rig faithfully wrote the gaze onto an object
+nothing reads. The pupils sat at their bind pose — which is a baked SAMPLE of
+that constraint — so he stared up and to the right through every state, every
+turn and every flight. **Worth keeping as a class of defect:** fourteen parity
+poses and three clips could not see this, because a frozen constraint and a live
+one agree *exactly* at the frame the freeze was taken. No tighter tolerance
+would have found it. A human watching him turn his head did.
+
+**Two symbol defects were one wrong axis.** `sym_spin` rotated the glyph about
+three's Y — blender's Z, an axis lying INSIDE the glyph plane — which tips the
+symbol edge-on instead of turning it, and the same 180-degree right-eye phase
+about that axis is a pure horizontal MIRROR: invisible on a star, a backwards
+`$` on the money glyph. `loading`'s spinner had never turned at all, because
+nothing read `spin` or `spinner_deg_per_s`.
+
+**The highlight ring belongs to the design system,** not to the character —
+`components/ui/elementHighlight.ts` with a `HighlightRing` primitive over it.
+Deck-E is its first caller and should not be its last.
+
+An adversarial review of the first pass found four more, three of them the same
+root cause in a new place: the UNWRAPPED state clock leaking into things that
+are only meaningful against the authored clip timeline.
+
+Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
