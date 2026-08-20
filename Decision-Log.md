@@ -5029,4 +5029,59 @@ as-is instead of the cart re-deriving from the set.
 
 Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-19_
+## 2026-08-20 — The issue sweep for #46–#57
+
+Ten in-app reports were open. Each was checked against the **running** product
+before any code was written — production first, the local stack second — rather
+than against the report text or a previous commit's claim to have fixed it.
+
+**Four needed no code, and finding that out was the work.** #46 (back plate) and
+#47 (series logo bleed) were the recovered `design-system` stash that landed as
+6baf4cc, and were filed the day *before* it. #53 (the LVL badge shoving the
+species name down) was collateral damage from premium.css being unlayered — the
+badge lost `position: absolute` and fell into normal flow — and was healed by the
+layering fix in 148cc77. Trusting the reports would have meant re-fixing correct
+code; trusting the commit messages would have been the same mistake mirrored.
+Loading the pages settled it.
+
+**#49 stays open on purpose.** Diffing the design-system base `fcbef90` against
+`HEAD` shows nothing motion-related was lost: every removal is a documented
+replacement — `px-rise` `both`→`backwards` (the containing-block trap),
+`px-modal-in` folded into the Sheet primitive, and `background-attachment: fixed`
+swapped for a fixed-position overlay *precisely because iOS Safari ignores the
+former*. Driven in a browser, `px-rise`, `px-draw`, `px-ping`, `sheet-scrim-in`,
+`sheet-panel-up` and the nav transitions all run, on cold load and client-side
+navigation alike. The remaining explanation is the reporter's own
+`prefers-reduced-motion`, which the skin honours by collapsing every duration to
+1ms — a device setting an agent cannot see and must not assert.
+
+**One definition of "which nav row is the current page."** The mobile drawer
+passed a hardcoded `active={false}` while the rail computed it inline, so the
+one surface where the drawer IS the whole navigation was the one that never
+highlighted anything. `isNavActive` is now the single test.
+
+**A lapsed session is not a stranger.** `/` sent someone whose session had
+expired to the marketing pitch for an account they already have. Neither
+AuthGuard's in-memory ref (the visit is a cold load) nor Supabase's storage key
+(deleted when a refresh token is rejected) can answer this, so one bit lives in
+`localStorage`, written from the single module that owns the client and cleared
+**only** by the explicit Sign out — never by the expiry path, which ends in the
+same state and means the opposite thing. It is a routing hint and never an
+authorization input.
+
+**Show the code that is printed on the card.** `setId` (`ME05`) is what the app
+keys on and is printed nowhere; `PBL 39` is what a player reads off the card and
+what every decklist uses. New `setCode` from `ptcglCodeForSet()` over the
+vendored alias table — a second reader of a verified mapping, explicitly not
+`card_set.ptcgl_code`, which is abandoned tcgOnline data the sync would
+overwrite. Outlined, because the regulation mark beside it is filled.
+
+**Draw the Venus and Mars signs, do not typeset them** — see [UI Spec](UI-Spec)
+§3.19. **The deck kebab belongs to the badge row**, where `items-center` does
+the alignment instead of a maintained offset. **Revealing the uncollected series
+is one-way**: the control and its rule are removed once used rather than
+becoming a "Hide".
+
+Full reasoning, measurements and the rejected alternatives are in `DECISIONS.md`.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_

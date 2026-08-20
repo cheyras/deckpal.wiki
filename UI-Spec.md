@@ -980,6 +980,7 @@ Stacked `--surface-tertiary` cards, radius 8, ~326px wide:
 | Grid | Same 4-column / **53px** column / **30px** row grid as the card grid | M |
 | Sprite | Animated GIF, intrinsic size preserved (45×49 … 106×77), centred, no radius, no scaling | M |
 | Name | 14px `--text-primary`, centred | M |
+| Gender sign (Nidoran♀ / Nidoran♂) | **Drawn, not typeset** — `components/SpeciesName.tsx` renders ♀/♂ as an inline SVG mark, cap-height tall, sitting ON the baseline. Figtree has no glyph for either, so the browser fell back per-glyph to a font with different metrics and the mark landed below the baseline, where the name's 18px `truncate` box sheared it off (issue #54, reported from iOS). The drawn mark cannot be clipped by construction and is identical on every platform. Carries `role="img"` + `aria-label`. | M |
 | Number | 12px `--text-muted`, centred, below the name | M |
 | Caught / uncaught / shiny states | — | **U** — the capture was signed-out, so every tile rendered in its default (colour) state. The marketing mock in `home--1440.png` shows a **caught** tile with a thin yellow level bar and "Lvl 4 /10 · Collect 1 to Level Up" beneath the name. **Proposal (I):** uncaught = sprite at `filter: grayscale(1) brightness(0.6)` + tile at `--surface-tertiary-subtle`; caught = full colour; shiny = full colour + `--overlay-circle-ring` glow behind the sprite |
 | Animations toggle | A 38×22 toggle labelled "Animations" above the grid switches sprite animation on/off | M |
@@ -1497,4 +1498,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-14_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
