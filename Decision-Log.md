@@ -5208,6 +5208,14 @@ relocated. The state machine has no unit tests (it needs a WebGL context), which
 is why review found these and CI did not; that gap is recorded rather than
 papered over.
 
+The restructure those four point at is recorded rather than done: what is on
+screen currently has three authorities that can disagree — the phase machine,
+string checks on state names in the card system, and clip channels — and every
+hole was a disagreement between them under interruption. Giving deployed objects
+a lifecycle of their own (spawned / alive / despawning) that the state layer
+REQUESTS rather than implies would dissolve the class, and is the right next
+change.
+
 Full reasoning, measurements and rejected alternatives are in `DECISIONS.md`.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
