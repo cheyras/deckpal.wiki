@@ -5312,6 +5312,21 @@ constants are unchanged; the test now measures closest approach between the two
 quads directly. Forty seconds of hang at every batch size: the closest two cards
 ever come is 0.050 units against a card 0.006 thick.
 
+**The card back did not ship, twice, and that is the part worth keeping.**
+`.gitignore` carries a blanket `**/*.webp` for the fetched card-image cache and
+swallowed it silently: `git add -A` said nothing, the commit looked complete, the
+local build worked because the file was still on disk, CI passed, and it 404'd
+only in production. Fixing that was half — `.vercelignore` carries the SAME
+blanket rule, with the same marketing negation, above a comment predicting the
+same outcome. Two independent lists; the asset was in git and still absent from
+the deploy, a state visible from neither a local build, nor CI, nor `git status`.
+
+`scripts/check-precache.mjs` now has a second gate that scans the character's
+source for `models/decke/<file>` references and fails the build if one is not in
+`dist`. It caught the `.vercelignore` half within minutes of being written: it
+failed the Vercel deploy while the identical tree built cleanly from a fresh
+clone using `vercel.json`'s own buildCommand, and that discrepancy is the finding.
+
 The card back is the only asset in the character that is not ours (© Nintendo /
 Creatures / GAME FREAK). It is a file beside the glb rather than an entry in the
 image service, because it is a fixed graphic with nothing to key on, warm or
