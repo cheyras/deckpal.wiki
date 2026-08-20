@@ -5208,7 +5208,15 @@ relocated. The state machine has no unit tests (it needs a WebGL context), which
 is why review found these and CI did not; that gap is recorded rather than
 papered over.
 
-The restructure those four point at is recorded rather than done: what is on
+The independent visual pass then found a fifth in the same family: the
+loose-card schedule runs on the state's unwrapped clock, which keeps running
+through the outro — so sustaining `loading` for a second and leaving let the
+right-hand card cross its 1533 ms spawn time on the way OUT and appear at 0.081
+of scale. Its clock is now frozen at the phase boundary, exactly as the stash
+flight's is; that is the third time in this pass that freezing a clock at a phase
+boundary was the answer.
+
+The restructure those five point at is recorded rather than done: what is on
 screen currently has three authorities that can disagree — the phase machine,
 string checks on state names in the card system, and clip channels — and every
 hole was a disagreement between them under interruption. Giving deployed objects
