@@ -85,3 +85,14 @@ under a synthesised compositor gesture) so it is prevented instead. Card colour 
 the AgX curve, not the lights: mean deltaE76 38.4 -> 8.8.
 
 Full reasoning, measurements and the not-fixed list in `Decision-Log.md`.
+
+### 2026-08-20 — Compositor-driven scroll tracking
+
+Deck-E and his highlight ring are handed to the compositor while he is presenting:
+both overlays are pinned into document flow at a document offset, so following the
+page costs no frames. Kept the vertical-parallax cue by shifting the camera's
+frustum instead of freezing his world position — the cue lives in the frustum, and
+freezing him deleted it invisibly. Added `pageAnchor.ts`, ten pure tests covering
+the containing-block measurement and the frustum-offset invariants, a `PIN` line in
+the dev instrument, and `?present=<selector>` so the phone can be set up from a URL.
+Verified across Chromium, WebKit and Firefox, and on the owner's iPhone.

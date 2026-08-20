@@ -5471,3 +5471,35 @@ The bounce-following half of the overscroll note is prevented rather than
 followed. Neither the toolbar collapse nor a momentum scroll could be exercised
 this pass: `xcrun simctl` has no input injection, so the metrics above are from
 the real engine at rest and the gesture behaviour is unverified.
+
+## 2026-08-20 — He stopped tracking the page and became part of it
+
+The residual iOS jutter recorded above as "structural" was structural only for a
+character that tracks the page from a `requestAnimationFrame` callback. Our frame
+costs 5 ms and the browser calls us every 36, so the fix was to stop needing a
+frame in order to track at all.
+
+While Deck-E is parked on an element and on screen, his position in DOCUMENT space
+is constant. So the canvas and the highlight layer are pinned into document flow —
+`position: absolute` at the document offset the viewport currently occupies — and
+from that moment the compositor carries both at the display's rate with no main
+thread involvement. Document flow was chosen over `animation-timeline: scroll()`
+deliberately: scroll-driven animations are WebKit-only from Safari 26.0, and the
+bar set for this work was "buttery smooth no matter what device is used", so a
+path needing a fallback would have made the fallback the thing that had to be
+right. Verified identical under Chromium, WebKit and Firefox. It also makes the
+elastic bounce work on Chrome, where the offset is unreadable from script, because
+content in document flow bounces with the scrolling layer.
+
+Freezing him outright would have been simpler and was wrong: it silently deleted
+the vertical parallax, which lives in the frustum rather than the quaternion, so
+neither the framing solve nor any test noticed. The world solve therefore stays at
+full rate; only the forced layout goes, replaced by a cached rect and a frustum
+offset. Forced layouts per frame: 2.95 while tracking, 0.32 while pinned. On the
+owner's iPhone the canvas rode the page by exactly the amount scrolled, with the
+tracking error settling to zero.
+
+**Not verified.** The phone was never driven through a rubber band while pinned,
+so document-flow bouncing is reasoning rather than device measurement; and a
+repeatable 30 px excursion during a fast iOS scroll is at least partly the
+instrument sampling itself, which is recorded rather than explained away.
