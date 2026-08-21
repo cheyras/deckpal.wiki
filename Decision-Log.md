@@ -5605,3 +5605,78 @@ Also worth recording: two tests were worthless. One compared a function against
 itself and could not fail; two others re-implemented the formula they were meant
 to guard, with the constants hardcoded, so they would have stayed green through
 any edit to the real one. Both classes look like coverage and are not.
+
+## 2026-08-21 — The printing is a reader's choice, never inferred from a hash
+
+The scanner matches artwork, and a card and its reverse holo share artwork, so the
+printing cannot be derived from a perceptual hash even in principle. Rip mode
+resolved every row to the primary variant, which does not mis-file an edge case:
+every booster pack contains reverse holos, so a guaranteed fraction of every pack
+was filing as normal. Each row now carries its own printing selector, defaulted to
+primary — matching what the Have toggle already does in SQL, so a card added by the
+scanner and one added by hand land in the same row.
+
+Variants are fetched as each card lands rather than at commit, because the only
+moment a reader remembers which one it was is while the pack is still in their
+hand. A failed lookup costs the choice, not the card.
+
+## 2026-08-21 — One row per card; a return is a quantity, not a second row
+
+A card that left the frame and came back appended a second entry carrying the same
+`cardId`. Every consumer addresses a row by `cardId` — React keys off it,
+`setQuantity` and `removeEntry` match on it — so the two rows were one row wearing
+a disguise: editing either edited both, and deleting the duplicate took the
+original with it. The old test's intent was right, a return genuinely is a second
+event; only the representation was wrong.
+
+The module header claimed quantity was "never inferred", which its own tests
+contradicted. It now says what is true: a return proposes a count and the reader
+adjusts it, and what is never inferred is a quantity from a card re-stabilising
+while it is still being held.
+
+## 2026-08-21 — Foil detection: a real signal that is not lighting-invariant
+
+Reverse holo separates from normal at AUC 0.988 using `corrLS`, the correlation
+between per-pixel luminance and saturation over the rectified card face, averaged
+across a five-frame window. A specular highlight is achromatic, so foil's bright
+pixels go white while a matte card's bright pixels are bright art that keeps its
+hue. It is a bounded correlation coefficient with no fitted parameters.
+
+But that number holds card AND lighting constant, and at scan time only the card
+is known. Holding a per-card threshold and varying the light gives 15 of 17, and
+both failures are the same card missing by 0.17–0.22 — confidently wrong rather
+than marginal, so an abstain band does not catch them. Kakuna's normal printing
+spans 0.255 across three lightings on its own, wider than the foil effect on most
+pairs. Auto-detection is therefore not shipped; the one-tap choice is the answer.
+
+Also killed: comparing a card to itself across a window, on the theory that foil
+swings as it tilts while matte stays put. That would have needed no reference at
+all. On rectified frames it scores 0.50 and 0.52 — chance.
+
+Two dead ends recorded so they are not walked again. Texture/sparkle features
+score at or below chance, because strong sheen bleaches and flattens rather than
+adding grain. And filtering frames to those whose bounding box looks card-shaped
+selects against the signal, since foil only glints when tilted and a tilted card
+has an un-card-like box — the tell was the most obviously sheened segment in the
+dataset keeping zero of its fifteen frames.
+
+## 2026-08-21 — `showScreen`, and what counts as acting
+
+The block schema, the renderer and their tests all existed and nothing produced a
+screen, so the palette was dead code. A `showScreen` tool now takes a `Screen`,
+sanitises it, and puts it on a transient part; the client attaches it to the
+message being streamed and draws it full width beneath the bubble — attached to
+the message rather than kept as one "current screen", so scrolling back to a haul
+from four questions ago still shows that haul.
+
+The turn-stop condition tested for "spoke and moved" but counted only `express` as
+moving, so a step that both spoke and drew a panel failed it, the loop opened
+another step, and he delivered a second closing line. A panel is something the
+user can see, so it counts as acting.
+
+The most common rejection was a `quantities` array shorter than its `cards`,
+because models list quantities only where they differ from one. Rejecting that was
+an inconsistency in the schema rather than a safety property: omitting
+`quantities` entirely already means every card is a single, so stopping early has
+the same reading. It is padded now. More quantities than cards has no such reading
+and still rejects.

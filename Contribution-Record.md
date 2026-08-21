@@ -96,3 +96,27 @@ freezing him deleted it invisibly. Added `pageAnchor.ts`, ten pure tests coverin
 the containing-block measurement and the frustum-offset invariants, a `PIN` line in
 the dev instrument, and `?present=<selector>` so the phone can be set up from a URL.
 Verified across Chromium, WebKit and Firefox, and on the owner's iPhone.
+
+### 2026-08-21 — Foil measurement, and finishing the rip flow
+
+Measured foil detection against real photographs for the first time. The owner shot
+three narrated 4K clips — three cards, both printings, three lighting conditions,
+with sleeve finish deliberately crossed against variant so a classifier could not
+score by detecting gloss. Ground truth came from his narration, transcribed on the
+GPU whisper sidecar and then verified frame by frame. Built a harness that
+rectifies each frame to canonical card space (card detection keys on FOCUS, not
+brightness — Otsu on luminance merged card, hand and lit table into one blob whose
+corners were not the card's) and measured five candidate features. `corrLS` reaches
+AUC 0.988 with card and lighting held constant, but only 15/17 when the light
+varies, with both errors confident rather than marginal — so auto-detection is not
+shipped and the write-up records why, along with two dead ends and one
+selection-bias bug that had quietly discarded the most informative frames.
+
+Finished the rip flow instead. Added a per-row printing selector, since the scanner
+matches artwork and cannot tell a card from its reverse holo even in principle.
+Fixed a duplicate-`cardId` defect found while wiring Deck-E into the flow: a
+re-shown card appended a second row that every consumer would then treat as the
+first. Gave the screen palette a producer (`showScreen`) and corrected the turn-stop
+condition it exposed. Verified the brain end to end against the live gateway across
+six runs, checked both panels in a real browser at 390px and desktop, and
+documented the assistant layer in `ARCHITECTURE.md` §15b.
