@@ -912,6 +912,13 @@ Where §15 above is the body, this is what decides what the body does --
 route: production needs streaming under an RLS-authenticated request, and the
 two did not compose). Repo canonical: `ARCHITECTURE.md` §15b.
 
+**None of this section is production behaviour yet.** It lives on the
+`decke-agent` branch and is exercised on preview deployments; PR #74 is open and
+unmerged at the time of writing. `main` carries none of
+`apps/api/src/decke/{ctx,rls,entitlement,meter,focus,grounding,narration,deep}.ts`
+or the AI SDK adapter, so production still runs the original ship's cosmetic
+tools and nothing below describes what deckpal.app does today.
+
 **The command channel is invisible.** The model never emits animation syntax
 into its prose; it calls an `express` tool whose `execute` writes the commands
 to a **transient** data part, which reaches the browser and never enters
@@ -956,12 +963,134 @@ It shares no memory with the main API, so `/api/health`'s live pool census
 cannot see it and does not pretend to -- it reports the chat pool's
 *configured* size instead (`deckeLimits.chatPoolMaxConfigured`).
 
-**Only read tools reach the conversational model today.** The AI SDK adapter
-filters `packages/agent-tools`' 23 definitions to `annotations.readOnlyHint`
-by default -- never the verb in a tool's name (`set_cart` sounds like a write
-and only composes a URL; `deck_history` sounds like a read and can roll a deck
-back). The write half is gated on an approval round-trip that does not exist
-yet.
+**All 23 tools now reach the conversational model, the write half held behind
+an approval round trip** (`include: () => true` in `api/chat.mjs`, which is not
+"no filter" -- every write is still held). The adapter's read-only default
+survives for the sub-agents, and the filter it applies is
+`annotations.readOnlyHint` and never the verb in a tool's name (`set_cart`
+sounds like a write and only composes a URL; `deck_history` sounds like a read
+and can roll a deck back). What needs approval is derived the same way, from
+annotations and schema: anything `destructiveHint` always, any real write
+always, and a preview never -- being made to authorise something before being
+told what it would do is the opposite of the point. The server writes
+`dry_run: true` into a preview's arguments explicitly rather than trusting the
+tool's default, and only an explicit boolean `false` reads as permission to
+write, because `'false'`, `0`, `null`, `''` and a missing field are the values a
+model actually produces when it stringifies a boolean.
+
+The hold is the SDK's, not the prompt's, and was verified against the pinned
+`ai@7.0.66` rather than read from a changelog: with `needsApproval: true` a
+tool's `execute` ran exactly **0 times** while the wire carried
+`{"type":"tool-approval-request","approvalId":"…","toolCallId":"call_w"}`. A
+denial goes back as an answer rather than a silence, so he can say "alright,
+left it alone"; an abort resolves the question as a denial, so pressing stop
+with an approval on screen does not park the turn's promise for ever. The prompt
+the reader clicks through shows the dry run's OWN output, not his description of
+it.
+
+**The answer travels back as the whole tool call replayed with the verdict
+attached, and that construction has produced two shipped defects.** The first
+sent a bare `{type:'tool-approval-response', …}` part, which `isToolUIPart`
+matches on `type.startsWith('tool-')` -- so `convertToModelMessages` read
+consent as a call to a tool NAMED "approval-response", and the next leg died in
+`standardizePrompt`. The second captured the approval off the wire and dropped
+its `signature`; with `DECKE_APPROVAL_SECRET` set (it is, in Production and
+Preview) `validateApprovedToolApprovals` throws
+`InvalidToolApprovalSignatureError: missing signature` and **every approved
+write fails** -- turning the security control on is what broke it, so no test
+that ran without the secret could have seen it. Both look identical to a reader:
+preview, "Go ahead", an apology, nothing written.
+
+Neither was findable because the logic lived inside a React hook that does its
+own `fetch` and its own `supabase.auth.getSession()`. It is now two pure
+functions in `apps/web/src/character/host/approval.ts` --
+`pendingApprovalFromChunk` and `approvalReplayPart` -- and the separate module
+is load-bearing rather than tidy: `useDeckeChat.ts` imports `lib/supabase`,
+which reads `import.meta.env` at module scope, so under `node --test` there is
+no Vite and importing the hook throws before a single test runs. Exporting from
+it would have left the code exactly as untestable as it was when it shipped both
+bugs. The tests drive both functions through the REAL `convertToModelMessages`
+from the pinned package, and one of them feeds the bug-1 shape in and asserts it
+is STILL broken, so an SDK upgrade that fixes it fails the test rather than
+leaving a stale explanation behind. Both bugs were re-introduced to check the
+tests are load-bearing: 3 red and 2 red.
+
+**Open defect: the model does not currently reach that gate for collection
+writes.** Verified against a live preview on 2026-08-22 -- asked to add one
+specific card, with the variant named and consent given in the same breath
+("Normal variant. Go ahead and do it."), he calls `get_card` and answers
+"Confirm and I'll log it?". Zero `log_cards` calls, zero approval requests,
+nothing written. It is specific to that tool: `write_strategy_guide`, which also
+requires approval, is called readily and does emit a signed approval request. So
+the round trip above is the mechanism that exists and is verified at the wire
+level -- a signed approval is accepted and the approved tool's `execute`
+genuinely runs, falsified by stripping the signature, at which point the leg
+dies with `start`, `error`, 2 chunks -- while the collection-write path does not
+work end to end. Gate 9 of `scripts/decke-gates.mjs` pins it, and the
+investigation is in flight.
+
+**Fabrication is bounded, not cured, and the bound is where the work went.**
+Nine defects were found by deploying the branch to a preview and asking it real
+questions; none were caught by tests (88 API, 183 web, clean typecheck, CI,
+CodeQL and an adversarial review all green) and several could not have been.
+They share one shape: **wherever a tool's output cannot answer the obvious next
+question, the model fills the gap.** He announced "No Basic Grass Energy in
+Pitch Black -- checked the catalog, nothing matches" because he had guessed
+`set_id: 'pbp'` and an unknown id was just another WHERE clause; that is the
+same claim as the fabrication this whole effort started from, now worse, because
+it looks sourced. He drew five card ids the account does not own -- twice, with
+different ids each run -- because `collection_summary` returned names and
+`cardGrid` requires ids. So the fixes are in the tools rather than the prompt
+(and, living in `packages/agent-tools`, reach the MCP front-end in the same
+commit): `search_cards` leads its description with what it does NOT match and
+says an empty result under an unknown set is not evidence a card does not exist,
+`collection_summary` returns ids, `set_progress`'s unknown-id error names the
+recovery. A contract gap is findable, fixable and testable; an instruction not
+to guess is none of those.
+
+Fixing the reason does not remove the capability, so there is also a control.
+`apps/api/src/decke/grounding.ts` collects the card ids tools actually returned
+this turn and `sanitizeScreen` drops any grid id that was not among them -- a
+Set lookup, no model call, sub-millisecond, chosen over chain-of-verification
+and self-consistency on cost for a latency-critical path. With nothing observed
+everything passes: it checks for CONTRADICTED ids, not unproven ones. One
+consequence worth knowing before touching it: `search_cards` on an unknown
+`set_id` returns `fail`, not `ok`, because `grounding.observe` harvests
+card-id-shaped tokens from every SUCCESSFUL result and the error message echoes
+the model's own guessed id back at it. A guess of `sv1-25` is card-id-shaped, so
+through `ok` it would have grounded itself and a grid built on it would have
+been waved through.
+
+**He still narrates, and the filter says so.** Asked to add 4000 of a card the
+preview emitted `<express><commands>…</commands></express>` as visible prose and
+produced zero `data-decke` chunks, so the reaction never fired.
+`apps/api/src/decke/narration.ts` strips tool syntax out of visible text; its
+stream transform moved there out of `api/chat.mjs` (which keeps only a
+`console.warn`) because a Vercel function is untyped, unimportable and driven
+only by a live deployment -- and the ordering bugs were in that half, including
+a held tail flushed under a literal `id: 'narration'`, a block no `text-start`
+ever opened, which a conformant reader drops along with the end of a real
+sentence. It is deliberately narrow, anchored on our seven tool names in any
+namespace and in the `name="…"` attribute form the gate suite caught, so `<b>`
+and `10% < 15%` survive. It also records its own boundary: four of five observed
+failures were bare prose (`flyTo [data-decke-goal-switcher] point=true`), which
+no pattern catches without also eating sentences he is supposed to say.
+
+The only thing that moved that behaviour was the model. Five prompt rewrites
+scored 0/5 each on `flyTo`; the same prompt with the same 34 tools on
+`spacexai/grok-4.20-non-reasoning` called it 5/5 with zero narration across 32
+turns, so that is the chat model now. `models.ts` keeps the inconvenient half
+too -- 7.49x the cost rather than the pricing page's 6.25x (the gap is caching:
+98.4% cache-hit against 67.1%), ~340 ms slower TTFT in every scenario rather
+than on average, and a restraint regression accepted as a direction by the
+owner. Alongside it, `focus.ts` recomputes `activeTools` per step so the first
+step shows 24 of the 34 tools (everything but the ten heavy deck-and-list
+writes; `log_cards` stays, because "add these cards" is the request the feature
+exists to serve) and step two shows all of them. The bisection that motivated
+that -- 34 tools narrated 5/5, 23 tools 1/5, 10 tools 3/5, so fewer was NOT
+better -- **did not replicate**, and the file says so. It stays because it
+removes no capability and costs nothing measurable, not because the numbers are
+settled.
 
 **The deep tier.** Four sub-agent tools (`apps/api/src/decke/deep.ts`) give him
 an escalation path rather than answering everything with the fast
@@ -981,4 +1110,4 @@ DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
 2026-08-19 decision against raising it for writes), and streamed so a timeout
 returns partial findings labelled as incomplete rather than nothing.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_

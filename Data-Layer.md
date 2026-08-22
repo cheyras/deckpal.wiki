@@ -9,6 +9,33 @@
 
 **Method constraints honoured:** no browser/Playwright, no `docker pull`, no container was started. One image already present on the host (`tcgdex/server:edge`) was inspected **read-only** by streaming `docker save` through `tar` — no container was created or run. All local commands were read-only except writes into the session scratchpad.
 
+> **2026-08-22 — read this before §1, §2.4-2.6, §6 and §7.** This report sized a
+> **single-user, self-hosted deployment on a specific Raspberry Pi** ("pokedex" —
+> the project's working name before it shipped) already running other services
+> (`brain1`/`brain2`). The project pivoted to a **cloud-first deployment** the
+> same week this report was finished: Vercel (serverless API) + Supabase
+> (managed Postgres with RLS, Storage CDN) — see `ARCHITECTURE.md` §1, which
+> says outright that it "supersedes the prior self-hosted architecture." The
+> live product runs there, not on this Pi.
+>
+> What that means for reading the sections below: **§3 (card/variant/pricing
+> data shape) and §5.1-5.2 (image sizing) are deployment-independent facts
+> about TCGdex/TCGCSV/Cardmarket** — `ARCHITECTURE.md` still cites this
+> report's numbers for exactly that reason, and they remain the evidence base.
+> **§1, §2.4-2.6's runbook paths, §6's storage-engine comparison, and §7's
+> process-manager/cron design are specific to the abandoned single-Pi plan**
+> and do not describe how the live product runs its database, image cache, or
+> sync jobs today — for that, see `ARCHITECTURE.md` and `DEPLOYMENT.md`
+> (generic self-host is still a supported *tier*, just not this specific box).
+>
+> The catalog also grew after this report was written: **23,444 → 23,546
+> cards** on 2026-08-10, when a stalled catalog-sync automation gap was found
+> and fixed (`DECISIONS.md`, 2026-08-10 — "The catalog was never refreshed,
+> and could not have been"). Every card/variant/set count below is the
+> point-in-time measurement it's captioned as (traced to the command that
+> produced it), not a live figure — treat "23,444 cards / 21,828 images /
+> 35,648 variants / 218 sets" as **historical**, not current.
+
 ---
 
 ## 0. Executive summary — the four decisions
@@ -1047,4 +1074,4 @@ Every command in this document was run from `/tmp/claude-1000/-home-cheyras/9d47
 
 Scratchpad is session-scoped and will be discarded; the shallow clone of `cards-database` was deleted after measurement to free tmpfs.
 
-_Last updated by Claude (opus agent) on behalf of @cheyras -- 2026-08-09_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_

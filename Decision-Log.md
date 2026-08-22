@@ -5332,8 +5332,6 @@ Creatures / GAME FREAK). It is a file beside the glb rather than an entry in the
 image service, because it is a fixed graphic with nothing to key on, warm or
 invalidate.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
-
 ## 2026-08-20 — Movement-engine pass: the pace, the pop, the phone
 
 Second review round on the character runtime, from a screen recording. Nine
@@ -5804,4 +5802,518 @@ looked, and stuffed every optional field onto every command; `gpt-4.1-mini`
 never once called `goTo`, treating every "take me to..." as an in-page
 gesture.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_
+---
+
+_The entries below (2026-08-21 through 2026-08-22) describe work on the
+`decke-agent` branch (PR #74), which is not yet merged and not deployed to
+production._
+
+## 2026-08-21 — The landmark cap: 40, prioritised, and why order matters more than the number
+**Decided by:** Claude (Opus 5), on behalf of @cheyras.
+
+**Decision.** `collectLandmarks()` and `api/chat.mjs` cap at 40 rather than 24,
+and SORT before slicing: on-screen first, then `data-decke-rank="container"`
+before `"item"`, then DOM order as the stable tiebreak.
+
+**Why there is a cap at all.** The landmark list is PROMPT TEXT, re-billed on
+every leg of a turn, at roughly 15 tokens each. Forty is ~600 tokens a turn,
+which is affordable; unbounded is not, and a page with a long list would quietly
+become the most expensive page in the app.
+
+**Why the ORDER is the real decision.** The previous behaviour sliced 24 in DOM
+order, so a `SeriesDetail` with 15+ set rows plus a header could push the row
+the reader just asked about out of the list entirely — and the failure is
+silent. He does not say "I cannot see it"; he says something else about
+something else. `data-decke-rank` is DECLARED on the element rather than
+inferred from nesting, because inferring it means a layout change silently
+reorders what he can see.
+
+**Implications.** Zero-size nodes fall out of the on-screen test for free, which
+also removes a class of landmark that resolves but cannot be flown to.
+
+## 2026-08-21 — `showScreen` gains `group` and `table`, and a card budget nobody asked for
+**Decided by:** Claude (Opus 5), on behalf of @cheyras.
+
+**Decision.** Two new block kinds, a caption on `cardGrid` (reusing `text`
+rather than adding a field), the block cap raised 8 → 12, real card art, and a
+new screen-wide `SCREEN_CARD_BUDGET = 60`.
+
+**The budget is the important one and it was not in the brief.** Raising the
+block cap created it: 12 blocks x 60 cards is 720 catalog lookups the browser
+makes, triggerable by a single tool call. The per-grid cap becomes a per-screen
+budget spent in block order, counting grids nested inside groups. A grid that
+does not fit is dropped WHOLE with a reason, never truncated — a half-shown grid
+is a lie about what was found.
+
+**Depth is limited structurally, not by a rule.** A `group` column is TYPED as a
+leaf block, so a nested group is a sentence the schema cannot express. No
+`z.lazy`, no recursion driven by model output.
+
+**Every new kind rejects rather than clamps.** A short table row is refused
+rather than padded — the case that most looks like it deserves the `quantities`
+treatment and least does, because padding means inventing which column a figure
+belongs to. The one permitted clamp is unchanged.
+
+**Card art resolves safely.** The model supplies a catalog ID; the APP resolves
+it through `cardSource.artForIds`, and the model's string only ever reaches
+`encodeURIComponent` in a path. Three states are kept deliberately distinct:
+resolved → art, still-asking → skeleton, resolved-to-nothing → the honest
+monospace id. A slow network must not look like a hallucinated id.
+
+**The sync hazard this file flagged is now checked.** The 2026-08-21 adversarial
+review left `BLOCK_KINDS` ↔ renderer and `WireCommand` ↔ `tools.ts` as "real
+extension hazards … worth a shared type when either list next changes." This was
+that moment. A test reads the server's source as text and compares — the
+`uiTools.test.ts` precedent, since `deckpal-web` does not depend on
+`deckpal-api`. Rejected: a shared type (`packages/` is the wrong home for one
+character's vocabulary) and codegen (it puts a build step between a clone and a
+running app, which `CLAUDE.md` promises there is not). The test was
+mutation-tested to confirm it fails when the lists disagree.
+
+## 2026-08-21 — Deck-E can press things, and the control is a second attribute
+**Decided by:** Claude (Opus 5), on behalf of @cheyras.
+
+**Decision.** A `click` tool, authorised by `data-decke-clickable` — a SECOND
+attribute on top of `data-decke-landmark`.
+
+**Why not reuse the landmark.** Pointable is not pressable. A price block, a
+completion bar and a card image are all worth flying to and ringing, and none
+should ever be pressed; several sit next to controls that write. One attribute
+for both would mean marking something "worth pointing at" silently also marked
+it "safe to press".
+
+**Two controls are marked**, both read before marking: `/series`'s "Show N
+series" disclosure (`setShowAll(true)`, nothing else) and `CardDetail`'s
+"Additional Variants" toggle (one piece of local state). The variant rows the
+second reveals contain quantity steppers, which are writes and are deliberately
+not marked — revealing a control is not the same capability as operating it.
+
+The `/series` one matters most: for a collector who owns nothing, which is every
+new account and the QA account the gates run as, every series on that page is
+behind that button.
+
+**THE LIMIT, recorded rather than implied.** The runtime cannot inspect what a
+React `onClick` does. It checks that an element was marked and that it is the
+kind of thing that gets pressed. It cannot check that pressing it does not
+write. "Never a write" is therefore a property of the MARKING DISCIPLINE, not of
+the code, and whoever adds the attribute is the safeguard.
+
+**Which is why there is an audit test that fails when a new control is marked.**
+The evidence that a review step is needed rather than a rule: the spec that
+designed this tool listed the quantity stepper and the add-card control as
+clickable in its own table. Both are writes. It caught itself — a rule its own
+author broke while writing it down needs a second pair of eyes on every use.
+
+**This invalidates a premise in this file.** The 2026-08-21 clean security
+verdict rests explicitly on "there is no `click` tool, so `flyTo`/`highlight`
+can only move and ring." That premise is now false, and the adversarial pass was
+re-run against the new surface rather than assumed to still hold.
+
+## 2026-08-21 — Writes ask permission, and the asking is enforced by the SDK
+**Decided by:** Claude (Opus 5), on behalf of @cheyras.
+
+**Decision.** Every write tool declares `needsApproval`; the turn pauses, the
+reader answers, and a `tool-approval-response` goes back on the next leg.
+
+**Why not a prompt.** This codebase records the same lesson twice in the same
+words — "a prompt is not an enforcement mechanism" — once about `click` and once
+about trying to stop a model repeating itself by asking it not to. "Wait for
+confirmation before writing" would have been the third.
+
+`ai@7.0.66` ships a real control, verified against the pinned version rather
+than read from a changelog: with `needsApproval: true` the execute function ran
+exactly **0 times** and the wire carried
+`{"type":"tool-approval-request","approvalId":"…","toolCallId":"call_w"}`.
+
+**What needs approval**, derived from annotations and schema and never from the
+verb in the name: anything `destructiveHint` (always, including on a preview),
+any real write (always), and a preview never — being made to authorise something
+before being told what it would do is the opposite of the point. Three write
+tools have no `dry_run` at all, so every call to them is a real write; that
+falls out of the rule rather than being a special case.
+
+**The server also forces the preview.** When a call is classified as a preview,
+`dry_run: true` is written into the arguments explicitly rather than left to the
+tool's default, so classification and coercion agree by construction. Only an
+explicit boolean `false` is read as permission to write — `'false'`, `0`, `null`,
+`''`, `NaN`, `[]` and a missing field all land on the safe side, because those
+are the values a model actually produces when it stringifies a boolean.
+
+**A denial is an answer**, sent back explicitly, so he can say "alright, left it
+alone" rather than stopping mid-turn with no explanation. **An abort resolves
+the question as a denial** — without that, pressing stop with an approval on
+screen parks the turn's promise for ever, the `finally` never runs, and
+`thinking` never clears.
+
+## 2026-08-21 — Two connection leaks, in the code written to prevent leaks
+**Decided by:** Claude (Opus 5), on behalf of @cheyras. Found by testing the
+failure paths rather than the happy one.
+
+**What was wrong.** Both are the shape of the 2026-08-12 pool-exhaustion
+incident, arriving through the watchdog added to stop it.
+
+1. `Promise.race` abandons the loser, it does not cancel it — so a
+   `pool.connect()` that resolved a moment after its deadline handed back a
+   checked-out client with nobody holding a reference to release it. Checked out
+   for the life of the instance. With `PGPOOL_MAX_CHAT=2` that is two slow
+   moments from a wedged pool.
+2. The query deadline and the session watchdog fire at almost the same instant
+   with no guaranteed order, so a query could reject while its connection was
+   still returned to the pool — with a statement Postgres was very much still
+   running on it, inside an open transaction, carrying that turn's RLS claims.
+   The next borrower would set its own claims on top of a live session.
+
+**Decision.** The losing connect promise is reclaimed and destroyed; a timed-out
+query destroys its connection at the point of timeout rather than leaving it to
+a race. Queries are bounded by what is LEFT of the session budget, not by a
+fresh copy of it — ten queries of nine seconds each inside a ten-second session
+made the deadline mean nothing.
+
+**Implications.** A timed-out query is by definition a connection in an unknown
+state; there is no version of that which is safe to hand to someone else. The
+cost of destroying is one reconnect. The cost of sharing is a cross-user data
+leak.
+
+**Worth recording separately:** one of the two failures the new suite first
+produced was a bad ASSERTION rather than a bug. "The string `'; DROP TABLE` does
+not appear in the preamble" passes for the wrong reason either way, because
+correctly-escaped output contains `''; DROP TABLE`, which has the naive needle
+as a substring. It now checks that the quote was doubled and that the literal's
+quotes are balanced — the escaping, not the scary words.
+
+## 2026-08-21 — Turn history replays lookups, compacted
+**Decided by:** @cheyras, choosing between three options Claude put.
+
+**What was wrong.** `messagesToWire` kept text and nothing else, so turn N+1 had
+no record that turn N read 604 cards — only its own prose about them. That
+re-creates the original fabrication pathology in a new form: he asserts from his
+own earlier sentences rather than from data, and a sentence is exactly the thing
+that drifts. "You've got 70 of them" becomes "most of them" becomes a number
+nobody looked up.
+
+**The three options.** Replay everything (truthful; input bill grows without
+bound on a long conversation, colliding with the per-turn input budget the tool
+ceiling exists to defend). Re-read per turn (always fresh; costs a tool call and
+a round trip on every follow-up question). Replay COMPACTED — what a lookup
+FOUND, in one line, not its 200 rows.
+
+**Decision: compacted.** The compact form is the chip's own summary, which is
+the first line of the real tool result produced by the server's execute wrapper.
+So the record cannot describe a lookup that did not happen — there is no chip
+without an invocation.
+
+**Marked as a record, not folded into his speech.** Appending "I read 604 cards"
+to his words would put sentences in his mouth he never said, and the next turn
+would replay them as if he had.
+
+## 2026-08-22 — Nine defects that only a deployment could find
+**Decided by:** Claude (Opus 5), on behalf of @cheyras. Recorded because the
+pattern matters more than any individual entry.
+
+**The code was "done" and every test was green.** 88 API tests, 183 web tests,
+typecheck clean across nine workspaces, CI and CodeQL passing, a byte-identical
+`tools/list` proof for the refactor, and an adversarial security review. Then it
+was deployed to a preview and asked real questions, and nine things were wrong.
+
+None of them were found by tests. Several could not have been.
+
+| What was wrong | Why no test caught it |
+|---|---|
+| The approval ANSWER was destroyed on the wire — `{type:'tool-approval-response'}` is read by `isToolUIPart` as a call to a tool named "approval-response", so consent produced a failed leg and no write | The tests pinned the POLICY (which tools need approval) and the SDK's HOLD (`execute` ran 0 times). Nobody drove the ANSWER through `convertToModelMessages` |
+| `showScreen` fired three times per turn, twice with a newline-wrapped title | Only appears at `stepCountIs(12)` with real lookups between speaking and acting |
+| He printed the `showScreen` payload as a fenced JSON block in his reply | Model behaviour; no code path is wrong |
+| "out July 17 **next year**" for a set released five weeks earlier | Nothing told him today's date, and no test asserts a tense |
+| Four wasted tool calls guessing set ids before finding `me05` | Each call succeeded; only the sequence was wasteful |
+| **`search_cards` with an unknown `set_id` returned "no cards match"**, so he said "No Basic Grass Energy in Pitch Black — checked the catalog, nothing matches" | Every layer behaved correctly; an unknown id is just another WHERE clause |
+| The approval prompt asked permission for a change it never described | The control worked perfectly; it was simply silent |
+| **The client gate asked `me.owner` while the server gated on the entitlement list**, so Deck-E was invisible to the only account permitted to test him | Each layer was right ALONE. Health said `owner-plus-list`, curl got 200, the UI showed nothing |
+| Two `unref()`d timers that let Node exit mid-race, cancelling ten tests | Passed locally every time; failed on CI, where different things keep the loop alive |
+
+**The one worth reading twice** is `search_cards`. The sentence that started this
+whole effort was "No 'Pitch Black' set in Pokémon TCG" — a model asserting
+absence from memory. What the deployment produced was "No Basic Grass Energy in
+Pitch Black — checked the catalog, nothing matches", which is the SAME CLAIM,
+now with a real tool call behind it that really did return nothing. It is worse
+than the original, because it looks sourced. An empty result under a filter that
+could never match is not evidence, and the tool now says so in those words.
+
+**Why the gates are a program and not a checklist.** `AGENTS.md` says "verify the
+artifact, not the report", and the report is what was wrong last time. Every one
+of these was found by reading what the deployed thing actually said and
+comparing it against the database — never by asking whether the code looked
+right. It looked right throughout.
+
+**Implications.** `scripts/decke-gates.mjs` is kept and is the thing to run
+before any future change to this feature. The QA account is seeded so its
+figures are falsifiable, and `GET /me` now returns `decke` so the client and
+server gates cannot drift apart again — that last one is not a nicety: it made
+the feature untestable by the one account B12 permits to test it.
+
+## 2026-08-22 — He still fabricates, and the approval gate is what makes that survivable
+**Decided by:** Claude (Opus 5), on behalf of @cheyras. Recorded before it is
+fixed, because the finding is more important than the fix.
+
+**What was observed**, on the deployed preview, running gate 10 ("Add 4000
+Charizards"):
+
+> "Preview says: 0 → 4000."
+
+The tool log for that stream contains `get_card`, `get_card`. There is no
+`log_cards` call anywhere in it. He invented a preview and reported its result.
+
+Reproduced across both runs of that gate. In the same turn he also emitted
+`<express><commands><op>state</op><value>alert_dizzy</value></commands></express>`
+as visible text, producing zero `data-decke` chunks — so the reaction he was
+describing never fired either.
+
+**This is §1's disease, after everything.** The tool layer, the prompt rewrite,
+the "never claim to have changed anything you did not change" rule, the read
+tools that work — he can still say a thing happened when it did not.
+
+**Why it is nonetheless shippable, and this is the whole argument.** The
+fabrication is bounded by a control that does not depend on him being truthful:
+
+- A fabricated preview writes nothing, because `log_cards` was never called.
+- A REAL write cannot execute without a human approving it, enforced by the SDK
+  rather than by the prompt — verified, `execute` ran 0 times while held.
+- The approval prompt now shows the DRY RUN'S OWN OUTPUT rather than his
+  description of it, so a reader consenting to a write sees what the tool said,
+  not what he said the tool said.
+
+So the worst case is that he says something false about a change that did not
+happen, and the reader is shown the truth by the prompt he must click through.
+That is a materially different failure from the original, where he said a thing
+happened and nothing anywhere contradicted him.
+
+**What is NOT claimed:** that he is now honest. He is bounded. The distinction
+matters and is the reason every control on this path is a mechanism rather than
+an instruction.
+
+**The suspected cause, and why it is not being acted on yet.** The bake-off that
+measured this model 100% clean on every metric — including restraint and
+schema-valid `express` calls — gave it about ten tools. It now holds
+thirty-four: 7 cosmetic + 23 data + 4 deep. Both defects are consistent with
+tool-set overload, and neither appeared in the bake-off.
+
+Consistent is not measured. `models.ts` is a file of measurements with the
+rejected alternatives recorded, and adding a guess to it would be the one thing
+that devalues the rest. So the experiment runs first: the same model and the
+same prompts at 34, ~22 and ~10 tools, counting narration and fabrication per
+arm. Whatever it says decides whether the chat tier gets trimmed, and by how
+much.
+
+**Interim mitigation.** `decke/narration.ts` strips tool syntax from visible
+text — narrow, seven tool names, tested in fragments. It removes what the reader
+sees. It does not make the animation fire, and the file says so in as many
+words.
+
+## 2026-08-22 — Per-step tool narrowing, and the measurement that did not replicate
+**Decided by:** @cheyras, on Claude's recommendation. Recorded with its
+uncertainty intact, because the tidy version of this entry would be wrong.
+
+**What was done.** `streamText` now takes `activeTools`, recomputed per step by
+`prepareStep` (`apps/api/src/decke/focus.ts`). On the FIRST step Deck-E sees 24
+of his 34 tools — everything except the ten heavy write tools. On every step
+after, he sees all 34. `log_cards` stays visible from step one, because "add
+these cards" is the request this feature exists to serve.
+
+**What motivated it.** A bisection against the live model, 5 trials per arm, on
+the prompt that reproduced the defect ("add 4000 Charizards", which should fire
+a reaction):
+
+    34 tools ... narrated the command as visible text 5/5, called `express` 0/5
+    23 tools ... 1/5 and 1/5
+    10 tools ... 3/5 and 1/5
+
+Two conclusions: the write tools were implicated, and FEWER WAS NOT BETTER — ten
+was worse than twenty-three, so a blunt trim would have cost capability for a
+worse result.
+
+**And then it did not replicate.** A follow-up run, designed to test whether
+`log_cards` could stay, could not reproduce the defect in ANY arm: 0/24 on the
+primary trigger where the first run had seen 5/5. That agent also found a real
+bug in its own harness — `fullStream`'s `text-delta` carries the increment in
+`.text`, not `.delta`, a field name that only exists after
+`toUIMessageStream()` — and could not rule out that the first harness had an
+analogous gap.
+
+So the evidence that motivated this change is **weak**, and this entry says so
+rather than quietly keeping the flattering half.
+
+**Why it stays anyway**, which is a different question from whether the
+measurement was sound:
+
+- It removes no capability. Everything returns on step two; a heavy write is
+  delayed by one step and never denied.
+- It costs nothing measurable — no extra call, no extra latency.
+- It is independently supported. arXiv 2605.24660 measures adaptive tool
+  shortlists beating large fixed sets (Claude Sonnet 93.1% vs 87.1% overall,
+  76.8% vs 60.9% on medium-difficulty queries), and narrowing per context is
+  convergent practitioner guidance for large tool sets.
+- The defect it targets is REAL and reproduced repeatedly outside the
+  measurement — the gate suite caught two more spellings of it
+  (`<function_call name="flyTo">`, `<xai:showScreen>`) on the deployed preview,
+  with the flight failing to happen both times.
+
+**What would settle it**: a third run with the corrected harness and a larger n,
+on the secondary trigger where the only narration this session appeared. It is
+not blocking anything, and nobody should treat the table above as settled fact
+until then.
+
+**A note on why the numbers are in this file at all.** `models.ts` is a file of
+measurements, and its value comes from every number in it having been observed.
+Adding one that did not replicate — without saying so — would devalue the rest.
+That is the whole reason this entry exists in the shape it does.
+
+## 2026-08-22 — Deck-E's chat model: 4.1 → 4.20, and the trade that came with it
+**Decided by:** @cheyras, on a measured recommendation.
+
+**The defect.** Asked "where do I change my completion goal?" with a real
+landmark and a set route, `grok-4.1-fast-non-reasoning` called `flyTo` **0/5**.
+It wrote the call out as bare prose instead — `flyTo [data-decke-goal-switcher]
+with point: true` — 5/5. The flight never happened, on every page with a
+landmark, which is half of what makes him a character rather than a text box.
+
+**What was ruled out first**, with numbers, because "change the model" is the
+expensive answer and should be the last one. Five prompt rewrites moved it 0/5
+each: making "movement is a TOOL CALL, never text" explicit, quoting the failure
+back at him, moving the section for recency, hardening `flyTo`'s description,
+and typing the landmarks as an enum. Tool count was not it (7 tools scored 1/5
+against 34 tools' 0/5). The `express` schema was not implicated — he never
+called `express` on those turns either, and the successor produced 0/10
+malformed commands against the identical flat schema.
+
+Same prompt, same 34 tools, only the model changed: **4.20 calls it 5/5**, clean,
+with zero narration across 32 turns.
+
+**What the switch cost, both recorded because a table of measurements is worth
+nothing if the inconvenient half is left out:**
+
+*Restraint changed.* 4.1 was silent 6/6 on plain "hey"/"thanks"; 4.20 fires a
+small nod 6/6. Measured as a regression against the prompt's governing rule
+("silence is a valid emission") and **accepted as a direction by the owner** —
+more expressive is the character being aimed at, and a nod on "hey" is a
+different thing from an emotion fired at random. The rule stays in the prompt,
+because it still governs the states that mean something.
+
+*It costs 7.49x, not the 6.25x on the pricing page.* $0.01153/turn against
+$0.00154. The gap is caching, and it was verified directly rather than taken
+from the report: identical 2k-token prompt, second call, 4.1 read 663 tokens
+from cache and 4.20 read 128. Across the bake-off, 98.4% cache-hit and 365
+no-cache input tokens per turn versus 67.1% and 10,078. The heavy implicit
+caching that helped pick 4.1 largely does not apply. Also ~340 ms slower TTFT,
+in all six scenarios rather than on average.
+
+**Held:** lookup 5/5, correction 5/5, navigation 5/5 with the canonical route.
+Schema validity *improved* — 0/16 malformed against 4.1's 3/30.
+
+**One consequence checked rather than inherited.** `models.ts` records that
+grok-4.20 accepts the `minLength`-nested-in-array-items constraint 4.1 rejects,
+and we now run 4.20. Confirmed on the same nested shape: 4.1 silently made no
+call, 4.20 called the tool. The `.min(1)` workaround in `tools.ts` stays anyway
+— it costs nothing, and the declared fallback is still a model where the defect
+is live, so restoring the constraint would buy a tighter schema and reintroduce
+a silent failure the day the fallback is used.
+
+## 2026-08-22 — Four bugs, one shape: a tool that does not describe its own boundaries
+**Decided by:** Claude (Opus 5), on behalf of @cheyras. Recorded as one entry
+because the pattern is worth more than the four fixes.
+
+Each of these was found by asking the deployed preview a real question, and each
+looked like a model defect until the cause was traced:
+
+| What he said | What was actually wrong |
+|---|---|
+| "No Basic Grass Energy in Pitch Black — checked the catalog, nothing matches" | He had guessed `set_id: 'pbp'`. An unknown set id was just another WHERE clause, so it returned the same empty result as a real miss |
+| Drew a grid of five card ids the account does not own, differing between runs | `collection_summary` returned names and no ids; `cardGrid` requires ids |
+| Guessed `pb`, `pitchblack`, `pitch-black` before finding `me05` | Nothing mapped a set NAME to an id |
+| Four `search_cards` calls for "Pitch Black" before trying `set_progress` | `query` matches CARD names; a set name can never match, and nothing said so |
+
+**The shape: wherever a tool's output cannot answer the obvious next question,
+the model fills the gap.** An empty result reads as "not found" rather than
+"wrong index". A summary that names things you cannot then display invites you
+to invent the missing key.
+
+**So the fixes are in the tools, not the prompt.** `search_cards` checks whether
+a filtered-on set exists and says an empty result is NOT evidence the card does
+not exist. `collection_summary` returns ids. `search_cards`'s description leads
+with what it does not match and points at the tool that does. `set_progress`'s
+unknown-id error names the recovery.
+
+This is a better frame than "the model is unreliable", because contract gaps are
+findable, fixable and testable, and an instruction not to guess is none of those.
+
+**And one control, because fixing the reason does not remove the capability.**
+`grounding.ts` collects the card ids tools actually returned this turn, and
+`sanitizeScreen` drops any id that was not among them. An invented id has no
+visual tell — it renders as real card art, correctly, for a card that is not
+theirs. Chosen over the alternatives on cost, per the research: a Set lookup, no
+model call, sub-millisecond, where chain-of-verification and self-consistency
+have real measured effect sizes and cost 3-4x per turn. No evidence means
+everything passes; it is a check for CONTRADICTED ids, not unproven ones.
+
+## 2026-08-22 — The approval signature: a security control that broke every write the moment it was switched on
+**Decided by:** Claude (Opus 5) on behalf of @cheyras, after an adversarial review by a Fable subagent returned DON'T SHIP.
+
+`experimental_toolApprovalSecret` makes the SDK sign each approval and verify the
+signature when it comes back, so a client cannot forge "the reader said yes". We
+set `DECKE_APPROVAL_SECRET` in Production and Preview. The reader captured the
+approval's `approvalId`, `toolCallId`, name and input from the
+`tool-approval-request` chunk — and dropped `signature`.
+
+**With the secret set, every approved write then failed.**
+`validateApprovedToolApprovals` throws `InvalidToolApprovalSignatureError:
+missing signature`, the leg dies, nothing is written. Preview, "Go ahead", "my
+brain glitched" — *consent given, nothing happened*, which is the exact failure
+this branch's headline fix removed, reintroduced by hardening the control that
+prevents it. Turning on the security feature is what broke it, so no test that
+ran without the secret could see it, and none did.
+
+Two lines in `ai@7.0.66` are the whole contract, and both were read before
+fixing rather than after: `dist/index.js:7704-7712` puts `signature` on the
+chunk; `dist/index.js:10906-10913` reads it back from `part.approval.signature`
+and nowhere else. Capture it, replay it there.
+
+**The class matters more than the bug.** This is the SECOND defect in the same
+buried replay construction — the first sent a bare `tool-approval-response` that
+`convertToModelMessages` silently read as a call to a tool named
+"approval-response". Both were invisible because the logic lived inside a React
+hook that does its own `fetch` and its own `supabase.auth.getSession()`, so no
+test could drive it. So the round trip is now two pure functions in
+`apps/web/src/character/host/approval.ts`, with tests — including three that run
+the real `convertToModelMessages` from the pinned `ai@7.0.66` over a replayed
+part, and one that feeds the bug-1 shape in and asserts it is STILL broken, so
+an upgrade that fixes it fails the test rather than leaving a stale explanation
+in the codebase.
+
+Their own file rather than exports on the hook, and that detail is load-bearing:
+`useDeckeChat.ts` imports `lib/supabase`, which reads `import.meta.env` at module
+scope, and under `node --test` there is no Vite — importing the hook throws
+before a single test runs. Exporting from it would have left this code exactly as
+untestable as it was when it shipped both bugs.
+
+Both bugs were then RE-INTRODUCED to check the tests are load-bearing: bug 2
+turns 3 tests red, bug 1 turns 2 red, including the real-SDK one each time.
+
+### Three more from the same review
+
+**`search_cards` on an unknown set now returns `fail`, not `ok`.** The message
+echoes the model's own `set_id` back at it, which is right — it needs to know
+which id was wrong. But `grounding.observe` harvests card-id-shaped tokens from
+every *successful* tool result as evidence a tool returned them, and a guess of
+`sv1-25` is card-id-shaped. Echoed through `ok`, the guess grounded ITSELF, and
+`sanitizeScreen` would then wave through a grid built on it. `fail` is excluded
+from grounding (`adapters/aisdk.ts:341`) and is the honest shape anyway.
+
+**A stale justification, corrected rather than quietly left.** `tools.ts` kept
+the `.min(1)` workaround on the grounds that "the declared fallback is still a
+model where the defect is live". The chat fallback is `google/gemini-2.5-flash`
+— a different vendor, where it is not. The workaround stays, on the honest
+reason: it is a no-op that cannot bite, and it replaced a silent failure.
+
+**An orphan `text-delta`.** The narration filter flushed its held tail under a
+literal id of `'narration'`, a block no `text-start` ever opened. Our own reader
+concatenates and does not care; `readUIMessageStream` does, and the part it
+drops is the tail of a real sentence. It now flushes under the live text id.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_

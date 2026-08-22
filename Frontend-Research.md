@@ -84,7 +84,7 @@ All read from the npm registry on **2026-07-24** **[measured]**.
 | `@tanstack/router-plugin` | **1.168.23** | `peer: vite >=5 … \|\| >=8.0.0`, `@tanstack/react-router ^1.170.18`. File-based routing + codegen. |
 | `vite-plugin-pwa` | **1.3.0** (2026-05-05) | `peer: vite ^3 … ^8`, `workbox-build ^7.4.1`, `workbox-window ^7.4.1`. |
 | `workbox-build` / `workbox-window` | **7.4.1** | `workbox-build` `engines: node >= 20` → OK. |
-| `typescript` | 5.x | Not in the deploy path (§D.3). |
+| `typescript` | 5.x, **now 7.0.2 as of 2026-08-22** | Not in the deploy path (§D.3, itself superseded — see that section's banner). TS 7 is the native/Go-ported compiler; `pnpm typecheck` still runs it via `tsc --noEmit`, unchanged interface. |
 
 ### Lazy chunks — must not be in the entry bundle
 
@@ -1073,6 +1073,15 @@ session is live. **Another item for the checkpoint list.**
 
 # D. Building on the Pi
 
+> **2026-08-22 — this section describes the abandoned self-host-on-a-Pi plan.**
+> The project pivoted to building/deploying on Vercel the same week this
+> section was written (`ARCHITECTURE.md` §1: "supersedes the prior
+> self-hosted architecture"). Nothing here describes how `deckpal-web` is
+> actually built today — Vercel's own build infra does that per
+> `DEPLOYMENT.md`. Left in place because the underlying Vite 8/Rolldown
+> memory-and-time reasoning (D.2) is hardware analysis, not deployment-specific,
+> and is the only place that reasoning is written down.
+
 ## D.1 The question
 
 Can a Vite production build of this app run comfortably on 4 cores with ~4.5 GB available
@@ -1472,4 +1481,4 @@ visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-18_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_

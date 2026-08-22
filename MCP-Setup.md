@@ -165,16 +165,19 @@ revoke it the moment a client no longer needs it.
 `mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
 contract.
 
-**Where they live (added 2026-08-21).** The 23 tools are defined once, in the
-`packages/agent-tools` workspace package, not inside `apps/mcp` — this MCP
-server is one of two front-ends onto that shared definition (the other is
-Deck-E, DeckPal's in-app assistant, which gets the read half of the same 23
-tools through a different adapter). Nothing about connecting to
-`https://deckpal.app/mcp` changed: same endpoint, same auth, same tool names
-and schemas. The one visible effect: `search_cards`, `get_card` and
-`set_progress` now return a trailing `series <slug>` field on every row that
-wasn't there before (used to build the set's page URL) — no field was removed
-or reordered.
+**Where they live.** In production, the 23 tools are defined inside `apps/mcp`
+(`apps/mcp/src/tools/*.ts`), per `apps/mcp/SPEC.md` §5 — this is the only
+front-end onto them today. A refactor extracting them into a shared
+`packages/agent-tools` workspace package, so Deck-E (DeckPal's in-app
+assistant) could reuse the read half of the same 23 tools through a different
+adapter, was built on the `decke-agent` branch (PR #74) but **has not
+merged** — nothing about `https://deckpal.app/mcp` reflects it yet, and Deck-E
+in production has its own separate tool set (browser/UI-control tools, e.g.
+`flyTo`/`highlight`/`goTo` — see `apps/api/src/decke/tools.ts`), not a share
+of the MCP registry. If/when that PR lands, this section should be updated to
+describe the new location and any payload changes (e.g. a `series <slug>`
+field) it ships with — check `apps/mcp/src/tools/` still exists before
+trusting anything written about it here.
 
 ## Self-host
 
@@ -252,4 +255,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
