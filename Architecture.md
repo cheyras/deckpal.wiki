@@ -408,9 +408,42 @@ ships prebuilt binaries for both deployments) forced a full re-index, because
 threshold budget. See DECISIONS.md 2026-08-10, "The hosted card scanner
 matched nothing: it died at `spawn magick` (#20)".
 
+### The agent tool layer -- one definition, two front-ends (added 2026-08-21)
+
+`packages/agent-tools` (`@deckpal/agent-tools`) is now the single definition of
+what an agent may do in DeckPal: 23 `ToolDefinition`s (12 read, 11 write, 4 of
+those also destructive), each a zod input schema, `readOnlyHint`/
+`destructiveHint`/`idempotentHint` annotations, and a handler written against
+`Ctx` (`{ db, api, userId }`) alone, with no protocol import anywhere in the
+package. Before this it was `apps/mcp/src/`'s alone -- 5,574 lines and 23
+tools on one side, `apps/api/src/decke`'s 337 lines and 6 cosmetic tools on the
+other, two unrelated answers to the same question. Reads go straight to
+Postgres; writes and every deck/list operation go through deckpal-api, so
+write logic (upsert → `collection_event` append → `recomputeSetProgress`, one
+transaction) stays defined exactly once regardless of how many surfaces call
+it.
+
+Two adapters turn that one definition into a protocol: `apps/mcp/src/adapters
+/mcp.ts` (the only file that still knows MCP exists -- it walks the
+definitions and calls `server.registerTool(...)` per tool) and
+`apps/api/src/decke/adapters/aisdk.ts` (the AI SDK's `tool()`, wrapped so a
+thrown error becomes a sentence the model can react to instead of a killed
+turn, and clamped to a character budget for Deck-E's chat tier only). A tool
+added or changed for Claude over MCP now appears for Deck-E in the same
+commit, and vice versa. The move was proven behaviour-preserving three ways
+(a byte-identical `tools/list` JSON-RPC response before/after, a static dump of
+every tool's schema, a whitespace-insensitive diff of the nine tool modules)
+rather than merely asserted -- see DECISIONS.md 2026-08-21, "One definition of
+what an agent can do in DeckPal". The one deliberate behaviour change made in
+the move: `search_cards`, `get_card` and `set_progress` now append a trailing
+`series <slug>` field to every row, because the set route
+(`/series/<seriesSlug>/<setId>`) needs a slug no tool previously returned and
+no field elsewhere in the line supplies it.
+
 ### MCP server -- multi-user, live at `/mcp`
 
-`deckpal-mcp` (21 tools) is no longer single-user. It is served to any signed-up
+`deckpal-mcp` (23 tools, now served through the adapter above) is no longer
+single-user. It is served to any signed-up
 user from a Vercel function at `https://deckpal.app/mcp`
 (`api/mcp.mjs` → `apps/mcp/src/cloud.ts`), authenticated per-user by a personal
 access token rather than the old shared `x-brain-key`. Self-host is unchanged
@@ -611,14 +644,19 @@ the componentization ledger. It has two modes with one structural rule:
 
 ## 15. Deck-E — the 3D character runtime
 
-**Status: complete, dev-only.** Route `/dev/decke`. The whole route — the lazy
-`import()` included — is built inside a block guarded by `import.meta.env.DEV`,
-so in a production build the chunk is never emitted; `beforeLoad` also throws
-`notFound()` as a second line of defence. Gating only `beforeLoad` is not
-enough, and the way that bites is not obvious: the `import()` stays reachable,
-rollup emits the chunk anyway, and `vite-plugin-pwa` puts it in the precache
-manifest, so every production user downloads 945 kB of three.js for a route they
-cannot open. `ARCHITECTURE.md` §15 in the repo is the canonical short
+**Status: complete. Ships to production, owner-only.** (Corrected here
+2026-08-21 -- this page had lagged the repo's canonical copy since the
+`/dev/decke` gate moved from dev-only to a server-verified owner check; see
+`d42337c`, "Document the owner-only gate on /dev/decke".) Route `/dev/decke`,
+gated the same way as `/design`: `beforeLoad` checks the server-verified
+`owner` flag on `GET /me` and throws `notFound()` for everyone else, so the
+route is indistinguishable from one that never existed for anyone but the
+owner. Shipping it still means the chunk (~945 kB of three.js) and 5.6 MB of
+assets sit in the bundle -- neither is downloaded by anyone who does not open
+the route, because the import is lazy and both stay out of the PWA precache
+(`vite.config.ts` excludes `models/**` and `assets/Decke-*.js` by name; the
+precache is unchanged at 25 entries / 1964 KiB with the route shipping).
+`ARCHITECTURE.md` §15 in the repo is the canonical short
 version; this page carries the reasoning.
 
 Deck-E is a stylized robot Pokemon TCG deck box who will eventually be the AI
@@ -867,4 +905,80 @@ compared at matching wall-clock.
   from the inter-drum gap (1.4579) is circular, because the line only matches the
   pupil in the first place by copying it.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-18_
+## 15b. Deck-E — the assistant layer (added 2026-08-21)
+
+Where §15 above is the body, this is what decides what the body does --
+`POST /api/chat` (`api/chat.mjs`, a standalone Vercel function, not an Express
+route: production needs streaming under an RLS-authenticated request, and the
+two did not compose). Repo canonical: `ARCHITECTURE.md` §15b.
+
+**The command channel is invisible.** The model never emits animation syntax
+into its prose; it calls an `express` tool whose `execute` writes the commands
+to a **transient** data part, which reaches the browser and never enters
+message history -- there is no token for a half-parsed command to leak
+through. `showScreen` uses the same mechanism, onto a closed palette of block
+kinds (`screens.ts`) with no field anywhere that carries HTML, a class name, a
+style, a URL or a selector.
+
+**Everything he can point at is allowlisted**, not selected: `uiTools.
+resolveTarget` only resolves inside `[data-decke-landmark]`, and navigation
+only within `ROUTE_ALLOWLIST`.
+
+**Who may talk to him, and how much, is decided on the server, not the
+browser** (`/api/chat` had no server-side check at all until 2026-08-21 -- an
+ordinary signed-in account got a full model turn billed to the owner's Gateway
+key, by asking for one; see DECISIONS.md 2026-08-21, "`/api/chat` had no
+server-side entitlement, rate limit or spend cap"). `DECKE_ENTITLED_USER_IDS`
+plus the owner gates the route before the body is parsed; a durable daily
+meter in Postgres (`decke_usage`, migrations 039/040) caps chat turns and deep
+calls separately, checked and charged in one `ON CONFLICT ... DO UPDATE ...
+WHERE` statement so two concurrent requests cannot both slip under the cap.
+`GET /api/health` reports `deckeEntitlement` (a status, never the ids) and
+`deckeLimits`.
+
+**Data access.** He carries the caller's own Supabase JWT -- no service-role
+credential exists on this path, and RLS applies to him exactly as it does to
+the person he is talking to. `ctx.ts` builds a `Ctx` from that JWT; `Ctx.db` is
+**lazy**, checking out a connection only on a tool's first query and releasing
+it the instant the call returns (roughly half the 23 tools never touch
+Postgres at all -- writes go through deckpal-api). `rls.ts` opens the same
+per-request RLS session shape the REST API and MCP server use, and adds a
+watchdog neither of those needs: aborts are routine here (the client aborts
+the previous stream on every send), and when the socket dies mid tool-call
+Vercel freezes the instance with a connection still checked out. On timeout or
+abort the connection is **destroyed**, not returned to the pool -- a shared
+connection carrying a stranger's RLS claims would be a cross-user leak, a
+destroyed one costs one reconnect.
+
+**The connection story.** `api/chat.mjs` is a separate Vercel function from
+the Express catch-all, with its own small pool (`PGPOOL_MAX_CHAT`, default 2).
+It shares no memory with the main API, so `/api/health`'s live pool census
+cannot see it and does not pretend to -- it reports the chat pool's
+*configured* size instead (`deckeLimits.chatPoolMaxConfigured`).
+
+**Only read tools reach the conversational model today.** The AI SDK adapter
+filters `packages/agent-tools`' 23 definitions to `annotations.readOnlyHint`
+by default -- never the verb in a tool's name (`set_cart` sounds like a write
+and only composes a URL; `deck_history` sounds like a read and can roll a deck
+back). The write half is gated on an approval round-trip that does not exist
+yet.
+
+**The deep tier.** Four sub-agent tools (`apps/api/src/decke/deep.ts`) give him
+an escalation path rather than answering everything with the fast
+conversational model: `plan_deck` and `analyze_collection` (Claude, read
+tools), `write_strategy_guide` (Claude, read tools plus the one write --
+`deck_strategy`, dumb idempotent storage), and `research_meta`
+(`openai/o3-deep-research`, **no tools at all**). Escalation is a tool call the
+model chooses, not a router in front of every turn, so a call appears in the
+log rather than silently answering a hard question with a cheap model.
+`research_meta` sends query text -- card and archetype names only, never
+collection context -- to that third-party model; holding no tools is the
+actual control on it, since the least trustworthy input in the system cannot
+become an action if the thing reading it has no action to take. Metered
+against `deep_calls` before the sub-agent runs, wall-clocked below the
+function's own `maxDuration` (raised 60 → 300 for this reason -- see
+DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
+2026-08-19 decision against raising it for writes), and streamed so a timeout
+returns partial findings labelled as incomplete rather than nothing.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_

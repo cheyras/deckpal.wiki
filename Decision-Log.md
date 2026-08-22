@@ -5680,3 +5680,128 @@ an inconsistency in the schema rather than a safety property: omitting
 `quantities` entirely already means every card is a single, so stopping early has
 the same reading. It is padded now. More quantities than cards has no such reading
 and still rejects.
+
+## 2026-08-21 — Deck-E's browser tools had never executed, and nothing said so
+
+`flyTo`, `goTo`, `highlight` and `scrollToMe` had never run, for anyone, since
+they shipped. `useDeckeChat.ts` gated on `part.state === 'input-available'`,
+and `state` is not a field on that wire chunk — it belongs to a different
+object (a UI message part) that happens to share the vocabulary. The guard
+evaluated `undefined === 'input-available'` on every chunk, `pending` never
+filled, and he narrated journeys the browser was never told to take. Nothing
+threw: a stream chunk matching no branch is silence, not an error.
+
+Three repairs, because fixing only the first would have been wrong in a new
+way: match `type === 'tool-input-available'` and read the name from
+`toolName` (not `type.slice(...)`, which yields the literal string
+`"input-available"` and gets dispatched as a tool name); filter to
+`CLIENT_TOOLS`, since a server-executed tool emits the identical chunk after
+it already ran, and re-running it client-side posts a second, contradicting
+result; and give every leg of a journey its own reader, since the old one
+understood only `text-delta` and a tool call in a follow-up turn simply
+vanished. The one-round cap became `MAX_LEGS = 4` — a client tool ends the
+server turn, so `stepCountIs` governs none of this, only this constant does,
+and every leg re-bills the whole prompt. `wire.test.ts` asserts the actual
+wire bytes rather than trusting the transcript, since the transcript is
+written by the thing under test.
+
+## 2026-08-21 — `/api/chat` had no server-side entitlement, rate limit or spend cap
+
+The browser's entitlement gate decided only whether to draw a button;
+`/api/chat` itself checked just that the Supabase JWT was valid. Verified
+against the deployed endpoint before the fix: an ordinary signed-in account
+got a full model turn, billed to the owner's Gateway key, by asking for one.
+Survivable at $0.000143 a turn; not survivable once this endpoint can invoke
+sub-agents, live research and write tools.
+
+Fixed with a server-side entitlement list (`DECKE_ENTITLED_USER_IDS` plus the
+owner — a list rather than a single id, since several verification gates must
+run as the ordinary QA account, never the owner) and a durable daily meter in
+Postgres (`decke_usage`, migrations 039/040), chat turns and deep calls capped
+separately since they differ ~250x in price. The check-and-charge is one
+`INSERT ... ON CONFLICT DO UPDATE ... WHERE` statement, so the comparison
+happens under the row lock instead of racing a separate SELECT — two
+concurrent requests that both read 119 cannot both slip through. Migration
+040 grants `authenticated` a SELECT policy and nothing else, since an UPDATE
+policy would let a user zero their own counter through Supabase's Data API. A
+turn is billed requests, not reader messages — a journey spends up to four —
+and accounting fails open (a DB blip must not take the character down) while
+access control fails closed (a misconfiguration must never widen who can use
+it).
+
+## 2026-08-21 — One definition of what an agent can do in DeckPal
+
+Two unrelated answers to "what can an agent do here" existed in the repo:
+`apps/mcp/src` at 5,574 lines and 23 tools (12 read, 11 write, 4 of those also
+destructive), `apps/api/src/decke` at 337 lines and 6 cosmetic-only tools.
+Extracted the MCP's tool layer into a new workspace package,
+`packages/agent-tools`, and re-fronted the MCP server onto it through an
+adapter (`apps/mcp/src/adapters/mcp.ts`); Deck-E gets a second adapter later
+(PR 4) onto the same definitions. Rejected: Deck-E proxying to
+`deckpal.app/mcp` over HTTP (a network hop on a latency-critical path, plus an
+auth mismatch), and reimplementing against REST (guaranteed drift).
+
+Proven behaviour-preserving three ways rather than merely asserted: a static
+dump of every tool's name/title/description/schema-keys/annotations, identical
+before and after; a real `initialize` + `tools/list` JSON-RPC exchange against
+both, byte-compared, identical; and a whitespace-insensitive diff of the nine
+tool modules, every changed line an import rewrite or scaffolding. The one
+deliberate behaviour change: `search_cards`, `get_card` and `set_progress` now
+append a trailing `series <slug>` field, because the set route
+(`/series/<seriesSlug>/<setId>`) needs a slug no tool returned and none is
+derivable from a set's name. `readOnlyHint` is now required in this package's
+type (MCP's own SDK leaves it optional), so a tool that omits it fails to
+compile rather than silently defaulting into whatever an approval gate
+assumes later.
+
+## 2026-08-21 — Raising `api/chat.mjs` to `maxDuration: 300`, which reverses 2026-08-19
+
+2026-08-19 argued against raising `maxDuration` for `log_cards`, a write path
+whose real budget was the database hold (`PGRLS_MAX_HOLD_MS`, 30s) rather than
+the function's own ceiling — and that reasoning still stands for writes. A
+research-and-synthesis turn is a different workload: its latency is
+irreducible (a model thinking, not a batchable loop) and it holds **no**
+database connection while it runs, since `Ctx.db` is lazy and every tool call
+opens and releases its own short session. So this is not moving the same
+cliff, it is giving a different workload a different ceiling. `api/chat.mjs`
+goes to `maxDuration: 300`; every deep tool gets its own wall-clock budget
+below that (`DECKE_DEEP_BUDGET_MS`, default 210s) and returns partial findings
+rather than being killed outright. Needs Fluid Compute confirmed on the
+Vercel project — that verification is the maintainer's, per B9.
+
+## 2026-08-21 — Deck-E's model routing: escalation is a tool, Sonnet is the default
+
+Four deep tools — `plan_deck`, `write_strategy_guide`, `research_meta`,
+`analyze_collection` — each a sub-agent with its own model, step budget and
+tool subset, reached by the conversational model calling a tool rather than a
+classifier routing every message (a classifier taxes the 90% of turns that
+don't need one, and a misroute is invisible — the answer just arrives quietly
+worse). `MODELS.analysis` is Sonnet by default; Opus is reachable only when
+the person explicitly asks — measured at ~250x the price, and a realistic
+`plan_deck` with a collection in context plus research plus thinking runs
+$0.50–$1, so Opus-by-default would have made a few questions someone's whole
+monthly budget. Research runs on `openai/o3-deep-research`, an in-list vendor
+(cheaper, faster alternatives exist but aren't on the owner's US-frontier-labs
+list). The compensating controls for sending query text to that third party
+are structural rather than prompted: the research sub-agent holds **no tools
+at all**, so nothing it reads can become an action; its output is inserted as
+labelled data; and its queries carry card/archetype names only, never
+collection context.
+
+## 2026-08-21 — Deck-E's conversational model was re-baked and kept its job
+
+The chat model was originally chosen on TTFT for a six-tool cosmetic loop; the
+job changed to converse, look things up, and know when to escalate — a
+different bake-off was owed rather than assumed. 150 calls across 5 models: the
+incumbent, `grok-4.1-fast-non-reasoning`, was the only one clean across lookup
+rate, staying corrected, navigation, and restraint, and also the fastest — no
+change. The finding that mattered more than the table: lookup rate went from
+**never** (a 20-sample probe of the shipped system found zero attempts) to
+**100%** once there was a tool to look up with. The model was never the
+problem; there was nothing to look with. Two near-misses recorded so they
+aren't re-tried blind: `gpt-5-mini` asked which card to look up and then never
+looked, and stuffed every optional field onto every command; `gpt-4.1-mini`
+never once called `goTo`, treating every "take me to..." as an in-page
+gesture.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_

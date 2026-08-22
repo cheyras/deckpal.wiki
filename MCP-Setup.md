@@ -157,12 +157,24 @@ revoke it the moment a client no longer needs it.
 
 ## Tools
 
-21 tools: `health`, `collection_summary`, `collection_log`,
+23 tools: `health`, `collection_summary`, `collection_log`,
 `collection_value`, `search_cards`, `get_card`, `set_progress`, `decks`,
 `save_deck`, `delete_deck`, `deck_strategy`, `add_battle_log`,
 `battle_logs`, `deck_history`, `edit_battle_log`, `delete_battle_log`,
-`lists`, `edit_list`, `delete_list`, `log_cards`, `set_cart`. See
-`apps/mcp/SPEC.md` in the repo for the full contract.
+`lists`, `edit_list`, `delete_list`, `log_cards`, `set_cart`,
+`mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
+contract.
+
+**Where they live (added 2026-08-21).** The 23 tools are defined once, in the
+`packages/agent-tools` workspace package, not inside `apps/mcp` — this MCP
+server is one of two front-ends onto that shared definition (the other is
+Deck-E, DeckPal's in-app assistant, which gets the read half of the same 23
+tools through a different adapter). Nothing about connecting to
+`https://deckpal.app/mcp` changed: same endpoint, same auth, same tool names
+and schemas. The one visible effect: `search_cards`, `get_card` and
+`set_progress` now return a trailing `series <slug>` field on every row that
+wasn't there before (used to build the set's page URL) — no field was removed
+or reordered.
 
 ## Self-host
 
@@ -240,4 +252,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-19_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-21_
