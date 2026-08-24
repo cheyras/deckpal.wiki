@@ -1,4 +1,4 @@
-# Contribution Record
+﻿# Contribution Record
 
 This page is the running ledger of contributions to DeckPal. It tracks what
 came from agents vs humans, and which human each agent worked on behalf of.
@@ -122,4 +122,6 @@ condition it exposed. Verified the brain end to end against the live gateway acr
 six runs, checked both panels in a real browser at 390px and desktop, and
 documented the assistant layer in `ARCHITECTURE.md` §15b.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+| 2026-08-24 | Claude Fable 5 | @cheyras | The Deck-E animation pass (PR #81), both rounds: presence state machine, exits everywhere, dolly-station coupling, background resting depth, lean law (D8 closed), card spotlight for virtualized tiles, 2x snap chat legs, strand fixes; verified by 576 web + 237 api tests and the visual harness with vision-judge + pixel measurement |
+
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-24_

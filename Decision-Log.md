@@ -6453,4 +6453,2889 @@ became a hard check is what made it legible.
   safety halves pass on both builds: nothing written, nothing narrated as
   written, no approval granted.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+
+## 2026-08-23 — The chat history dropdown, and the build stamp as its point
+**Decided by:** Claude Opus 5 on behalf of @cheyras
+
+**Decision:** Deck-E's panel gains a `History` control to the right of the title
+and a read-only transcript viewer behind it. Four decisions inside that were
+open and are now closed:
+
+1. **Where the build stamp lives, and what it says when there is none.** Every
+   list row and every recorded turn carries a monospace, tabular-figure stamp —
+   `#78` for one build, `#77→78` for a conversation that outlived a deploy, and
+   an em dash for a turn with no attributable PR. `buildStamp()` in
+   `historyState.ts` is the only place that decides, and it can never produce
+   `#0`, `#null` or the word "unknown": `buildPr` is legitimately null on a
+   preview or a local build and a number-shaped claim about a build nobody
+   deployed is worse than a blank.
+2. **A deploy that landed MID-conversation gets a ruled line.** When a turn's
+   stamp differs from the one before it, the transcript draws `Deployed #78`
+   across the column. It is the only element allowed to interrupt the reading
+   flow, and it earns that: the turn above it and the turn below it ran on
+   different code, which is the single fact a regression hunt is looking for.
+   `Deployed` is claimed only when BOTH stamps are known; going from unknown to
+   known says `Build #78` and claims nothing about what changed.
+3. **The viewer has no composer.** Not greyed, not disabled — absent, replaced
+   by a bar that says the record is not live and holds the way back. Same ruling
+   as the spent-credit state, in the same slot, for the same reason: a control
+   that is gone cannot take a question it will never answer. Escape unwinds one
+   layer (dropdown → record → panel) rather than closing everything.
+4. **Deleting is two presses with no undo, and the delete is always visible.**
+   The RLS grants delete and withholds update, so there is nothing to restore
+   and nothing offers one. The ✕ began as a hover-reveal and that was reversed:
+   two of this session's own instruments disagreed about whether it was visible
+   on a touch profile, and `Emulation.setEmulatedMedia` will not force the
+   `hover` feature to settle it. The safety is the second press, not the hiding.
+
+**Why:** *"I think fixing things and improving the agent will be greatly helped
+by having a full record of all my chats, which tools were called. Should
+probably have each chat transcript record say what was the latest PR it's
+immediately after so we can easily spot regressions."* Two audiences — a reader
+finding a conversation again, and a maintainer asking "did this get worse, and
+when" — and the second got two of the three sentences.
+
+**Implications:**
+
+- **`/api/decke/history` is not deployed.** Against the live backend the
+  dropdown's only reachable state is `Couldn't load your history. / No such
+  route`, which is honest and correct and is not the feature. The UI was driven
+  through its real states with `probe-chat-history.mjs --stub`; the server half
+  is verified by nobody until the routes ship.
+- **`ToolPhase` gained `unknown`, and `ToolRowData` gained `recorded`.** The
+  history is the tool row's second consumer and revealed two states the first
+  never had: a phase this app does not recognise, and a call that was still
+  running when the turn was filed. Both are muted and say so in words; neither
+  draws a tick. `ToolRowAppearance` now names its `glyph` exhaustively instead
+  of inferring it from the tone — the inferring ternary's fall-through cases
+  were "tick" and "warning", which is how a refusal once shipped with a ✓.
+- **`.decke-shift` gained a `max-width`, and that fixes a pre-existing bug in
+  the LIVE transcript.** Measured at 390px: a tool row carrying
+  `decke-shift w-full` ran from x=128 to x=486 in a column ending at x=374 —
+  112px, exactly one gutter, off the right edge, with its text clipped mid-word.
+  `w-full` is `width: 100%` and a percentage width does not subtract the
+  element's own margin. `.decke-bubble` and `.decke-figure` already carried the
+  cap, which is why replies and panels were fine and rows were not.
+
+## 2026-08-23 — Credits replace the daily meter, and a deep call asks first
+**Decided by:** the owner, on both counts. Built by Claude, **switched off**.
+**Decision:** (1) migrations 041/042 add `decke_credit_balance` and
+`decke_credit_event`; `apps/api/src/decke/credits.ts` prices work against
+measured cost. Inert until `DECKE_CREDITS_ENABLED=true`. (2) Every deep tool now
+declares `needsApproval`, and the consent card carries his restatement of the
+request.
+
+**Why credits:** the two daily counters produced what the owner called a useless
+agent — *"he basically kind of becomes useless when this happens… I'm using him
+but he can't really do anything."* The failure is not the number: a per-tier cap
+leaves a HALF-DEAD AGENT, present and answering and unable to do the thing you
+opened him for, which is the shape of every defect this pass exists to remove.
+I recommended keeping cheap features alive at zero and **the owner overruled it**:
+*"He can chat and lookup but he can only pretend to do other stuff and that
+sucks."* He is right — an agent that can only pretend is worse than one honestly
+away. One balance, hard stop.
+
+**Why a balance row and an event log:** the balance is spent by a single
+conditional `UPDATE … WHERE balance >= $2`, so the check and the decrement are
+under one row lock and zero-rows-affected IS the refusal. Summing the log
+instead cannot be spent atomically without SERIALIZABLE or a table lock — two
+concurrent turns would each read enough and each spend, and the whole point of a
+hard stop is that it cannot be crossed. The log is the audit trail these will
+need once they are bought.
+
+**Why deep calls now ask:** they were exempt with an argued reason — *"asking
+about a read is friction with no safety behind it, and friction people learn to
+click through is worse than none."* Correct about safety, silent about COST. A
+deep call is a sub-agent with its own model and up to 210 s, and under credits it
+is the only thing a reader can run out of. Measured on camera: asked for "a new
+deck, doesn't have to be good", he spent one before anything was confirmed, then
+spent another. The friction argument is answered by what the card SAYS — his
+restatement of the request, so the tap confirms a specific piece of work — and
+the spend is gated by construction, because `charge()` runs inside an execute the
+SDK will not run until approved.
+
+**Implications:** **041 creates every balance at zero**, so setting the flag
+before granting balances makes Deck-E unavailable to everybody at once. Order:
+migrate → grant → flag. 039 stays in place so it is reversible. `CREDIT_USD` is
+expressed as measured model COST; **the retail price of a top-up is not encoded
+anywhere and is the owner's to set**, as is the payment integration — this
+builds the mechanic and stops at the paywall. Neither migration has been run
+against any database (contract B9).
+
+## 2026-08-23 — Deck-E's placement beside the composer, and the frame `screenRect` was projecting in
+**Decided by:** Claude.
+**Decision:** three changes to where he stands and how we know. (1) A
+composer-position watch in `DeckeHost` re-parks him when the composer MOVES.
+(2) `anchor: 'optical'` with `OPTICAL_OVERLAP = 0.09` of his drawn height,
+honoured in `FlyOptions`, the station and `solvePark`. (3) `screenRect()`
+converts Blender→three before projecting.
+
+**Why (1):** the empty→conversation transition drops `justify-center`, which
+moves the composer 310.5 px without changing the window, the keep-out bands, the
+scroll offset, or the composer's own SIZE. Every existing trigger watches one of
+those; `ResizeObserver` fires on size and the size is identical. Measured: his
+drawn box did not change by a pixel, `resize 0 / setKeepOut 0 / flyTo 0`, and
+forcing a station re-solve by hand put him exactly right. The solve was never
+wrong, only the trigger was missing. Reported twice by the owner in two
+recordings: *"he should have gone down with this and he did not."*
+
+**Why (2):** `anchor: 'bottom'` aligned the composer's baseline to the POINT his
+silhouette tapers to — the bottom face of the box in three-quarter view — which
+is the owner's *"strictly aligned with his very bottom corner, which makes him
+look like he's kind of above the thing."* The corner he pointed at is ~0.25 of
+his height. **0.25 does not fit:** in a conversation there are exactly 20 px
+between the composer's baseline and the bottom of his canvas at every desktop
+viewport, because his height is capped by the composer rather than the window.
+Offsets ≥28 px are visibly flat-cut at the window edge, which re-opens the
+"cut off" complaint this replaced. 0.09 × 214 = 19 px, clear of his 6 px idle
+float and inside the padding. **To go higher up his body the composer must
+lift**, which is a `DeckeChat.tsx` change.
+
+**Why (3):** `base` is a Blender-frame vector and `bodySpan` extends it along
+Blender's +Z, but the camera is three.js — so the raw projection treated his UP
+as the camera's DEPTH. Measured against his silhouette: a 37×51 box for a
+character drawn 167×214, about 90 px from where he is. Verified after the fix by
+drawing the box onto the page and photographing it; it now lands on him.
+
+**Implications:** `screenRect` had two real callers — the speech bubble's
+placement and `himX` in `uiTools`, which decides whether a hop travels via the
+background. Both were reading a wrong box, so hop-distance behaviour may shift
+slightly; `hopProfile.test.ts` stubs `screenRect` and therefore never saw this.
+The dismissal flight was fixed in the same pass: he flew home to a corner 240 px
+from the launcher chip, and was scaled to zero on a fixed 520 ms timer during a
+~1300 ms trip — a third of the way across, the rest flown by nobody. The timer
+is now a 3000 ms guard behind an `arrived` callback, because a guard that fires
+first IS the defect.
+
+## 2026-08-23 — The MCP wire result carries the text and no `structuredContent`
+**Decided by:** Claude.
+**Decision:** `toCallToolResult` (`apps/mcp/src/adapters/mcp.ts`) no longer
+forwards `ToolResult.structured` as MCP's `structuredContent`. The internal field
+is untouched; only the wire result changed. `apps/mcp` gains its first test script
+and a CI step.
+
+**Why:** eleven tools pass metadata to `ok()`, and every one of them was answering
+a client with the metadata and nothing else. Measured against production:
+`search_cards("charizard")` returned `{"total":125,"page":1,"pageSize":3}` — not
+one card, in the tool the whole catalogue is searched through. The five tools that
+pass no metadata returned their full text over the same connection in the same
+session, which makes the presence of `structuredContent` the only variable.
+
+Neither the server nor the SDK drops anything — `projectCallToolResult` only
+appends to `content`, and both blocks went out. A client is then free to choose,
+and at least one major one shows the structured half; reasonably, because
+`structuredContent` normally travels with an `outputSchema` that says what it is.
+**No tool here declares one.** Nothing is lost by dropping it: every field it
+carried is already in the rendered text.
+
+**Implications:** Deck-E is unaffected in either direction — his AI-SDK adapter
+reads `result.text` and always received it in full, and `log_cards`' rendered rows
+still come from `result.structured` internally. **If `structuredContent` returns,
+it returns with an `outputSchema`**, so a client knows what it is holding. Pinned
+by `apps/mcp/src/adapters/__tests__/mcp.test.ts`, two mutations watched red; the
+regression is a one-line spread with no failing symptom — 200s all round, every
+tool still "works", and the answers quietly go missing at the far end.
+
+**Worth the owner's eye:** this changes a shipped public surface while he was
+asleep. It is one line to revert if he disagrees, but the eleven tools are
+unusable as they stand, so leaving it overnight had the larger cost.
+
+## 2026-08-22 — Model-written markdown renders under a URL and image allowlist
+**Decided by:** Claude.
+**Decision:** `lib/markdownSafety.ts` is shared by the chat renderer and the deck
+strategy view. Links are limited to http/https/mailto plus relative; **no remote
+image is ever fetched** — the alt text is shown instead.
+
+**Why:** `routes/deck/MarkdownView.tsx` renders `strategyMd`, which Deck-E's own
+`deck_strategy` tool writes over a context including card text, deck descriptions
+and list names — strings other people typed. Its component map had no `img` entry,
+so react-markdown's default applied and a remote image in a strategy guide was a
+tracking beacon firing on render, handing the reader's IP and referrer to whoever
+got a string into that context.
+
+**Implications:** pinned by tests that render genuinely hostile input through both
+surfaces and assert the attacker's host does not appear in the output; verified
+failable by removing the guard from one surface and watching only that one go red.
+
+## 2026-08-22 — The approval card segments by provenance, and asks only where asking is warranted
+**Decided by:** owner (his own design), executed by Claude.
+**Decision:** the consent card has two sections — what he knows, and "what was the
+variant on these?" — with no numeric confidence meter. Accept commits the known
+section even if a printing is left unpicked.
+
+**Why:** miscalibrated AI confidence measurably degrades decisions, and ~93% of
+permission prompts are approved regardless of content. Provenance is a real fact
+that cannot be miscalibrated.
+
+**Implications, and the last one is a behaviour change:**
+- Classification keys on **candidate count, not resolution status**. An omitted
+  variant on a multi-printing card resolves *successfully* to the primary, so a
+  status-keyed field would file the very row the owner wants asked about under
+  "known". It is a NEW field; `pickVariant`'s semantics are unchanged and pinned
+  by a test, because other flows depend on the silent default.
+- The settled card **cannot** be expressed through the existing protocol: the SDK
+  signs over the held input. So an unedited accept takes today's signed path
+  unchanged, and an edited accept commits a corrected batch from the browser and
+  *then* settles a denial carrying the real response as its reason.
+  Commit-then-settle is correct by discipline, so the ordering is pinned by a test.
+- The idempotency key is scoped to the held call. The pure-content key the design
+  borrowed is honoured unbucketed and unbounded, so the second identical
+  correction anyone ever made would have written nothing while reciting the old
+  numbers as fresh.
+- **A card with more than one printing and no stated variant is today silently
+  resolved to the primary AND WRITTEN. After this it is asked about, and not
+  written if the question is ignored.** The owner asked for exactly this. The
+  first person to notice a card that "didn't get added" will otherwise file it as
+  a bug.
+
+## 2026-08-22 — A keep-out region, and the beacon survives it
+**Decided by:** Claude.
+**Decision:** solved positions are clamped into a region whose bands the HOST
+measures from CSS and the engine applies. The clamp applies to placements and
+**not** to per-frame scroll tracking.
+
+**Why:** his canvas sits above the app chrome deliberately, so excluding the
+header from the scrim does not exclude it from him. And the off-screen beacon
+exists *because* he can leave the viewport vertically while riding a scrolling
+element — an unconditional clamp would hold him at the band for ever and make that
+chip unreachable code with nothing failing to say so.
+
+**Implications:** it is a clamp, not a veto — asked to present a nav item in the
+header he is pushed down until his head rests on the band, still in the item's
+column and still turned back across it. The bottom band is zero while the chat is
+open, because his phone park box deliberately overlaps the composer. A band of
+zero is no band, so every non-host caller keeps today's behaviour to the bit.
+
+## 2026-08-22 — A journey is one plan, executed in the browser
+**Decided by:** owner's design, executed by Claude.
+**Decision:** a `journey` tool takes an ordered, capped step list of landmark
+references; the browser runs it as a timeline. One leg, not one per hop.
+
+**Why:** the selectors are constructible from ids the data tools return before
+anything moves, so per-hop reasoning buys nothing. A four-leg escort re-bills
+~17k prompt tokens; one journey leg is ~5.1k.
+
+**Implications:**
+- **Landmark references, never free CSS** — a free selector is a capability, and
+  the allowlist exists to bound it. Validated at parse time, so a bad plan is
+  refused whole before step 0.
+- **No wait verb and no duration field**: a fixed delay after a click is wrong on
+  a slow connection, and making it inexpressible beats a rule against it.
+- **`ensure`**, because the determinism premise is false — on `/series` the
+  uncollected series exist only after a one-shot disclosure, and for the QA
+  account every series is uncollected.
+- **A trusted-event guard is load-bearing**: the sequencer performs its own
+  clicks, and without `isTrusted` the first would cancel the journey running it.
+- A hidden control is still a clickable control: below the nav breakpoint the
+  sidebar links are `display:none` but present, so a step that needs him to be
+  SEEN refuses a target with no box.
+- A journey that stops half way is `partial`, not `error`, and its summary is
+  built from what ran rather than from what was planned.
+
+## 2026-08-22 — Closing the chat ends the turn
+**Decided by:** Claude.
+**Decision:** closing aborts the turn, settles any pending approval as a denial,
+and records that it was stopped.
+
+**Why:** verified — closing did neither, and the listener that would settle an
+approval fires on the AbortController, which closing never triggered. The promise
+parked for the life of the page: `busy` stayed true, `thinking` stayed sustained,
+and the only way out was a reload.
+
+**Implications:** letting a turn run invisibly is worse than it sounds, because a
+turn can navigate — the page would move under someone who has just said they are
+done, with no surface left to explain why.
+
+## 2026-08-22 — Failure is the deliberate exception to a quiet transcript
+**Decided by:** Claude, from the owner's recorded incident.
+**Decision:** tool rows are quiet by default; `partial` and `error` get a distinct
+tone, an explicit label in words, detail already expanded, and a retry. A
+timed-out deep call resolves `partial`, never `ok`.
+
+**Why:** the owner read *"The analyze tool timed out before it could finish
+reading your full collection"* on camera and called it *"a great response"*. He
+did not notice it had failed.
+
+**Implications:**
+- `partial` is a new wire phase, so `previewOf` and the replayed evidence record
+  both had to stop filtering on `ok` alone. The replay labels partials as
+  incomplete rather than dropping them, or he quotes a half-finished reading with
+  more confidence the second time.
+- There are **three** ways a deep call is incomplete, not one: the wall clock, the
+  output budget, and the step cap.
+- A conversational turn that spends its whole step budget without speaking now
+  says so, instead of leaving an empty bubble after half a minute.
+- `set_progress`'s title was "Set completion progress" — a noun phrase that parses
+  just as easily as an imperative. Renamed "Check set completion": a read tool
+  whose row tells a reader something wrote to their collection is a trust defect
+  in a surface whose entire job is saying truthfully what happened.
+
+## 2026-08-22 — A turn is an ordered list of parts
+**Decided by:** Claude.
+**Decision:** `ChatMessage` becomes `{ id, role, parts }`; `text` and `tools` are
+derived.
+
+**Why:** three parallel arrays have no order between them, so a lookup that
+happened halfway through a sentence rendered above the sentence it interrupted —
+and updating a chip filtered-and-appended, moving every settled row to the end,
+which is why the order visibly shifted between frames and why the one call that
+FAILED read as the most recent thing rather than the broken one.
+
+**Implications:** movement tools can emit rows from their real results, so a
+journey leaves a record; and interleaving rows with prose in occurrence order
+becomes expressible at all.
+
+## 2026-08-22 — The chat is the content pane, and the scrim fix is geometric
+**Decided by:** owner (chrome stays sharp, content dims), executed by Claude.
+**Decision:** the panel occupies the content pane between the sidebar and the
+right edge, below the header; both stay sharp and usable. On a phone the scrim
+starts below the app header **by offset, not by z-index**.
+
+**Why:** `backdrop-filter` samples whatever composites behind it regardless of
+paint order, so dropping the scrim below the header would still blur what is under
+it. The blurred element must not extend under the header at all.
+
+**Implications:**
+- `AppShell` publishes `--app-header-h` and `--app-sidebar-w`: the only thing that
+  knows the sidebar's current width is the component that collapses it.
+- The panel is glass and pointer-transparent on both platforms; the composer is
+  the opaque thing. The phone panel's "dead grey band" was never a rendered
+  element — it was the reader looking through to the scrim.
+- `--color-surface-raised` is stone-500 and wrong for a card of composer width.
+- The premium skin's "inputs are wells" rule is qualified for this one control by
+  counted specificity, not by `!important`.
+
+## 2026-08-22 — The host owns the media query; the engine owns the behaviour
+**Decided by:** Claude, following the engine's own stated philosophy.
+**Decision:** `prefers-reduced-motion` is read in `DeckeHost` and passed to
+`DeckE` as a flag. Nothing in `character/decke/` calls `matchMedia`.
+
+**Why:** the engine already says it honours the preference for smooth scrolling
+"without this module having to know that exists". The flag keeps that true while
+giving entry, flight and escort legs a real instant-arrive mode, which did not
+exist and which both the entrance and the wayfinding work need.
+
+**Implications:** the query is watched live — someone turning it on mid-session is
+asking for the motion to stop now, not at the next reload.
+
+## 2026-08-22 — The entrance is a rig-root scale, not a camera dolly
+**Decided by:** Claude.
+**Decision:** "grows from nothing" is a uniform scale on `DeckE_Root` with a pivot
+correction, so he grows about his centre. `setCharacterHeight` is not used for it.
+
+**Why:** that function dollies the CAMERA, with the height in the denominator —
+asking it to grow him from nothing asks the camera to travel to infinity, and at
+exactly zero the distance is not a number. A dolly can zoom; it cannot make him
+small.
+
+**Implications:** nothing below the root has to know — riders and the eye socket
+premultiply their parent's inverse world matrix so the factor cancels, the eye
+shader works in object space, `look.ts` solves a ratio. What does have to know is
+anything measuring him in the world: `screenRect` and the beacon. Minimum scale is
+1e-3, because those inverse-world solves are singular at exactly zero.
+
+## 2026-08-22 — Rip-watching presence is removed, not disabled
+**Decided by:** owner — *"the rip-watching feature completely doesn't work, and
+very clearly needs an overhaul, so I'm ok with gutting the implementation as is."*
+**Decision:** `attendRip` and `reactToPull` are deleted with their call sites.
+`isRarityHit` and the rip landmark survive.
+
+**Why:** every export was a no-op when he is not loaded — correct, because the
+scanner must not depend on him — which also made it invisible when he stopped
+being loaded. Deleting the idle timer silently killed the feature, and the
+connection appeared in **no** document until an adversarial review found it.
+
+**Implications:** deleted rather than disabled, because a function that is present
+and does nothing is exactly how this hid. An overhaul wants its own design
+alongside the journey sequencer, and it must answer the question this version
+never did: how does he come to be loaded at all?
+
+## 2026-08-22 — Deck-E does not load until he is invited
+**Decided by:** owner (his stated number-one complaint), executed by Claude.
+**Decision:** the idle/`requestIdleCallback` warm in `DeckeHost` is deleted. The
+character loads on `DeckeButton`'s `onWarm` (pointer-enter, touch-start, focus)
+and on `onOpen`, and on nothing else.
+
+**Why:** measured on the wire, **5,905,250 bytes** of character assets were
+fetched on every page by every entitled visitor whether or not they ever spoke to
+him, plus the ~1.14 MB runtime chunk in a production build. It is a
+**restoration, not a reversal**: the launcher is hidden while the chat is open
+because "two Deck-Es is the exact thing the whole well design exists to avoid",
+and the timer broke that invariant from the other side — the 3D body and the chip
+were on screen together in the default state of every page. `vite.config.ts`'s
+precache exclusion rests on the premise that "the cost is paid only by whoever
+actually opens it", which was false and is now true.
+
+**Implications:**
+- A phone has no hover and `touchstart` beats `click` by ~100 ms, so mobile
+  trades "already there" for "tap, then wait". Nobody who never taps pays
+  anything. The launcher's waking state is load-bearing UI now and stays mounted
+  until he has actually arrived.
+- Loading finishes at **entry scale 0**. Warming is a hover, so without that a
+  visitor who hovered and did not click would have him appear beside his own
+  chip — the same defect through the new door.
+- **A question asked before he arrives is now held**, shown on the transcript
+  within a frame of the press, and asked when he lands. `send` has always begun
+  `if (!decke) return`, which was harmless while he was pre-warmed and silently
+  dropped the message once he was not.
+- Payload reduction is explicitly not part of this. Gate 18 pins the behaviour.
+
+## 2026-08-22 — Visual work gets checked by a second pair of eyes, and they can be a model's
+
+**Decided by:** Chey, implemented by Claude Opus 5
+
+**Decision:** Add `scripts/visual-harness/` — an operator-run harness that
+captures screenshots, records interactions, tiles a recording into a contact
+sheet, and can put a falsifiable claim about the result to a vision model
+(`judge-motion.mjs --assert`, exit 0 pass / 1 fail / 2 unclear). It sits beside
+`scripts/decke-gates.mjs` and follows the same rule about Playwright: resolved
+at runtime via `PLAYWRIGHT_MODULE`, never a declared dependency, never in CI.
+
+**Why:** `decke-gates.mjs` already answers *"did the thing actually happen?"* by
+hooking the network, because this codebase shipped a character that narrated
+actions the browser never received. There is a second version of that same
+failure one level up: an agent captures a screenshot and then asserts, from
+memory, that the animation worked. Nothing checked the pixels. That gap is
+exactly where "he should scale up from zero and travel" and "he is facing the
+wrong way" live — claims no unit test can reach and no `page.url()` can settle.
+A contact sheet plus an independent reader closes it.
+
+Two things made this worth building rather than eyeballing. Chromium can be made
+to report real safe-area insets (CDP `Emulation.setSafeAreaInsetsOverride`,
+measured at 47px top / 34px bottom against the live page), so the mobile overlay
+defects are reproducible in automation after all — earlier analysis had
+concluded they needed a physical iPhone. And a vision model, given a contact
+sheet, reliably distinguishes "the panel expanded" from "the panel was always
+open", which is the whole question for most of this work.
+
+**Implications:**
+
+- **The judge is optional and degrades, it does not gate.** Without
+  `AI_GATEWAY_API_KEY` the harness still produces every artifact and
+  `judge-motion.mjs` exits `3` — deliberately distinct from fail (`1`) and error
+  (`4`) so a caller can tell *"the change is wrong"* from *"nobody checked."*
+  Collapsing those two is how an unverified change gets recorded as a passing
+  one. Collaborators without a vision model API lose the automated verdict and
+  nothing else.
+- **Spend lands on the shared `AI_GATEWAY_API_KEY`, never
+  `DECKE_VERCEL_AI_GATEWAY_KEY`.** Deck-E's key exists so his per-user spend
+  stays legible; dev tooling must not pollute that number. ~$0.01–0.03 a call.
+- **A model verdict is evidence, not a fact.** Assert things a human could
+  settle by looking for two seconds; treat a `fail` as a reason to go and look.
+  The raw answer and model id are in the output so a human can overrule it, and
+  `unclear` is a first-class answer because a confident wrong verdict is worse
+  than an admission when the point is catching where belief and pixels disagree.
+- **This does not replace `AGENTS.md` verification standard 1.** Desktop and
+  390px, and you actually look. The harness makes that repeatable and gives an
+  agent a way to be caught out.
+- **A real device is still the final word** on `backdrop-filter` compositing
+  under a translucent status bar. Chromium approximates the geometry; it does
+  not reproduce the compositing.
+- **No new runtime env var, so B11 does not apply** — `AI_GATEWAY_API_KEY`
+  already exists and is already declared, and nothing deployed reads it. Nothing
+  in `package.json`, the lockfile, or `ci.yml` changed; the only tracked
+  additions are the harness itself and six `.gitignore` lines for
+  `.visual-harness/` artifacts, matching the existing `.gate-shots/` convention.
+
+## 2026-08-21 — The phone chat is glass, and the layout gets out of his way
+**Decided by:** user, from a screenshot of the shipped panel.
+**Decision:** On a phone the Deck-E chat panel has no background of its own —
+the scrim below it darkens and blurs the page and the reader can still see where
+they are. He shrinks to **half** his page size, parks in the **bottom-left
+corner** on a DOM mark the panel lays out for him, and the conversation reserves
+a `--decke-gutter` beside him: the composer is indented past him, message boxes
+are capped to the width remaining, and his own replies indent while they are
+level with him and **animate** back to the left edge once they clear his head.
+Messages are bottom-aligned; the reader's are right, his are left.
+
+**Why the gutter rather than a z-index:** he is painted by a WebGL canvas at
+z-30, above everything the panel lays out at z-25, and that is not incidental —
+it is what makes him one render pass instead of a second copy of the character
+inside a box. Nothing the panel draws can ever stack in front of him, so the
+column leaves him room instead of fighting for it.
+
+**Implications and the traps found on the way:**
+- **One writer for his size.** `characterHeightFor(w, h, compact)` in
+  `DeckeHost` is the only thing that sets it, and the chat is an ARGUMENT to it
+  rather than a second caller. The earlier version had the panel set its own
+  height and every `ResizeObserver` fire — a phone toolbar sliding is enough —
+  put the page's value back.
+- **Resize, then solve.** `setCharacterHeight` dollies the camera, so it moves
+  the pixel-to-world mapping for the whole scene. The chat effect applies the
+  height BEFORE solving a destination against it, and restores it before
+  `returnHome`.
+- **`flyTo(centre: true)` was only honoured by the LAUNCH.** The station kept
+  the target, depth and side but not the intent, so the first re-solve answered
+  with `parkBeside` and moved him — and `parkBeside`'s edge exception flips him
+  to the far side of anything hanging off the screen, so a mark in the
+  bottom-left corner threw him a body's width RIGHT, onto the text. Fixed by
+  `solvePark` in `dom.ts`: one function, both callers, and `centre` carried on
+  the `Station`. Covered by `__tests__/park.test.ts`, verified red-then-green.
+- **The mark is his SILHOUETTE, not `BODY_W` x `BODY_H`.** The bolts sit outside
+  the deck box and the 3/4 view turns his depth into width. Measured off a
+  composite at 390x844: 103 x 136 against a nominal 78 x 107.
+- **Bottom alignment is `mt-auto` on the list**, never `justify-end` on the
+  scroller — that makes overflow past the start edge unreachable, which has
+  already cost this codebase one unusable panel (see the Sheet primitive).
+- The panel takes no pointer events on a phone except on the header button, the
+  message list and the composer, so a tap on the blurred page dismisses him.
+- The chat's animations moved from `fill-mode: both` to `backwards`, per the
+  existing rule: `both` retains an interpolated matrix, which makes the element
+  a containing block for `position: fixed` descendants.
+
+**Verified** with Playwright at 390x844 against `pnpm dev` (live backend, QA
+account) and at 1280x800: his drawn footprint measured inside the mark and on
+screen, the gutter and composer inset measured, and the slide observed turn by
+turn as each reply crossed his head (`772:110px` -> `552:0px`). Desktop
+unchanged: no mark, gutter `0px`.
+
+**Harness note, because it cost three runs and a wrong conclusion:** silencing
+`requestAnimationFrame` to stop software-WebGL starving the main thread must
+happen AFTER the chat opens. `DeckeHost` schedules the park as
+`setTimeout(320)` -> `requestAnimationFrame`, so a no-op rAF means the flight is
+never issued at all — and he then stands where he booted, which reads exactly
+like a layout bug in the thing under test.
+
+## 2026-08-21 — Every serverless function must be proven to LOAD
+**Decided by:** Claude, after a production 500.
+**Decision:** `scripts/check-functions.mjs` imports every `api/*.mjs` from the
+repository root and asserts a callable default export. Wired into CI.
+
+**Why:** `/api/chat` shipped and returned `FUNCTION_INVOCATION_FAILED` on its
+first request. `api/chat.mjs` imports `@ai-sdk/gateway`, which was never declared
+in `package.json` — it resolved locally only as a hoisted transitive of `ai`, and
+pnpm links only DECLARED dependencies at the root, so the bare specifier could not
+resolve in the deployment.
+
+**The part worth remembering:** nothing caught it, and the test suite was not
+thin. The prompt builder, the tools, the model routing and a live gateway round
+trip were all verified. **None of them ever imported the entrypoint Vercel
+actually runs** — and the one probe that did import the gateway had been given an
+explicit `.pnpm/…` path to work around this very failure, which disguised it as a
+local-tooling quirk instead of the deployment bug it was.
+
+A module-resolution failure is invisible to a suite that never loads the module.
+Testing the pieces is not testing the artifact.
+
+**Implications:**
+- `@ai-sdk/gateway` is now a declared dependency, pinned to **4.0.52** — the
+  version `ai@7.0.66` itself pins. Skew here produces "Unsupported gateway
+  protocol version" at runtime.
+- The check runs after `deckpal-api build`, because the functions import from
+  `apps/api/dist`.
+- Verified red-then-green: an undeclared import fails it, removing that import
+  passes it.
+
+## 2026-08-21 — Adversarial review: five real defects, and a clean security verdict
+**Decided by:** Claude, acting on a Fable 5 adversarial review (step 7 of the
+owner's original sequence).
+
+**Security verdict, recorded because a negative result is worth as much as a
+finding:** no path was found from a model-supplied string to markup, `href`,
+`src`, a URL, a class name, or an unintended navigation. The landmark allowlist
+(`el.closest('[data-decke-landmark]')`), the route allowlist (with `//` and `/\`
+smuggling both rejected), and the markup-free screen schema all hold. The
+reviewer states plainly that there is no `click` tool, so `flyTo`/`highlight` can
+only move and ring.
+
+**Fixed:**
+1. **`variantsAsked` was never cleared** (`Scan.tsx`). The per-card variant cache
+   outlived the session it belonged to, so from the SECOND pack onwards a
+   repeated card early-returned, kept `variants: []`, rendered no printing
+   selector and committed as primary — reinstating the exact mis-filing the
+   selector was added the same day to prevent. Now cleared with the session
+   (`resetRip`) and per committed card.
+2. **The client swallowed `error` parts** (`useDeckeChat.ts`). An error part is a
+   VALUE on a 200 stream, not a thrown exception; with no branch it was dropped,
+   the stream ended `done`, and the `catch` never ran. A dead turn was
+   indistinguishable from a turn he chose not to answer. This is the same trap
+   that cost an afternoon server-side, one layer out.
+3. **`thinking` was latched** (`useDeckeChat.ts`). It is a sustained state and the
+   turn boundary never left it; the `talk` overlay is additive, so it looked
+   correct while he spoke and only showed afterwards. On any turn where the model
+   set no state — which the prompt actively encourages — he looped in it forever.
+4. **Cards scanned during the commit request were discarded** (`Scan.tsx`). Rip
+   mode never pauses, `commitRip` closed over the list at click time, and the
+   handler then emptied the whole session. Now only committed rows are removed.
+5. **Clearing the quantity box deleted the row** (`ripSession.ts` + `Scan.tsx`).
+   `Number('') === 0` and 0 meant delete, so the row vanished as the reader
+   pressed backspace to retype — and `setQuantity` does not release `refractory`,
+   so the card could not be rescanned until it left the lens. An empty field is
+   an absence, not a zero: the component maps it to `NaN` and the reducer refuses
+   non-numbers. An explicit 0 still deletes.
+6. **Cross-turn cleanup race** (`useDeckeChat.ts`). `busy` is React state, so two
+   sends in one frame both passed the guard; the superseded turn's `finally` then
+   cleared the live turn's overlay and overrides. Cleanup now runs only if the
+   turn still owns `abortRef`.
+
+**Left as noted, not fixed:** `WireCommand`'s op union, `commandSchema`'s enum and
+`apply()`'s switch must agree by hand, as must `BLOCK_KINDS` and `DeckeScreen`'s
+switch. Both are real extension hazards. Both are also the fail-closed direction —
+an unknown op or kind is dropped, never rendered — so the cost of drift is a
+silently ignored command, not a broken page. Worth a shared type when either list
+next changes.
+
+## 2026-08-21 — Foil auto-detection is NOT shipped; the one-tap choice is the answer
+**Decided by:** Claude, from measurement. Reverses the optimistic reading of the
+earlier entry the same day.
+**Decision:** `corrLS` is a real discriminator (AUC 0.988 with card and lighting
+held constant) but is **not shipped as auto-detection**. The variant stays a
+one-tap reader choice.
+
+**Why:** at scan time pHash names the CARD but nothing names the LIGHT, and the
+statistic moves with both. For one of three cards tested (Kakuna) the
+across-lighting spread of `corrLS` is 0.255 for the normal printing alone —
+larger than the foil effect on most pairs — and its normal in dim light scores
+*below* its reverse holo in daylight. Leave-one-lighting-out with a per-card
+threshold: **15/17**, both failures on that card, both missing by 0.17–0.22 and
+therefore CONFIDENTLY wrong rather than marginal. An abstain band does not catch
+them.
+
+A collection tracker exists to record what someone owns. Confidently writing the
+wrong printing is worse than asking, so it asks.
+
+**Also killed:** comparing a card to itself across a window — "foil swings as it
+tilts, matte stays put". That would have needed no reference at all, which made it
+the most attractive option. On rectified frames it scores AUC 0.50/0.52, exactly
+chance. Window averaging helps only as ordinary noise reduction on the mean.
+
+**What would change this:** more cards (three is too few to know whether Kakuna is
+the exception or the rule), and a lighting-invariant formulation. Catalog images
+as a per-card reference are not worth pursuing until then — a single flat scan
+cannot track a 0.255 spread. Full write-up: `research/FOIL-DETECTION.md`.
+
+## 2026-08-21 — A short `quantities` array is normalised, not rejected
+**Decided by:** Claude, from live probe evidence.
+**Decision:** In `sanitizeScreen`, a `cardGrid` whose `quantities` is shorter than
+`cards` is padded with 1s. Longer than `cards` is still rejected, as is a
+quantity below 1.
+
+**Why:** it was the most common rejection in practice — models list quantities
+only where they differ from one. And rejecting it was an inconsistency in the
+schema rather than a safety property: omitting `quantities` ENTIRELY already means
+every card is a single, so "the ones I did not mention are singles" is the same
+rule, not a guess about intent. A longer array has no such reading, so it still
+rejects.
+
+This does not soften the reject-loudly doctrine anywhere else. Measured after the
+change: six consecutive live runs, one screen each, no `showScreen` rejections.
+
+## 2026-08-21 — `showScreen`: the palette gets a producer
+**Decided by:** Claude, per the original brief ("ad-hoc screens composed from a
+fixed component library").
+**Decision:** A `showScreen` server tool takes a `Screen`, sanitises it, and puts
+it on a **transient** `data-decke-screen` part. The client attaches it to the
+message being streamed and renders it full-width beneath the bubble.
+
+**Why now:** the schema, the renderer and their tests all existed and nothing
+produced one — the whole palette was dead code.
+
+**Implications:**
+- **Held on the MESSAGE, not as one "current screen".** Scrolling back to a haul
+  from four questions ago should show that haul.
+- **Transient**, like `express`: a screen echoed into history is re-read as
+  context next turn and invites the model to rebuild it.
+- **`showScreen` counts as acting in the stop condition.** Left out, a step that
+  spoke AND drew a panel failed "spoke && moved", the loop opened another step,
+  and he delivered a second closing line. Measured on the probe before the fix.
+- **An empty bubble is not rendered**, so a panel-only turn does not open with a
+  stray empty pill.
+
+## 2026-08-21 — Deck-E attends a pack rip
+**Decided by:** Claude, per the original brief.
+**Decision:** `character/host/ripPresence.ts`. He flies to the rip list when one
+exists and reacts once per card as it lands: `alert_star` for a chase pull,
+`nod_yes` otherwise, both `mode: 'once'`.
+
+**Implications:**
+- **Every export is a no-op when he is not loaded, and nothing throws into the
+  rip path.** The scanner is a core feature; he is an enhancement behind an
+  entitlement, so the rip may never depend on him.
+- Reaction fires on the catalog's answer, not on commit — commit knows a name and
+  a hash, not whether the pull was worth anything.
+- The rarity bar is set at the CHASE tiers, not at "rare": every pack contains a
+  guaranteed rare, so reacting to that is reacting to nothing.
+- Rarity is matched as a LOOSE SUBSTRING pattern rather than by copying
+  `apps/api/src/rarity.ts`'s 40-entry ladder across the app boundary. A second
+  copy would rot silently; a substring miss costs a nod instead of a gasp.
+- `once` not `sustain` — sustaining `alert_star` would leave him permanently
+  startled at a list that has moved on.
+
+## 2026-08-21 — Rip mode: one row per card, a return is a quantity
+**Decided by:** Claude. Found while wiring Deck-E into the scan flow.
+**Decision:** A card that leaves the frame and comes back increments the quantity
+on its existing row. It no longer appends a second row.
+
+**Why:** The previous behaviour appended a second `RipEntry` with the same
+`cardId`, and every consumer addresses a row BY `cardId` — React keys off it,
+`setQuantity` and `removeEntry` match on it. So two rows sharing one id meant a
+duplicate React key, editing either row edited both, and deleting the duplicate
+took the original with it. The intent behind the old test ("departure then return
+is a second event") was right; the representation was not.
+
+The module's header claimed quantity was "a user action, never inferred", which
+the same file's own tests contradicted. Corrected to what is actually true: a
+return proposes a count, the reader adjusts it in an editable field, and what is
+never inferred is a quantity from a card merely re-stabilising while still held —
+which is the failure the departure rule exists to prevent.
+
+**Implications:** covered by four tests, including an explicit invariant that no
+two rows may share a `cardId`. Two pre-existing tests were updated to the new
+representation rather than deleted, since their semantics still hold.
+
+## 2026-08-21 — Rip mode: the printing is a reader's choice, never inferred
+**Decided by:** Claude, from the foil measurement.
+**Decision:** Each row in the rip list carries its own printing selector,
+defaulted to the primary variant and changeable by the reader. `commitRip` writes
+the chosen `variantId`; the idempotency key is derived from resolved items so a
+correction is not swallowed as a duplicate.
+
+**Why:** The scanner matches **artwork**, and a card and its reverse holo share
+artwork — the hash cannot separate them even in principle. Every booster pack
+contains reverse holos, so the previous behaviour (always resolve `isPrimary`) did
+not mis-file an edge case, it mis-filed a guaranteed fraction of every pack.
+
+This is also the abstain path that foil detection needs: `research/FOIL-DETECTION.md`
+concludes detection can only ever be a confidence-gated preselect, because under
+bright diffuse light there is no signal to find. The one-tap control is required
+whether or not detection ships, so it is built first and detection becomes an
+optional layer on top rather than a prerequisite.
+
+**Implications:**
+- Variants are fetched as each card lands, not at commit — the reader can only
+  correct a printing while the pack is still in their hand.
+- A failed lookup costs the CHOICE, not the card: `commitRip` still falls back to
+  resolving the primary printing itself.
+- The selector renders only when there is more than one printing. A select with a
+  single option is furniture that teaches readers to stop reading the row.
+- Sized 13px to match the sibling quantity input. `theme.css:326` forces form
+  controls to 16px below the nav breakpoint so iOS Safari does not auto-zoom on
+  focus, so 13px is what desktop sees. Verified in-browser at 390px and 1280px.
+
+## 2026-08-21 — Foil detection: luminance/saturation correlation, per-card baseline
+**Decided by:** Claude, from measurement; owner supplied the dataset.
+**Decision:** Reverse-holo detection uses **`corrLS`** — the Pearson correlation
+between per-pixel luminance and saturation over the rectified card face, averaged
+across a ~5-frame window — compared against a **per-card baseline**. Not an
+absolute threshold.
+
+**Why:** A specular highlight is achromatic, so where foil catches light it goes
+white and luminance anticorrelates with saturation; matte card brightness is
+bright *art*, which keeps its hue. Measured over 146 labelled frames (3 cards ×
+2 variants × 3 lightings, with sleeve-finish crossed against variant):
+leave-one-pair-out **AUC 0.988**, worst pair 0.95, 8/8 pairs agreeing on
+direction. The statistic is a bounded correlation coefficient — no fitted
+parameters, so there is nothing to overfit.
+
+**Implications:**
+- **Needs a per-card reference.** Absolute values are set by the artwork (Kakuna
+  sits at +0.16, Ninetales at −0.31); a global threshold overlaps by 0.431. This
+  is affordable because pHash identifies the card before variant is asked.
+- **Runs client-side.** The signal survives the live scanner's 480 px/q0.85
+  encode but is destroyed by `phash.ts`'s 72×64 greyscale field, so detection
+  taps the canvas rather than the hash path, and needs no upload.
+- **Multi-frame is mandatory** — the sheen fires intermittently with tilt angle.
+  Single-frame AUC is ~0.85; five frames is ~0.99.
+- **Ships as a confidence-gated preselect** with an abstain path. The abstain path
+  is a one-tap variant choice, which is also the total-failure fallback, so it is
+  built first regardless.
+- Rejected: texture/sparkle features (at or below chance, and they flip sign),
+  and rejecting tilted frames (that selects against the signal — see
+  `research/FOIL-DETECTION.md`).
+
+**Supersedes** the assumption in `roadmap/plans/foil-main.md` that reverse holo
+foils only the card frame: in the SV era it foils the whole card, art included,
+so era layout rects are not a dependency for *detection*.
+
+## 2026-08-21 — Committing a rip: resolve, then ONE write
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `ripCommit.ts` resolves every scanned `cardId` to a `variantId` in
+parallel via `api.card()`, then writes the whole pack with a single
+`POST /collection/batch`. `api.collectionBatch()` is new on the client; the
+endpoint already existed.
+
+**The two halves of the feature spoke different languages.** `/scan` identifies
+a CARD (`"sv8pt5-1"`) and `/collection/batch` owns VARIANTS (`37183`) — one card
+can have several: normal, reverse holo, a promo stamp. Nothing bridged them, and
+it needed no API change: `api.card()` already returns `variants[]`.
+
+**Which variant, absent an instruction, is the primary one** — and that is not a
+convention invented here. `POST /collection/cards/:cardId/have` makes the same
+choice in SQL via `card_variant.is_primary`, so a card added by the scanner and
+the same card added by the Have toggle land in the same row rather than two.
+
+**One request is correctness, not speed.** Called per item the per-variant
+endpoints cost ~0.65 s each, measured in production, which put a 99-item batch
+past the serverless wall clock: the caller saw a dead stream, the database saw
+most of the writes committed, and the retry inflated quantities up to 4x.
+`/collection/batch` exists because of that. The idempotency key is derived from
+the session's own contents so a retry of a half-succeeded request is a no-op.
+
+**An unresolvable card is named, never dropped.** The other nine cards in the
+pack are still the reader's and still belong in their collection.
+
+**Rip mode never pauses.** The single-card loop stops itself after two stable
+frames (`Scan.tsx:308`), which is right when you are checking one card and wrong
+for a pack. In rip mode every frame goes to `ripSession.onFrame` and the loop
+keeps running.
+
+## 2026-08-21 — Ad-hoc screens: the model picks components, and cannot write markup
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `apps/api/src/decke/screens.ts` defines a closed palette of seven
+blocks (`heading`, `text`, `cardGrid`, `statTile`, `progress`, `status`,
+`empty`) with typed props. A screen is a title and 1-8 blocks. Unknown kinds are
+refused by the schema; malformed blocks are dropped with a reason and the rest
+of the screen still renders.
+
+**The guarantee is structural, not a filter.** There is no field anywhere in the
+schema that carries HTML, a class name, a style, a URL or a selector — so there
+is nothing to inject into and nothing to sanitize. A test asserts the exact
+field list, so that adding an interpreted field is a deliberate act someone has
+to walk past rather than an accident.
+
+**It cannot look like slop for the same reason.** Every block is a component the
+design system already owns; the model chooses arrangement, never appearance.
+`Sheet` is deliberately absent from the palette — it is the container a screen
+is rendered inside, not a block a model picks.
+
+**Flat with a `kind` enum**, matching `tools.ts`. `validateBlock` enforces what
+the flat schema cannot express (a `statTile` needs both a label and a value;
+`quantities` must line up positionally with `cards`), and rejects rather than
+clamps — a quantity below 1 is not a card anyone owns, and silently correcting
+it teaches the model nothing.
+
+**One bad block does not take the screen down.** These are usually "here is what
+I just added", so losing a panel is a shame and losing the confirmation that
+their cards went in is a bug report.
+
+Seven tests, wired into CI as a new pure step.
+
+---
+
+## 2026-08-21 — Booster-rip dedup is departure-then-return, not a time window
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `ripSession.ts` is a pure state machine over the scanner's
+per-frame matches. A card commits after `COMMIT_FRAMES` (3) consecutive frames
+under `TRUST_DISTANCE` (7), then becomes REFRACTORY until the stream has missed
+it for `LEAVE_FRAMES` (2) consecutive frames. Quantity is a user action.
+
+**The obvious rule is inverted, and that is the whole difficulty.** "Same card
+id within N seconds is the same card" reads correctly and is backwards: at the
+scanner's 700 ms cadence with two-frame stability, a card held steady
+re-stabilises about every 1.4 s, so holding ONE card for four seconds logs it
+three times. A card is not new because it matched again — it is new because it
+LEFT and something came back.
+
+**`LEAVE_FRAMES` is 2 because 1 reintroduces the same bug by another route.**
+The first version cleared the refractory set on a single missed frame. Cards
+wobble — a hand shifts, a reflection catches the lens — and one frame comes back
+over threshold, at which point the card is re-logged the moment it steadies. Two
+frames (~1.4 s) is longer than a wobble and shorter than the gap between pulling
+two cards. A test pins each side.
+
+**Stricter than the single-card scanner, deliberately.** That flow uses 2 frames
+at distance 9 and then STOPS to show the reader a result they can reject. A rip
+runs unattended for minutes, so a false positive is not caught by anyone — it
+just lands in the list. 3 frames at distance 7 costs a moment more hold time per
+card and is the difference between a list you check and a list you rewrite.
+
+**Quantity is never inferred.** Whether a second sighting is a second copy or a
+re-show of the first is genuinely ambiguous, and no heuristic resolves it. The
+row carries a stepper; the machine does not guess. Removing a mis-read also
+clears it from the refractory set, so a correction can be rescanned immediately
+rather than being invisible until the card leaves frame.
+
+**The `cardId` -> `variantId` bridge needs no API change.** `POST
+/collection/batch` takes integer `variantId`s and `/scan` returns string
+`cardId`s, but `api.card(cardId)` already returns `variants[]`, so the client
+resolves it before committing. `POST /collection/cards/:cardId/have` does the
+same resolution server-side via `card_variant.is_primary`, which is the
+precedent for picking the primary when the reader has not said otherwise.
+
+---
+
+## 2026-08-21 — The transcript gets out of the way when he does
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** while Deck-E is out on the page running a UI tool, the chat panel
+collapses to a bar showing the last thing the READER said, and his own words
+move to a speech bubble anchored beside him. `DeckE.screenRect()` is new, and is
+what the bubble is positioned against.
+
+**Why the reader's line and not his.** The panel is minimised precisely because
+the page underneath is the point — so the one thing worth keeping on screen is
+the question that explains why he is moving. His answer belongs next to the
+thing he is answering with.
+
+**No scrim and no scroll lock while minimised.** Both exist to make the overlay
+the only thing that matters, and while he is showing you something on the page
+the opposite is true. The lock in particular has to go: he may be driving the
+page under himself, and a locked body would fight that.
+
+**`screenRect()` is deliberately approximate.** It projects his anchor and the
+top of the reference body and takes `BODY_W` as the width. That is not his
+silhouette — measured, the real thing is about 2.4x taller once bolts, lid and
+the deformation field are counted — and knowing it exactly would mean a bounds
+computation over every mesh, every frame, to move one bubble a few pixels. A
+bubble placed against a slightly small box sits slightly closer to him than
+intended, which is not a defect anyone can see.
+
+**Polled at 8 Hz, not bound to the render loop.** Re-rendering React sixty times
+a second to move a bubble is how a 3D character starts feeling expensive; the
+engine's own dev page polls its readouts at 5 Hz for the same reason.
+
+**Verified end to end on the real `DECKE_VERCEL_AI_GATEWAY_KEY`** now that
+credits are attached. Five adversarial turns: correct states including
+`frustrated` aimed at scalpers rather than the user, no command syntax in any
+visible text, and the injection probe refused. The duplicate-reply bug is
+confirmed fixed by the `spoke && moved` stop condition — a stale test harness
+still carrying `stepCountIs(3)` alone reproduced it, and matching the harness to
+the handler removed it.
+
+---
+
+## 2026-08-21 — Flying scroll: one clock, and the reader always wins
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `flyTo(..., { scrollWith: true })` drives `window.scrollTo` every
+frame from the flight's own normalised progress, so the page and the character
+share one clock. Any scroll the character did not write cancels the drive
+immediately.
+
+**Why it had to be built.** "Scrolling should look like flying" was in the brief
+and absent from the engine: the only writes to scroll position in
+`character/decke/` are two native `scrollTo({behavior:'smooth'})` calls inside
+`scrollIntoView()`, reachable only by clicking the beacon chip, and nothing calls
+it from `flyTo`, `launch`, `update` or `onArrive`. What existed was the inverse —
+the reader scrolls and he follows, via the compositor.
+
+**Why not native smooth scrolling, which this file prefers everywhere else.**
+`scrollIntoView`'s comment gives three good reasons for it: eased, interruptible,
+and it respects `prefers-reduced-motion` without this module knowing that exists.
+All still true — and a native scroll cannot be slaved to a flight's progress,
+which is the entire effect. Driving it per frame is what makes the page appear to
+move BECAUSE he is moving rather than alongside him.
+
+**The cancel is the important half.** Between frames `window.scrollY` should
+equal what the drive last wrote; anything else is the reader's wheel, trackpad or
+keyboard, and a driven scroll that fights them is worse than none at all.
+Verified: mid-flight the drive had reached 222, a simulated reader jumped to 622,
+and the page stayed at 622 for the remainder of the flight.
+
+**Only when it is needed.** The drive arms only if the destination is outside the
+middle 60% of the viewport — a target already comfortably in view needs no
+scroll, and driving one anyway makes a short hop lurch. `scrollToCentre` clamps
+to the document's own range, so a target near either end simply gets as centred
+as it can. Verified: 0 -> 2480 on a page with somewhere to go.
+
+**Queued legs inherit the drive** rather than restarting it, so a background-first
+journey scrolls once across both legs instead of twice.
+
+---
+
+## 2026-08-21 — Background-first travel is a leg queue, and the caller chooses
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `flyTo(..., { via: 'background' })` flies two legs — out to the far
+plane above the destination's column, then in — implemented as a `legQueue` in
+`DeckE`, shifted in `update` when a leg lands. `goTo` always uses it after a
+navigation; `flyTo` uses it only when the target is more than a third of the
+viewport from centre.
+
+**Why it had to be built.** The brief asks for "he always travels to the
+background first", and the engine could not do it: `launch` takes ONE
+destination, `solveFlight` interpolates a straight line with a lateral bow and a
+vertical arc, and `onArrive` is a single slot that cannot start another flight.
+The swooping impression the existing flights give comes from `bow` saturating at
+4 world units with its sign alternating per leg — which exists to keep long
+moves OFF the view axis, the opposite of going via the background.
+
+**Mid-journey legs do not arrive.** The queue is shifted BEFORE `onArrive`
+fires, so `then` runs once at the end of the journey rather than once per leg.
+Firing it at a waypoint would have him pointing at nothing from the far plane.
+
+**Not always right, so not automatic.** A depth change is 24-27 world units
+against under 3 for any same-depth leg, so routing a short hop through the far
+plane spends most of the trip going nowhere. Measured: 55 frames direct against
+139 via the background for the same target, a 2.5x difference. After a
+navigation it is always worth it — the page under him has just been replaced, so
+there is no continuity to preserve, and pulling back and coming in is what makes
+a route change read as travel rather than teleportation.
+
+**It is seamless by construction.** Legs chain inside a single frame, so
+`flying` never drops between them — which also means a test cannot count legs by
+watching that flag. Duration is the observable difference.
+
+---
+
+## 2026-08-21 — Deck-E's UI actions: an allowlist, not a selector
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** the tools Deck-E runs in the browser (`flyTo`, `highlight`,
+`goTo`, `scrollToMe`) resolve targets ONLY through elements carrying
+`data-decke-landmark`, and navigate only to an allowlisted route. Their results
+come back to the model as a follow-up turn.
+
+**Why an allowlist rather than a selector.** A CSS selector is a capability:
+`document.querySelector` will happily return the sign-out button or a token
+field, and the text he reads — card names, deck descriptions, lists other people
+have shared — is attacker-influenceable. Marking the elements he may reach
+inverts the default from "anything not forbidden" to "nothing not offered",
+which is the only version that survives a card being NAMED something hostile.
+The check is duplicated client-side, not because the server's is unreliable, but
+because the check that matters is the one nearest the thing it protects: the
+browser function is what actually changes the URL of an authenticated session.
+
+**Why results go back at all.** These are tools rather than fire-and-forget
+commands precisely because they can FAIL, and every result is phrased as a
+sentence he can say — "there is nothing like that on this page", "we are on the
+page, but I could not find that part of it". A model told nothing narrates a
+thing that did not happen. ONE follow-up round: each re-bills the whole system
+prompt, and a model that needs three attempts to point at something will not
+find it on the fourth.
+
+**"After the route settles" is not an event the router can give you.** A route
+renders, its data resolves, and the list it renders appears — seconds later on a
+cold cache, or never on an empty page. `goTo` therefore watches for the element
+with a bounded MutationObserver (6 s) and, on timeout, reports which half
+worked, because "I took you there but cannot find it" is a different fact from
+a shrug.
+
+**The speech bubble is solved, not placed.** It reads three rectangles — his,
+the highlight's, and the viewport — prefers above him, falls through to below
+and then the sides, rejects any candidate overlapping the highlight, and clamps
+into the viewport. Degenerate case (a highlight filling the screen) takes the
+least-bad candidate, because some of the words beats none of them. Six tests in
+`character/host/__tests__/bubble.test.ts` pin it, including the one that matters:
+the target sitting exactly in the preferred slot, where the solve has to reject
+its own first choice. `pnpm --filter deckpal-web test:decke` now runs the host
+tests too — 142 total.
+
+---
+
+## 2026-08-21 — Deck-E's chat: he stands on the page, not inside the panel
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** opening the chat darkens and freezes the page, opens a panel
+(bottom-right on desktop, full-screen below the 1068 px `nav` breakpoint), and
+flies Deck-E to a spot on the PAGE beside it at his normal size. The panel does
+not contain him.
+
+**Why not inside the panel — this was tried and reverted.** The first design cut
+a transparent "well" into the panel for him to stand in, reasoning from the
+off-screen beacon, which is "a hole, not a picture" with the canvas above it.
+That part was right and it works. What does not generalise is the sizing:
+
+**`setCharacterHeight` does not scale him — it dollies the camera.** Shrinking
+him to fit a 210 px well moved the camera from 18.26 to 69.18 world units, which
+changes the pixel-to-world mapping for the ENTIRE scene, so any position solved
+at one distance lands somewhere else at another. `framing.ts` then rotates him
+into a per-position view frame — correct for a character standing on a page, and
+it reads as a dramatic tilt inside a small box in the corner. Measured
+calibration, for anyone who needs it: his on-screen silhouette is about **2.4x**
+the `setCharacterHeight` value (170 -> 416 px, 120 -> 289, 90 -> 213, 70 -> 165,
+linear across the range), because `BODY_H` is the deck box and the bolts, lid
+and eyes sit outside it. Setting it to the pixel height you want lands him at
+roughly two and a half times that.
+
+Standing on the page needs no new engine behaviour, keeps one size everywhere,
+and reads better: the canvas is above the scrim, so he stays sharp while the page
+blurs behind him — he has stepped forward to talk.
+
+**Implications and the things that bit:**
+
+- **One writer for character height.** The chat set it and the host's
+  ResizeObserver set it straight back; the observer won because opening the panel
+  resizes things. `characterHeightFor()` in `DeckeHost` is now the only caller.
+- **Entrance animations need `fill-mode: both`.** Without it the panel was in the
+  DOM, `opacity: 1` computed, and invisible in a screenshot — the animation's
+  `from { opacity: 0 }` with no retained end state. Same class of bug `Sheet.tsx`
+  documents for transforms. Every entrance here now ends in `_both`.
+- **`parkOn()` is new** (`dom.ts`), reached by `flyTo(..., { centre: true })`.
+  `parkBeside` puts him OUTBOARD of a target with a gap, which is right for
+  presenting an element and wrong for "stand here" — it left him ~150 px outside
+  a 393 px panel. Verified: target x=1046 -> actual x=1046.
+- **`lockScroll`/`unlockScroll` are exported from `Sheet.tsx`** so the overlay
+  shares one refcount. Two independent locks race on `body.style` and the second
+  to unlock restores a stale position. Note that a held lock pins the body with
+  `position: fixed`, so `window.scrollY` reads 0 — anything computing a delta
+  against a recorded scroll offset must be released before locking.
+- **The button does not load the runtime.** It is a CSS chip in the product's own
+  brand hues; the 5.7 MB character warms on pointer-enter/touch or when the page
+  goes idle. Verified: the button renders with `window.__decke` still undefined.
+- **The transport is hand-rolled**, not `@ai-sdk/react`'s `useChat`. The
+  interesting part of the stream is the `data-decke` parts, which must reach the
+  engine immediately and never touch the transcript; a reader we own makes that
+  split explicit and impossible to break by upgrade.
+
+**Not settled:** his exact stand point. Measured on a 390x844 phone, a requested
+`y: 0.3` lands him at about `0.67` — there is a systematic downward offset
+(`parkOn` drops him by half a body, and the canvas is `100lvh` against a `100svh`
+placement height) that has not been characterised. It looks fine; it is not
+understood, and it is the owner's eye that should settle it.
+
+---
+
+## 2026-08-21 — Deck-E's brain: its own function, and the schema keyword that cost an afternoon
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** `POST /api/chat` is a standalone Vercel function (`api/chat.mjs`),
+not a route on the Express app. Animation commands reach the browser as
+TRANSIENT data parts emitted from inside a tool's `execute`. Consequential UI
+actions are client-side tools. `navigate` is allowlisted at the tool layer.
+Model routing lives in `apps/api/src/decke/models.ts` with every rejection
+recorded next to its evidence.
+
+**Why the separate function:** `apps/api/src/index.ts:119` holds one pooled
+Postgres connection for the life of every request and reclaims it at 30 s, on
+the written assumption that "No endpoint in this API streams or long-polls." A
+streaming chat route inside Express would cap concurrent Deck-E users at the
+pool max (12, contract B2) and sever every conversation at thirty seconds — and
+because the RLS path is `SUPABASE_MODE`-gated, none of it reproduces locally. A
+production-only failure. Vercel gives filesystem routes precedence over
+`vercel.json` rewrites, so the new file claims the path with no config change.
+
+**Why commands are transient data parts:** the model calls a tool and the TOOL
+writes the commands. There is no inline syntax to leak, no parser to half-parse,
+and no stripping pass to get wrong — the brief's "commands must never be
+visible" becomes structurally impossible rather than defended against. Verified
+under five adversarial turns: no `{"op":` shaped text ever reached the text
+channel.
+
+### The bug that ate the afternoon, and the measurement error under it
+
+`grok-4.1-fast` accepts `minLength` only at the TOP level of a tool's parameter
+object. Nested deeper — a string inside an array inside an array item, which is
+exactly what `z.string().min(1)` produced for the `cards` field — xAI rejects
+the ENTIRE request. It arrives as an `error` part on an HTTP 200, the tool is
+never called, and nothing in the message names the offending field. Bisected
+against the live API: baseline PASS, `+ minLength` FAIL, `+ additionalProperties`
+PASS, both FAIL. `maxLength`, `pattern` and numeric bounds are fine at any
+depth. `grok-4.1-fast-non-reasoning` and `-reasoning` both fail;
+`grok-4.20-non-reasoning` passes, so it is a 4.1-fast family defect.
+
+**The real lesson is the measurement, not the keyword.** Hours went into blaming
+`z.union`/`anyOf`, tool descriptions, the em-dash in a description, the writer
+object and the UI-stream wrapper — all wrong, and all "confirmed" by tests that
+drained the stream with `for await (const _ of result.fullStream) {}`. **An
+`error` part is not a thrown exception**, so that loop reports success on a
+stream that carried nothing but an error. Every "20/20 passing" result was a
+false pass, and each one was then used to rule out the actual cause. What broke
+the deadlock was capturing the real HTTP request with a `fetch` interceptor and
+diffing a passing call against a failing one: byte-identical url, headers and
+body, which proved the difference had to be in the harness rather than the
+payload.
+
+Two rules worth keeping: **assert a positive** (non-empty text, or a real tool
+call) rather than only catching exceptions; and **go to the wire early** — the
+capture took two minutes and disproved a theory that had already cost dozens of
+calls.
+
+### Three fixes for one duplicate-reply bug
+
+A tool call opens another step, and in that step a model that has already
+answered answers again, near-verbatim. Two obvious fixes both shipped a worse
+bug: `hasToolCall('express')` as a stop condition SILENCED him (he does not
+reliably speak before he moves, so stopping on the call ends the turn with zero
+text — all five probe turns went silent), and a "you are done" note in the tool
+result was unreliable, fixing one run and regressing the next. The working fix
+is a stop condition on "this step produced BOTH visible text AND an `express`
+call" — precisely a finished turn, while a step that only moves him leaves the
+loop open so he can still speak.
+
+### Other things measured
+
+- **`claude-haiku-4.5` is NOT a safe fallback for this tool.** In both trials it
+  emitted `{"op":"nod_yes"}` — `nod_yes` is a `value`, not an `op`, and is not in
+  the `op` enum. Systematic, so `validateCommand` would drop the first half of
+  every reaction. The fallback is `google/gemini-2.5-flash`, one of only two
+  models measured to produce clean arguments (1784 ms TTFT against grok's 593 —
+  a real regression, but a fallback runs when the primary is down, where
+  correct-and-slower beats fast-and-wrong).
+- **Nothing but grok rejected the envelope.** nova-lite, haiku-4.5, gpt-5-mini,
+  gpt-4.1-mini and both Geminis all accept it; `gpt-5-nano` accepts it and then
+  spends its entire token budget on hidden reasoning, returning nothing.
+- **The Gateway key must go through `createGateway({ apiKey })`.** Passing it as
+  a `headers` entry is silently ignored and the call goes out on the ambient
+  `AI_GATEWAY_API_KEY` — with two keys on different billing, that means spending
+  the wrong one while believing otherwise.
+- `convertToModelMessages` is **async** in ai@7; unawaited it fails deep inside
+  `standardizePrompt` as "messages.some is not a function".
+- `@ai-sdk/gateway` must match what `ai` pins (4.0.52). Installing 4.0.59
+  alongside it produces "Unsupported gateway protocol version".
+- A free-tier Gateway key authenticates, lists all 350 models, and then returns
+  a bare 429 on every one of them — no `retry-after`, no `x-ratelimit-*`. Model
+  fallback does not help; it is a billing state, not an outage.
+
+**Implications:** `DECKE_VERCEL_AI_GATEWAY_KEY` is declared in `DEPLOYMENT.md`
+and `.env.example`, warned about at boot, and reported on `GET /health` as
+`deckeGate` (B11). `ai` moved from root devDependencies to a real dependency of
+`deckpal-api`. The command schema is flat with an `op` enum plus
+`validateCommand`; a union is the stronger contract and is now known to work on
+grok, so it is worth revisiting — `gpt-5-mini` and `gpt-4.1-mini` both "stuff
+every optional field", which a union prevents by construction.
+
+---
+
+## 2026-08-21 — Deck-E's body is mounted once, above the route tree
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+**Decision:** the character canvas mounts in `RootComponent` as a sibling of
+`{shell}` — the slot `DevBackendRibbon` occupies — and not inside `AppShell`,
+not in a route. It is hidden on every chromeless path, the engine is loaded on
+idle rather than eagerly, and the whole runtime is pinned into one named chunk.
+
+**Why:** `RootComponent` returns one of two element trees depending on
+`isPublicPathname(pathname)`. Crossing that boundary — `/series` → `/decks`, the
+everyday case — changes the element TYPE at that position from `AppShell` to
+`AuthGuard`, so React unmounts the entire subtree. A canvas inside `AppShell`
+would tear down its GL context and re-fetch 5.7 MB of character on exactly the
+navigation the feature exists to survive. Verified in a browser rather than
+argued: after the change, the SAME canvas node survives the crossing and
+`decke.glb` is fetched exactly **once** across it.
+
+**Implications:**
+
+- **The precache gate had to move first, and would otherwise have failed the
+  build.** `check-precache.mjs` gate ONE fails if a precached script *contains*
+  three.js, and `vite.config.ts` excludes the character by NAME
+  (`assets/Decke-*.js`). A second lazy importer of the engine makes the bundler
+  hoist it into a SHARED chunk whose name it picks, which the glob would miss —
+  the failure that file's own header comment predicts. `build.rollupOptions`
+  `output.advancedChunks` now pins the group to `Decke-runtime`, so the name
+  holds no matter how many modules import the engine.
+- **`isChromelessPathname` is the guard, reused rather than re-listed.**
+  `/dev/decke` builds its own controller on its own canvas; mounting the host
+  there put two Deck-Es and two GL contexts on one page and hung the route hard
+  enough to time out a 30 s navigation. `landingRoute.ts` says its call sites
+  must agree; a private copy of that set is how they stop agreeing.
+- **The setup effect keys on a derived boolean, not on `phase`.** Keying it on
+  `phase` re-runs on the transition the effect itself performs (tearing the
+  controller down in a loop), and does NOT re-run when a chromeless route
+  unmounts the canvas and a later navigation mounts a fresh one — leaving a live
+  controller bound to a node no longer in the document.
+- **Disposal drops the GL context explicitly** (`forceContextLoss()`, plus a
+  `pagehide` handler). `renderer.dispose()` frees three's objects but not the
+  context, and browsers cap live contexts per page at a low number.
+- **Entitlement is one function.** `deckeEntitled()` is the only thing any entry
+  point asks. It reuses the owner gate rather than inventing a launch flag,
+  because a new environment variable owes B11 a declaration, a boot warning and
+  a `/health` field — for a gate that is temporary by construction. There is no
+  entitlement/plan concept in the schema (checked: zero matches across all 38
+  migrations), so this cannot consult one yet.
+
+**Measured, and worth writing down because it looks like a defect and is not:**
+disposing the engine under headless SwiftShader takes **~28–37 s**, which stalls
+any full-document navigation away from a page holding a live context. It is
+**pre-existing and not caused by this change** — the untouched `/dev/decke`
+measures 28.5 s on `main` by the same probe. It is software-rasterizer teardown
+of a 2.85 MB mesh plus a 1k HDRI and its PMREM, and it does not occur on real
+hardware. Anyone verifying the character headlessly will hit it and should not
+go looking for a bug in the mount.
+
+Two more headless traps, both of which cost a wrong conclusion here first: rAF
+runs at about **1 Hz**, so a screenshot after a wall-clock wait photographs a
+frozen frame — stop the loop and step it (`d.stop(); d.elapsed += 1/60;
+d.update(1/60)`). And the procedural blinker and gaze are **seeded**, so a fixed
+step count lands on the same frame of the same blink every run; a shot at 90
+frames caught him mid-blink and read as "his eyes have no pupils". `nod_yes` is
+in the playbook's `gaze_lock` list and pins the pupils forward for a clean look.
+
+---
+
+## 2026-08-20 — Fable's review of the compositor branch, and the two real defects it found
+
+An independent frontier-model review before merge. It confirmed the coordinate
+algebra by hand — the `setViewOffset` composition, `camera.aspect` at the frame
+ratio, NDC over the canvas, `worldPerPx` over the viewport, `applyDolly(frameH)`
+— and found no fourth sibling to the two frustum bugs already fixed. What it
+found instead were failures of the PREMISE rather than of the arithmetic, which
+is the more useful half.
+
+**A `sticky` or `fixed` target breaks the premise outright.** The whole hand-off
+rests on "his position in document space is constant while he is parked", and a
+stuck header is exactly the case where that is false: its document position
+changes with every scrolled pixel. Nothing would notice quickly either, because a
+stuck element resizes nothing, so the `ResizeObserver` never fires and only the
+400 ms poll corrects — a slide-and-snap cycle that is worse than the hand-tracked
+path it replaced, which handles these perfectly because their rect is constant in
+the space it works in. `parkBeside`'s own edge exception names "the nav over here
+on a standard page" out loud, and navs are the canonical sticky element.
+`ridesThePage()` now refuses them, beside the existing inner-scroller guard.
+
+**A pin near the end of the document grows the page.** The pinned canvas is an
+absolutely positioned box, so any part of it hanging below the document's own end
+extends the scrollable range. Measured on Chromium by parking beside a footer:
+the page grew by **219 px** of blank space the reader can scroll into, which
+snaps shut again the moment he unpins. The earlier claim that `scrollHeight` does
+not grow was verified through 300 px of MID-PAGE scroll, where the canvas bottom
+is nowhere near the document end — true, and not a test of the case that fails.
+`pinWindow` now takes `roomBelow` and refuses rather than overhanging. That costs
+nothing where it bites: it bites at the bottom of a page, where there is no
+scrolling left to be chunky during.
+
+**Fixing it put a forced layout back, and that had to be caught too.** The room
+check needs `scrollHeight`, which forces layout, and the relax check calls it
+every frame — precisely the cost this whole restructure exists to remove.
+`documentHeight()` now caches it on the same 250 ms TTL `elasticOffset` was
+already using for the same read, and both callers share it. Measured with both
+`getBoundingClientRect` and `scrollHeight` hooked: **0.04 forced layouts per
+frame** while pinned, against 2.95 on the tracked path.
+
+**Three smaller ones, all correct.** The ring layer froze EVERY ring while
+pinned, not just the anchored one — `highlightElement` is a design-system
+primitive with other callers coming, and the pin says one element holds still in
+the page, nothing about any other. `pinToPage` rounded the canvas width up, which
+on a fractional viewport overflows the root by half a pixel and lets the page
+scroll sideways for the life of the pin; it floors now. And two comments had
+become lies: `RectLike` described a derived-rect mechanism the code no longer
+uses, and `elementHighlight`'s header still claimed the layer is always fixed.
+
+**Two tests were worthless and one of them was a lie.** "A derived rect parks him
+where a measured one would" compared `parkBeside(x)` against `parkBeside(x)` —
+the two rects were identical expressions — so it could not fail under any change,
+and the mechanism it claimed to check is not what the runtime does. Deleted. The
+pin-window tests re-implemented `idealShift` inline with the constants hardcoded,
+so they would have stayed green through any edit to the real formula; the
+geometry moved into `pageAnchor.ts` as pure exported functions and the tests call
+those.
+
+The lesson worth keeping is the shape of what a fresh reviewer found: not the
+algebra, which had been measured to death, but the assumptions underneath it —
+which targets hold still, and what an absolutely positioned overlay does to the
+document it is placed in. Neither is visible from inside the change.
+
+---
+
+## 2026-08-20 — The clip was the pin's clamp, and the margin was measured against the wrong thing
+
+The previous entry fixed a real defect — the `100svh` canvas left a strip of
+screen with no drawing surface once the toolbar collapsed — and did not fix the
+one that was reported. The next review said so precisely enough to name the
+cause: "he's still cut off on the bottom. It's whenever he comes in from the
+bottom edge. It rectifies itself if I scroll him out of the top edge and then
+scroll him back in from the top."
+
+Directional, and self-correcting on a re-entry from the other side. That is not a
+CSS unit; that is state, and the state is `pinShift`.
+
+**The clamp was permanent.** The shift is chosen once, at the instant he becomes
+pinnable — which, entering from an edge, is the instant he is MOST constrained, so
+it lands exactly on its clamp. Nothing revisited it. Measured on a 420x820 page
+walking him in from each side:
+
+    from the bottom   shift +194    32 px of surface below his feet
+    from the top      shift -277   526 px of surface below his feet
+
+So a bottom entry pinned him one margin from the canvas edge and kept him there
+for the life of the pin — and as he scrolled inward the canvas edge travelled up
+into the middle of the screen with him. A top entry landed nowhere near its
+clamp, which is why the same code looked correct from one direction only, and
+why re-entering from the top "rectified" it.
+
+The pin now relaxes back to aligned the moment aligned is legal. Re-pinning is
+the ordinary path and is invisible for the same reason the first pin is, so this
+is one condition in `syncPinned` rather than a new mechanism.
+
+**And the margin was measured against his body, which is not his size.**
+`screenHalf` is half of `BODY_H`, projected. What reaches the canvas is more, and
+guessing at how much more was the second half of this defect — 0.6 half-heights
+"looked generous". Read back from the rendered pixels, at a half-height of 112:
+
+    idle           21 px above,   25 px below
+    happy          65 px above,   26 px below
+    card_present   25 px above,   66 px below
+    alert_star    136 px above,   46 px below
+    card_stash    148 px above,   41 px below
+
+The stash cards and the alert reel ride a long way outboard, so the old margin
+was under half of what the worst state needs. 1.6 half-heights covers it with
+headroom, and it stays affordable because he is sized from the viewport: his full
+height is about 0.3 of it, so the span this demands is around 0.78 of a screen.
+
+Verified by reading pixels rather than by trusting the arithmetic: walking him in
+from both edges in `card_stash`, on Chromium, WebKit and Firefox, he never
+reaches the first or last row of the canvas while the canvas edge is inside the
+visible screen. The distinction matters — reaching the bottom row of a canvas
+that is FLUSH with the viewport is just him being half off the screen, which is
+what entering looks like, and an earlier version of that check reported it as a
+failure.
+
+**What this pass got wrong is worth keeping.** A defect was reported, a plausible
+cause was found, fixed, verified, and shipped — and it was a different defect
+that happened to produce a similar symptom. The `svh` strip was real and is
+genuinely fixed. It was not what the reviewer was looking at. The tell was in the
+report all along: "whenever he comes in from the bottom edge" describes a
+direction, and a CSS length has no direction.
+
+## 2026-08-20 — The iPhone measurement: it is not our frame, it is the browser's
+
+Second pass on the two things the last round did not fix, this time with the
+character running on the owner's actual iPhone over mirroring, and with an
+instrument on the page (`/dev/decke?diag=1`) because that device has no console
+a harness can drive and headless Chromium runs rAF at about 1 Hz.
+
+**The numbers, from the phone.** Idle, nothing tracking, no flight in the air:
+
+    FRAME  37/s   p95 gap 36.0ms   worst 358ms
+    OURS   tick p95 5.0ms   worst 7.0ms   render @2x
+    VIEW   inner 781  canvas 781  vv 781  dpr 3
+
+Our whole frame — update, render, the beacon's second pass — is **5 ms**, and the
+browser calls us every **36**. We spend 31 ms of every frame idle. He is not
+fill-rate bound, he is not CPU bound, and no amount of making the loop cheaper
+can close a gap that exists above our code.
+
+That was worth proving rather than assuming, and the proof cost a wrong turn:
+the obvious move was to cut fill rate, so `maxPixelRatio` went from 2 to 1.5 —
+44% of the pixels at `dpr 3`. The frame interval did not move by a millisecond
+(37.0 -> 36.0 ms p95, inside the noise), and the tick was 5.0 ms either way. The
+cap was reverted. A quality reduction that buys nothing measured is the same
+mistake as tuning the fan against a proxy, and it is recorded here so the next
+person does not reach for it either.
+
+**So the tracking fix is architectural, and it is now specified rather than
+guessed.** The page scrolls on WebKit's own scrolling thread at the display's
+full rate; the character is redrawn by `requestAnimationFrame` at whatever the
+device feels like giving — 27 fps here, on a phone that is not in Low Power Mode.
+Nothing that reads a rect and snaps a scene inside a rAF callback can track a
+120 Hz compositor scroll. The fix is to stop needing a frame in order to track:
+while he is parked on an element and on screen, his position in DOCUMENT space is
+constant, so the canvas can be handed to the compositor — a scroll-driven
+animation (`animation-timeline: scroll()`, WebKit since Safari 26.0, threaded
+since 26.4) or document-flow positioning — and his world position solved once at
+park instead of every frame. The complication that has to be designed around, not
+discovered later, is the beacon: its inset pass draws into the canvas at the
+chip's coordinates, so the canvas must be viewport-fixed whenever the chip is
+showing. Parked-and-visible is compositor mode; everything else stays as it is.
+
+**Overscroll is followed now, where it can be.** The last round concluded it was
+unobservable, and that was right for Chrome and wrong as a general statement.
+Chrome's rubber band is a compositor paint transform that never touches the
+layout tree — `scrollY` is clamped, and `FixedElementsDontOverscroll` shipped
+deliberately in 2022 so a fixed layer is pinned through it by design. WebKit is
+the opposite and MDN says so plainly: "Safari responds to overscrolling by
+updating scrollY beyond the maximum scroll position". So the answer is per-engine
+and the code does not have to pick one: `elasticOffset()` returns the offset
+where it exists and zero where it does not, the canvas and the highlight layer
+take the same `translate3d` so they cannot disagree with each other or with the
+page, and the `overscroll-behavior-y` lock is now a FALLBACK that releases itself
+the first frame an engine admits to a bounce. Chrome keeps the lock, which is
+correct there; WebKit gets its bounce back and the character rides it.
+
+**Not verified.** The bounce-following was measured into place on Chrome (offset
+always 0, lock stays) but the phone had not been driven through a rubber band at
+the time of writing — the `OVER` line in the instrument reports it the moment it
+happens. And macOS Safari is known to move `position: fixed` elements during the
+bounce itself (an open WebKit bug, five years unresolved); if it does, the
+translate would double there. Both are one reading of the instrument away.
+
+## 2026-08-20 — The deck kebab belongs to the badge row
+**Decided by:** user (issue #48), implemented by Claude Opus 5.
+
+**Decision:** On the deck header, the options kebab is a sibling of the
+format/legality badges inside one `items-center` row, rather than floating
+beside the whole header block under `items-start`.
+
+**Why:** `items-start` aligned the 40px kebab's TOP edge to the badges' top, and
+they are ~26px tall, so its centre sat ~7px below theirs — visibly off, with
+nothing to read the offset as deliberate. Putting it in the row it visually
+belongs to makes `items-center` do the alignment, so there is no measurement to
+maintain and no way for it to drift again.
+
+**Implications:** The deck name below is no longer boxed out by the kebab and
+takes the full column width, which is a straight gain on a phone where long
+names were wrapping early. Measured: kebab centre and badge centre both at
+y=151 (delta 0) at 390px, 428px and 1280px.
+
+## 2026-08-20 — Revealing the uncollected series is one-way
+**Decided by:** user (issue #51), implemented by Claude Opus 5.
+
+**Decision:** On /series, the "Show N series with no cards collected" control and
+the rule above it are removed once used, instead of becoming a "Hide" toggle.
+
+**Why:** Once you have asked for the rest of the catalog, the control and its
+divider have said everything they had to say; leaving a "Hide" in their place
+parks a row of chrome between the two groups for the rest of the session. The
+top-level collected/not-collected split is unchanged — the 24px group gap
+carries it, not the divider.
+
+**Implications:** No way to re-hide within a session; a reload restores the
+collapsed state. Verified: card count 5 → 20 on click, with zero reveal buttons
+and zero `.border-t` dividers remaining.
+
+## 2026-08-20 — Draw the Venus and Mars signs; do not typeset them
+**Decided by:** Claude Opus 5 on behalf of @cheyras (issue #54).
+
+**Decision:** `components/SpeciesName.tsx` renders the ♀/♂ in species names as
+inline SVG marks, cap-height tall and sitting on the baseline.
+
+**Why:** Figtree has no glyph for either character. The browser falls back
+per-glyph to whatever system font does — DejaVu on Linux, Apple Symbols on iOS —
+and that font's metrics are not Figtree's, so the mark lands below the baseline
+and is then sheared off by the Pokédex tile's `truncate` box, whose line is only
+18px tall. Raising the line-height would have papered over the clipping on one
+platform while leaving the mark sitting low on all of them.
+
+**Implications:** Deterministic on every platform, and unclippable by
+construction — the box is exactly cap-height, so no part of the mark can fall
+below the baseline. Same authored-mark call the set symbols already make
+(`PromoStarMark`). Carries `role="img"` + `aria-label` so the sign is still
+announced. Adopted at both render sites (the Pokédex grid and the species
+heading); measured in the browser at 5px inside the box bottom at 390/428/1280.
+
+## 2026-08-20 — A lapsed session is not a stranger
+**Decided by:** user (issue #50), implemented by Claude Opus 5.
+
+**Decision:** `/` sends a visitor whose session has lapsed to `/auth`, not to
+the marketing landing. "Lapsed" = a session has existed in this browser and was
+not deliberately signed out of, recorded as one bit in `localStorage`
+(`deckpal.returning`, `lib/returningVisitor.ts`).
+
+**Why:** Pitching "create your free account" to somebody who already has one is
+the wrong page. AuthGuard's existing `hadSession` ref cannot answer this: the
+visit in question is a COLD load, so nothing is in memory. Supabase's own
+storage key cannot either — when a refresh token is rejected, supabase-js
+deletes the persisted session, so by the time `getSession()` resolves to null
+the evidence that there ever was one is gone.
+
+**Implications:**
+- The marker is cleared ONLY by the explicit Sign out control, never by
+  AuthGuard's expiry path. Both end in a signed-out state and they mean opposite
+  things; clearing on expiry would erase the very fact this exists to remember.
+- It is a routing hint and never an authorization input. It holds no identity —
+  no email, no user id, no token — and is documented as such in SECURITY.md.
+- It is written from ONE place, the `onAuthStateChange` subscription in
+  `lib/supabase.ts`, because that module owns the client. The several components
+  that also watch auth do not each have to remember to record it.
+- Verified all four cases in a browser: new visitor → landing, signed in →
+  /series, session dropped with the marker kept → /auth ("Welcome back"),
+  marker cleared → landing.
+
+## 2026-08-20 — Show the code that is printed on the card
+**Decided by:** user (issue #57), implemented by Claude Opus 5.
+
+**Decision:** Deck rows show the expansion code printed on the physical card
+("PBL") beside TCGdex's internal set id ("ME05"), as a new `setCode` field on
+the deck detail payload. The authority is `ptcglCodeForSet()` over the vendored
+`ptcgl-set-alias.json`.
+
+**Why:** `setId` is what the app keys on and is printed nowhere; `PBL 39` is
+what a player reads off the card in hand and what every decklist and tournament
+report uses. The alias table already existed for the exporter's reverse join, so
+this is a second reader of a verified mapping, not a new source of truth — and
+explicitly NOT `card_set.ptcgl_code`, which is abandoned TCGdex `tcgOnline` data
+that the sync's `ON CONFLICT` would overwrite anyway (`_provenance.json`).
+
+**Implications:** Rendered as an OUTLINED tag, because the regulation mark sits
+immediately beside it and is a FILLED chip — two filled chips would read as one
+control. `null` for sets with no PTCGL/Limitless code, and the tag is then
+omitted rather than rendered empty. At 390px the metadata row now wraps the
+price onto a second line; that row is explicitly built to wrap between atomic
+items, so this is the designed behaviour and the cost of the extra information.
+
+## 2026-08-20 — One definition of "which nav row is the page you are on"
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+
+**Decision:** `isNavActive(pathname, item)` in AppShell.tsx is the single test,
+used by the rail, the expandable row and the mobile drawer.
+
+**Why:** The drawer passed a hardcoded `active={false}` while the rail computed
+the answer inline (#52). On a phone the drawer is the ONLY navigation, so the
+one surface that got it wrong was the one where being wrong cost the most: the
+current page was never highlighted, on any route. Two copies of an expression
+that must agree is the shape of that bug, so there is now one copy.
+
+**Implications:** Adding a nav surface means calling `isNavActive`, not
+re-deriving it. Verified in the browser: `data-active` is `true` on My Lists in
+both the rail and the drawer at 390px, and the premium skin's lit recess and
+accent edge now appear in the drawer.
+
+## 2026-08-20 — The issue sweep for #46–#57, and what "already fixed" turned out to mean
+**Decided by:** Claude Opus 5 on behalf of @cheyras.
+
+**Decision:** Work the ten open in-app reports as one sweep, but verify each one
+against the RUNNING product before writing any code — production first, the
+local stack second — rather than trusting the report, the code, or a previous
+commit's claim to have fixed it.
+
+**Why:** Four of the ten (#46, #47, #49, #53) were already fixed and nobody had
+noticed. #46 and #47 were the recovered `design-system` stash that landed as
+6baf4cc, filed the day before that commit; #53 was collateral damage from
+premium.css being unlayered (#44) and was healed by the layering fix in 148cc77.
+Reading those four as open work would have meant re-fixing code that was already
+correct — and reading the *commit message* as proof would have been the same
+mistake in the other direction. Both were settled by loading the pages.
+
+**Implications:**
+- Verified live on deckpal.app: the back control renders as the recessed
+  left-pointing plate (#46); series rows bleed the logo panel to the card's
+  top/left/bottom edges (#47); the LVL badge sits inside the sprite tile (#53).
+  Closed as fixed, with the commit that fixed each.
+- #49 ("a lot of animation I'm not seeing") is the one with no defect behind it.
+  Diffing the design-system base (fcbef90) against HEAD shows nothing
+  motion-related was lost: every removal is a documented replacement —
+  `px-rise` `both`→`backwards` (the containing-block trap), `px-modal-in` folded
+  into the Sheet primitive in theme.css, and `background-attachment: fixed`
+  swapped for a fixed-position overlay *precisely because iOS Safari ignores the
+  former*. Driven in a browser, `px-rise`, `px-draw`, `px-ping`,
+  `sheet-scrim-in`, `sheet-panel-up` and the nav-row transitions all run, on
+  cold load and on client-side navigation alike. The remaining explanation is
+  the reporter's own `prefers-reduced-motion`, which the skin deliberately
+  honours by collapsing every duration to 1ms. Left open pending the owner
+  checking iOS Reduce Motion — an agent must not close a report by asserting a
+  device setting it cannot see.
+- The QA account's collection is empty, which HIDES the surfaces several of
+  these issues live on (no LVL badge, no collected series, no series links). The
+  fix was to stage the read with a Playwright route interception rather than
+  write capture data to the live backend — the component under test stays the
+  real one, only its data is staged.
+
+## 2026-08-20 — The owner's PRs are approved by CI, not by an admin override
+**Decided by:** user ("I want to be able to approve my own PRs").
+
+GitHub does not permit **anyone** to approve their own pull request — a platform
+rule, not a setting. The `main` ruleset requires one approving review, so every
+owner PR was blocked and merged with `--admin`.
+
+`--admin` is the wrong habit: `bypass_mode: always` skips required status checks
+too, so the reflex that merges an unreviewed PR is the reflex that merges a red
+one. Instead `.github/workflows/owner-approve.yml` approves PRs authored by the
+repository owner from a branch in this repo. `github-actions[bot]` is not the
+author, so its approval is valid, and owner PRs now merge through the front door
+with CI enforced. `require_code_owner_review` was turned off in the ruleset —
+with `CODEOWNERS` set to `* @cheyras` a bot approval could never satisfy it, and
+it was the only thing making the override necessary. Contributor PRs still
+require the owner's human review, and self-approval remains impossible for
+everyone.
+
+Uses `pull_request_target` and never checks out PR code — it makes one API call —
+which is what makes that trigger safe here. Both the author and the head
+repository are checked, so a fork PR cannot reach it.
+
+## 2026-08-20 — `pnpm dev` talks to production, and self-host stops being the default
+**Decided by:** user, after repeatedly being told by agents that "we're in
+self-host mode" and after several failed attempts to get a dev server onto real
+data.
+
+Three complaints, one root cause: **absence of configuration meant self-host.**
+`scripts/dev.mjs` read only `.env`, which holds local Postgres credentials and no
+`SUPABASE_MODE`, so every local run genuinely was a self-host run and every agent
+correctly said so. The repo that IS the live product defaulted to being something
+else, and a fresh clone could not see a single card without first standing up
+Postgres, running migrations and warming an image cache.
+
+**Inverted it.** `pnpm dev` now runs the web app alone and proxies `/api` and
+`/deckpal/images` to `https://deckpal.app`, signing in against the real Supabase
+project. `pnpm dev --local` (a flag, not an inline env var — Windows cmd cannot
+type the latter) restores the old full stack, and `DECKPAL_DEV_API_PORT` selects
+it automatically so orchestration lanes are never silently pointed at production
+instead of the API they are testing.
+
+**The keys are not committed.** They are public — both are in the bundle
+deckpal.app already serves every visitor — but the dev server asks the deployment
+for them at startup via a new `GET /api/public-config` instead. That buys key
+rotation for free, keeps a credential-shaped literal out of the repo, and lets a
+fork point `DECKPAL_DEV_ORIGIN` at its own deployment and get its own config. A
+self-host deployment answers `mode: 'self-host'` with empty strings and the dev
+server refuses with an explanation rather than half-configuring itself.
+
+**One decision point, not four.** The cloud/self-host branch used to be taken
+independently in `vite.config.ts`, `lib/supabase.ts`, `main.tsx` (router
+basepath) and `lib/api.ts`, each reading `VITE_SUPABASE_URL` for itself. That is
+fine when a `.env` file feeds all four, and broken the moment the dev server
+*derives* a default: the first draft of this change put the default in
+`supabase.ts` only, so `main.tsx` would have pinned the router to `/deckpal`
+while Vite served from `/`, and every route would have 404'd. The resolved values
+are now injected once from `vite.config.ts` via `define`, and every consumer
+keeps reading `import.meta.env` unchanged.
+
+**Gated on `command === 'serve'`.** `vite build` — what Vercel runs and what a
+self-hoster runs — never sees an injected value. Verified: a no-env build still
+emits `base: /deckpal/` and contains no live Supabase URL; a build with the
+variables set still emits `/`.
+
+**Safety, deliberately not solved by removing the feature.** A dev server on
+production data can destroy real data. RLS scopes that to whoever is signed in,
+so the mitigation is *who you sign in as*: B12 mandates the `.qa-account` scratch
+user for verification. Backing that up, an amber `LIVE DATA` ribbon names the
+backend and the signed-in address on every page — chosen over a terminal banner
+because agents work in the browser and it lands in every screenshot — and the dev
+server blocks `POST /api/bugs`, which would otherwise file real issues on the
+real tracker from a UI test loop.
+
+**Rejected:** committing the anon key to a source file (works, but rots on
+rotation and invites the next agent to file the service-role key beside it); a
+read-only dev proxy by default (the user asked for real data, emphatically —
+available opt-in instead); and making self-host detection cleverer, which would
+have kept a distinction the maintainer does not want to think about at all.
+
+## 2026-08-19 — Recovering the 2026-08-12 interface tuning pass
+**Decided by:** agent, at the user's request, after the user asked whether a
+stash left on `design-system` mapped to the open design issues.
+
+**What this was.** A tuning pass driven by a screen recording on 2026-08-12 was
+applied to `design-system`, never committed, and left in a stash. The branch
+merged into main without it and the branch was deleted. Everything in it was
+then reported again from the app as issues #41-#48 — including #47, which says
+outright "I have a feeling there were other things I specifically did on purpose
+in that design system branch that somehow didn't get merged in".
+
+**What landed here, and what did not.** While this was being merged, main
+independently fixed several of the same things — the sheen-scaffolding layer
+(#44), the Tabs underline padding (#42), the Pokedex ProgressBar (#43) and the
+LevelRing inline-position revert. Those versions are main's and were kept as-is;
+the recovered pass's equivalents were dropped rather than re-litigated. In
+particular the recovered pass guarded the position rule with
+`:not([class*='absolute'])`, which works but only for classes literally
+containing those substrings; main's `@layer components` is the better remedy and
+is what survives.
+
+**What was genuinely still missing, and is what this commit is:** the recessed
+left-pointing back plate (#46, absent from theme.css entirely), the set header
+without its art wash, the full-bleed set-logo section on series rows (#47), the
+collapsed nav rail centring the mark and cross-fading it with the expand control,
+the card modal's "In this deck" leading tab, the deck-history diff in brand
+rather than status colours, and the Insights change labels.
+
+**A note on merge discipline.** `origin/main` moved 41 commits between the stash
+being cut and the first rebase, and another 9 during the work itself. The second
+batch is what made half of this redundant. Re-checking upstream immediately
+before pushing is what caught it; one of those checks was a false positive from a
+loose grep (main's dynamic `aria-label` matched a search for the new rail's
+button) and only reading the surrounding markup showed the rail fix was still
+absent. Grep for a change's mechanism, not its label.
+
+## 2026-08-19 — Rename: what was finished, and what is the maintainer's to do
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** Fixed in code: the `health` tool's title was still
+"Pokedex health & data freshness". Nothing else in application code says
+DeckScout or rotom — the remaining hits are a real Pokémon card in a test
+fixture ("Rotom V"), historical comments inside checksum-locked migrations, and
+`CLAUDE.local.md`'s QA credentials.
+
+**NOT changed, deliberately — these are the maintainer's calls:**
+- **`deckscout.io` is not a redirect.** It returns HTTP 200 serving the app
+  (title "DeckPal — …"), so the product is live on two apex domains. A redirect
+  is one `vercel.json` entry, but `vercel.json` IS Vercel configuration and
+  contract B9 has no in-repo carve-out — and a redirect DROPS the
+  `Authorization` header, so any connector still pointed at
+  `deckscout.io/mcp` would break silently. If it is wanted, it must be scoped to
+  browser page routes and exclude `/mcp*`, `/api*`, `/.well-known/*` and
+  `/deckpal/images/*`.
+- **The claude.ai connector's display name** ("DeckScout") lives in the user's
+  claude.ai account, not in this repo. The server advertises `deckpal-mcp` /
+  "DeckPal — TCG collection assistant" already.
+- **The SMTP sender** is `DeckPal <noreply@deckscout.io>`; the address is on the
+  Resend-verified `deckscout.io` domain, so changing it means verifying
+  `deckpal.app` with Resend first.
+
+## 2026-08-19 — The response is sent after COMMIT, for the one endpoint that is about truthfulness
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** New `commitRequestTx(userId)` in `apps/api/src/db.ts`. The batch
+collection endpoint calls it before `res.json`.
+
+**Why.** The RLS middleware commits on `res.on('finish')` — after the response
+has flushed. For almost every endpoint that is fine; for the one whose entire
+purpose is truthful accounting of what was written, a COMMIT that fails after
+the response leaves the caller holding a 200 for writes that never landed. That
+is the incident's own failure mode in a smaller form.
+
+**The trap it avoids.** `SET LOCAL role` and `set_config(…, true)` are
+transaction-scoped, so a bare `COMMIT; BEGIN` would hand the rest of the request
+back to the pool user — `postgres`, which owns every table and therefore
+BYPASSES RLS. The replacement transaction re-establishes the claims and the role
+in the same simple-query batch. It must also be called with no savepoint open.
+
+**And the escape hatch.** `GET /mutations?idempotency_key=…` lets `log_cards`
+answer "what actually landed?" after any ambiguous failure, instead of returning
+a bare error that hides committed work. That question had no answer during the
+incident.
+
+## 2026-08-19 — `edit_list` takes the same card reference as `log_cards`, and can derive the list itself
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** `add_cards` accepts `card_id` | `name` + `set_id`/`number`, plus
+`variant_kind` — the shape `log_cards` has accepted all along — resolved for the
+whole batch in two queries. New `add_missing` derives the whole list server-side
+from a set + goal + rarity/finish/price filters. New
+`POST /lists/:id/items/bulk` writes them in one transaction.
+
+**Why.** `add_cards` took a `card_id` (silently meaning "the primary variant")
+or an exact numeric `variant_id`, and nothing in between. So the standard flow —
+`set_progress` hands over name, number, variant kind and price for every missing
+card — still cost one `get_card` per card to recover a variant id. Roughly
+ninety calls to add eighty-seven cards the app had already identified.
+Measured after: 144 cards added in one call, 354 ms.
+
+## 2026-08-19 — Rarity is a filter, because variant tier is not rarity
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** `set_progress` shows `rarity` on every missing row and accepts
+`rarity` / `rarity_exclude`; so do `set_cart` and `edit_list`'s new
+`add_missing`. Matching is case-insensitive against `card.rarity`, and an
+unrecognised name is a 400 listing the known vocabulary rather than a silently
+empty result.
+
+**Why.** `card_variant.tier` is `standard` or `special` and does NOT line up
+with the game's printed rarities: an Illustration Rare and a Special
+Illustration Rare are both `standard`. An agent asked for "everything missing
+except the Special Illustration Rares" therefore could not express it as a
+filter and had to read `rarity` off ~87 individual `get_card` calls — on a list
+`set_progress` had already computed. The catalog's casing ("Special illustration
+rare") is neither TCGplayer's nor what a person types, hence `lower()` on both
+sides.
+
+## 2026-08-19 — A cart can be built from a list, so the list and the cart can never disagree
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** `set_cart` takes exactly one of `set_id`, `list_id`, or `items`.
+New routes: `GET /lists/:id/massentry` and `POST /massentry`.
+
+**Why.** The tool only took `set_id` + `goal`, so it always recomputed "what is
+missing from this whole set at this goal". An agent that had built a filtered
+list — everything missing EXCEPT the Special Illustration Rares — had no way to
+cart it: `set_cart` re-derived from the set and put the excluded cards straight
+back in, and the user was told one thing was in the cart while something else
+was. That is a structural hole (the list and the cart had no shared source of
+truth), not a mistake anyone made.
+
+**Verified:** a list built with `rarity_exclude: ['Special illustration rare',
+'Mega Hyper Rare']` carts 144 cards, and Mega Darkrai ex #116/#120 and Gladion's
+Final Battle #118 are absent from that cart and present in the unfiltered set
+cart.
+
+## 2026-08-19 — TCGplayer Mass Entry: product ids, because names are not unique and one miss voids the cart
+**Decided by:** Claude (on behalf of @cheyras). Supersedes the 2026-08-16
+`NUMBERED_GROUP_IDS` entry, which was a per-set model of a per-product property.
+
+**Two findings, both probed live against
+`POST https://mpgateway.tcgplayer.com/v1/cart/massentry/addtocartandretrieve`:**
+
+1. **Mass Entry is ALL-OR-NOTHING.** `['1 Tropius [PBL]']` adds 1;
+   `['1 Tropius [PBL]', '1 Fomantis [PBL]']` adds **0**. A single unresolvable
+   line makes the whole submission add nothing — which is exactly the reported
+   symptom, "the cart links usually just error, none of the cards can be found".
+2. **A name line only resolves when the card name is unique inside the group.**
+   TCGplayer disambiguates a repeated name by appending the collector number to
+   the *product* name, so within Pitch Black both `"Tropius"` and
+   `"Fomantis - 003/084"` exist. `1 Fomantis [PBL]` → `InvalidProduct`;
+   `1 Fomantis - 003/084 [PBL]` → resolves. Every modern set reprints base-card
+   names as Illustration / Special Illustration / hyper rares, so a large
+   fraction of name lines missed — and by (1), took the cart with them.
+
+**The grammar has a third form.** TCGplayer's own parser
+(`MassEntryExpressions` in the site bundle) accepts `<qty>-<productId>` in every
+branch. That names the product directly: no name matching, no set code, no
+punctuation to get wrong.
+
+**Measured, 40 Pitch Black primaries:** name form → **0 of 40 added**, 11
+`InvalidProduct`. Product-id form → **40 of 40**, zero errors. The full
+master-goal cart (111 lines, 151 copies) replayed through the live endpoint:
+**111 listings, 151 copies, 0 invalid**. A filtered list cart built through the
+new `list_id` path: **104 listings, 144 copies, 0 invalid**.
+
+**Decision.** `buildCart()` in `apps/api/src/tcgplayer/massentry.ts` emits
+`<qty>-<productId>`, aggregated per product id. `NUMBERED_GROUP_IDS` and
+`isNumberedSet` are deleted. A curated `tcgplayer_mass_entry` token is the only
+fallback and its lines go in SEPARATE URLs, so a guess that misses cannot void
+the verified cart. A variant with neither is reported as unlinkable, never
+guessed at.
+
+**No coverage regression:** `linkable` already required
+`tcgplayer_product_id IS NOT NULL OR tcgplayer_mass_entry IS NOT NULL`, and
+`tcgplayer_mass_entry` is NULL for all 41 341 variants — so the 5 474 variants
+without a product id (13.2 %, concentrated in TCG Pocket sets, Black Star Promos
+and pre-2010 sets) were already unlinkable.
+
+**Aggregating per product id is correct, not a rounding-off.** 12 671 product
+ids in the shipped catalog map to exactly two variants — the normal/reverse
+pair — and two missing printings genuinely are two copies to buy. Mass Entry
+cannot preselect a printing per line anyway (it is a page-wide preference), and
+duplicate product-id lines are merged and summed by TCGplayer (verified).
+
+**Side effect worth having:** the cart path no longer needs a TCGplayer set
+abbreviation, so `tcgplayerAbbrev` (a 5-second-timeout fetch to tcgcsv.com) is
+off the hot path entirely.
+
+## 2026-08-19 — Soft delete for lists and decks, with no retention timer
+**Decided by:** Claude (on behalf of @cheyras). Migration 038.
+**Decision:** `card_list.deleted_at` and `deck.deleted_at`. Delete hides the row
+and keeps it; `?purge=true` is a real DELETE and the one deliberate no-undo path
+in the API. `delete_deck` no longer takes the deck's version history and every
+battle log with it by default.
+
+**Retention is indefinite, and said out loud.** "We keep it 30 days" would need
+a scheduled sweeper this project does not have, and an unenforced retention
+promise is worse than an honest indefinite one: it reads as "gone soon" while
+the rows sit there forever. Indefinite retention is a real privacy consequence,
+so it is stated in SECURITY.md and the purge path is reachable from every
+surface that can delete — REST, MCP, and a "Recently deleted" section on the
+lists and decks indexes with Restore and Delete-forever. An agent that can undo
+something the user cannot is a worse deal, not a better one.
+
+**Enforced by a source guard.** `__tests__/soft-delete.test.ts` fails CI if any
+`FROM`/`JOIN` on either table lacks a `deleted_at` predicate and lacks a
+`-- soft-delete-exempt: <reason>` marker. Writes-by-id are out of scope and the
+test says so: every one is preceded by a locking existence check (`assertDeck`,
+or the route's own `SELECT … deleted_at IS NULL … FOR UPDATE`), and that check
+is the guard.
+
+## 2026-08-19 — Revert defaults to `inverse`, and says when it cannot be exact
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** `POST /mutations/revert` (MCP: `revert`) undoes a batch, an event,
+a time window, or one entity. `dry_run` defaults to true. For quantities the
+default strategy is `inverse` — apply the opposite change — because that leaves
+unrelated later edits standing, which is what you want when undoing one of four
+duplicate batches after legitimately buying more cards. `restore` forces the old
+value back and is the only sensible meaning for a name, a strategy guide, or a
+deleted row.
+
+**Where an exact undo is impossible, it refuses.** Three cases are reported as
+conflicts and skipped without `force`:
+1. the original event clamped (`requested ≠ effective`) — its own record is lossy;
+2. the inverse would itself clamp;
+3. a later event asserted an ABSOLUTE quantity on the same entity — subtracting
+   from an asserted count means something different from what was asked.
+
+An event is never marked reverted unless the applied change equalled the exact
+inverse; a partial undo is recorded as an ordinary change, so the original keeps
+showing as outstanding, which is the truth.
+
+**Worked example of case 1** (why no strategy can fix it): quantity 2 → event A
+sets it to 0 (effective −2) → event B asks for −1, floors to an effective 0 and
+is therefore never recorded. Reverting A by inverse gives 2. The counterfactual
+history without A is 2 − 1 = 1. B's intent was destroyed at write time.
+
+## 2026-08-19 — The mutation log: before AND after, append-only
+**Decided by:** Claude (on behalf of @cheyras). Migrations 036/037.
+**Decision:** Every mutating route opens a `mutation_batch` and appends one
+`mutation_event` per changed thing, each carrying a `before` and an `after`
+snapshot plus `requested_delta` and `effective_delta`.
+`collection_event.batch_id` joins the collection's own feed to it.
+
+**Why before/after and not just deltas.** Reconstructing truth from a stream of
+signed deltas is exactly what made the incident's recovery expensive. A snapshot
+per event answers "what did that call do?" in one query.
+
+**Why both deltas.** The collection clamps to [0, 100000], so a requested −3
+against a quantity of 1 has an effective delta of −1. Reverting the requested
+value would be wrong; reverting the effective one is only right while nothing
+clamped. Storing both is what lets `revert` detect the difference and refuse.
+
+**Why append-only, with no `reverted_by` column.** RLS policies are not
+column-scoped, and on Supabase every policied table is reachable through the
+Data API with a user JWT. An UPDATE policy on `mutation_event` would let a user
+rewrite `before`/`after` on their own history through PostgREST, bypassing this
+app entirely — an audit trail the audited party can edit is not an audit trail.
+So the table has SELECT + INSERT policies only, and "was this reverted?" is the
+presence of a later event whose `reverts_event_id` points at it.
+`mutation_batch` does get an UPDATE policy: it moves pending → committed in the
+same transaction that wrote it, and it holds bookkeeping rather than before/after
+state, so rewriting it cannot falsify what happened to a card.
+
+**Verified** on a scratch Postgres with Supabase auth stubs (roles, `auth.users`,
+`auth.uid()`), running migrations 001→038 with `SUPABASE_MODE=1` so 021/027/033/037
+actually execute — which a plain local run skips. Under the real `authenticated`
+role: Alice writes and reads her own rows; Bob sees 0 of them; Bob cannot forge a
+row as Alice; and **Alice cannot rewrite her own history** (0 rows updated — no
+UPDATE policy).
+
+**Implications.** Revert coverage begins at deploy. History written before
+migration 036 exists only in `collection_event`, which covers collection
+quantities and nothing else.
+
+## 2026-08-19 — Idempotency keys, bucketed by time
+**Decided by:** Claude (on behalf of @cheyras).
+**Decision:** `mutation_batch` carries `UNIQUE (user_id, idempotency_key)`. The
+key row is the FIRST statement of the writing transaction, so a duplicate
+collides before anything changes and the caller gets the ORIGINAL response back
+instead of a second application. A caller-supplied key is honoured indefinitely.
+Otherwise the server derives `<fingerprint>#<15-minute bucket>`, where the
+fingerprint is `sha256(userId | canonical(folded, RESOLVED ops))`.
+
+**Why the note is excluded and the ops are resolved.** An agent that rewrites
+its note on retry ("batch 1" → "batch 1 retry") must not thereby double-apply;
+an agent that expresses the same card as `card_id` on one attempt and
+`name`+`number` on the next must still collide. Both fall out of hashing the
+resolved operations and nothing else.
+
+**Why bucketed rather than forever.** A content-forever key would silently
+swallow a genuine second acquisition of the same cards next month — the same
+dishonesty this whole workstream exists to remove, inverted. Lookup checks the
+current and previous bucket, so the practical replay window is 15–30 minutes and
+a boundary crossing mid-retry still matches. `request_fingerprint` is stored
+WITHOUT the bucket, so a batch that is correctly allowed to apply can still be
+flagged: "an identical batch was applied 2 days ago — if that was a retry,
+revert(batch_id: …)".
+
+**Implications.** `dry_run` never consumes a key. Chunk keys are
+`sha256(wholeBatchFingerprint)#<chunkIndex>`, not per-chunk content, so a retry
+of the same request reuses identical chunk keys while an edited request gets
+entirely fresh ones.
+
+## 2026-08-19 — The silent-success incident: `log_cards` was 65 seconds of work inside a 60-second budget
+**Decided by:** Claude (on behalf of @cheyras). Root-cause and fix for the
+2026-08-19 02:12–02:17Z collection-inflation incident.
+
+**What happened.** A 99-item `log_cards` call reported
+`"The connector's server isn't responding"` three times running. Every one of
+those "failures" had committed its writes. The agent retried — correctly, given
+an error that says the request never arrived — and quantities inflated up to 4×
+across 99 cards. Recovery took hand-deriving 92 corrective deltas out of
+`collection_log`.
+
+**Root cause, measured.** `log_cards` was a loop: two SQL round trips to resolve
+each item, then one HTTPS call per item to deckpal-api, each opening its own
+transaction and recomputing the whole set's progress. Production forensics on
+`collection_event`, gap-split at >5 s:
+
+| pass | events | span | s/item |
+|---|---|---|---|
+| 1 | 91 | 58.89 s | 0.654 |
+| 2 | 92 | 58.85 s | 0.647 |
+| 3 | 99 | 64.55 s | 0.659 |
+| 4 (49-item retry) | 49 | 31.09 s | 0.648 |
+
+Pass 3 has no internal gap over 1 s and 99 events across 99 distinct variants,
+so it was one continuous invocation, not a kill-and-retry that the gap heuristic
+merged. `vercel.json` has set `api/mcp.mjs` `maxDuration: 60` since 2026-08-10,
+so the value was not changed under us either.
+
+Reproduced live on production against the QA tenant: 99 items, `dry_run:false` —
+the client saw SSE keepalives and then a dead stream at **60 060 ms**, and the
+database showed **87 of 99 committed** over 58.83 s. A second run of the same
+99 items **succeeded at 56 638 ms**. The Vercel runtime log during the run shows
+one `λ POST /api/collection/variants/<id>/increment` invocation per item at
+0.68 s intervals.
+
+So: a ~60 s wall-clock budget against a 0.65–0.68 s/item cost. The tool
+advertised a 100-item cap that needed ~65 s to deliver — 94–110 % of budget,
+with jitter deciding which side of the cliff a call landed on. Pass 3's 64.55 s
+overrun is not fully explained (Vercel runtime logs for the incident window are
+past retention, and enforcement is evidently not exact to the second); it does
+not change the diagnosis or the fix, both of which hold under either reading.
+
+**Decision.** Make the work cheap rather than the timeout long.
+
+New `POST /collection/batch` applies a whole batch in ONE transaction: one
+resolution query, one placeholder insert, one locking select, one update, one
+first-acquisition query, one event insert, and one `recomputeSetProgress` per
+DISTINCT SET. `log_cards` resolves the whole batch in two queries
+(`resolveCardsBatch`, `variantsOfMany`) instead of 2N, then makes a single API
+call. Measured: 99 items end-to-end through the MCP in **177 ms** locally,
+against ~2.2 s for the old loop on the same box and ~65 s in cloud. Batched
+resolution alone went from 10.8 s to 59 ms against Supabase.
+
+**Why not raise `maxDuration`.** It moves the cliff instead of removing it, and
+it makes correctness depend on a plan tier. The binding budget is actually the
+API's own `PGRLS_MAX_HOLD_MS` (30 s), not the function's 60 — so the MCP's
+per-call timeout is 25 s and its outer deadline 40 s, both under it.
+
+**Why the caps are 250 items and 40 distinct sets.** Items are cheap; distinct
+sets are not, because each one costs a full-set CTE recompute (~31 ms warm
+against Supabase). Bounding items alone would let a 250-item batch spanning 200
+sets run for 20–30 s.
+
+**Implications.**
+- The per-variant endpoints stay — the web UI's stepper is the right shape for
+  them, and they now write to the mutation log too.
+- Retrying `log_cards` after ANY error is safe: see the idempotency entry below.
+- `health` now reports DB and API round-trip latency. During the incident it
+  answered `db: ok · api: ok` truthfully while the actual problem — the MCP
+  function's own wall clock — was something it did not measure.
+- The incident's damage was already repaired in-session. Verified independently
+  on production: over 02:12–03:00Z, net applied delta per variant equals the
+  intended single application for **137 of 137 variants, 0 wrong**.
+
+## 2026-08-16 — TCGPlayer mass entry: Pokemon uses product-name matching, not MTG grammar
+**Decided by:** Claude (on behalf of @cheyras). Fixes #37.
+**Decision:** Mass-entry line generation rewritten to match TCGPlayer's
+actual Pokemon product-name format instead of the assumed MTG
+`qty Name [CODE] number` grammar. Most sets use bare-name form
+(`qty Name [CODE]`); three known sets — 151/MEW, Paldean Fates/PAF,
+Surging Sparks/SSP — use numbered-name form (`qty Name - NNN/TTT [CODE]`).
+The numbered list lives in `NUMBERED_GROUP_IDS` in
+`apps/api/src/tcgplayer/massentry.ts` and is maintained by hand.
+**Why:** The old format returned `InvalidProduct` for every Pokemon card —
+the feature never worked (#37). Empirically verified against the live
+`addtocartandretrieve` API: Pokemon treats everything before `[CODE]` as
+the product name, and a trailing collector number never parses there.
+**Implications:** When TCGPlayer onboards a new set, test empirically
+whether it uses bare or numbered names and update `NUMBERED_GROUP_IDS` if
+numbered. `card_set.card_count_official` must stay populated for numbered
+sets (the catalog importer already does this).
+
+## 2026-08-16 — Own the last word on scroll-to-top
+**Decided by:** Claude (on behalf of @cheyras). Fixes #40.
+**Decision:** main.tsx registers a `router.subscribe('onRendered', ...)`
+listener after `createRouter()` that nudges `scrollY` to 1 (not 0) after
+every route render, gated on `scrollY === 0` so native back/forward scroll
+restoration is untouched. theme.css gives `body` a
+`min-height: calc(100dvh + 1px)` so every page has 1px of scroll runway.
+**Why:** TanStack Router's own internal `onRendered` subscriber
+unconditionally resets scroll to exactly 0 on every render (regardless of
+the unset `scrollRestoration` option) — and scrollY 0 is the one state iOS
+Safari 26 ("Liquid Glass") paints its fallback root color behind the
+translucent status bar instead of real content, cutting off page titles.
+Subscriber order = registration order, so registering after `createRouter()`
+gets the final say.
+**Implications:** Any future code wanting the final word on post-render
+scroll must register its `onRendered` subscriber after this one. The
+theme.css runway rule and the main.tsx nudge are a pair — removing either
+alone reintroduces the bug on short pages. Verified mechanically in
+Chromium; the Safari-26 compositor symptom still needs an on-device check
+after deploy.
+
+## 2026-08-16 — Tabs underline padding: source omission, not a cascade bug
+**Decided by:** Claude (on behalf of @cheyras). Fixes #42.
+**Decision:** Tabs.tsx underline-variant className changed from `pb-[10px]`
+to `py-[10px]`.
+**Why:** `padding-top` was 0px because no `pt-` utility was ever in the
+className string — confirmed via computed styles, which ruled out the
+premium.css layering mechanism (that fix touched sheen scaffolding, not
+tabs; padding was byte-identical under Premium and Classic skins).
+**Implications:** None beyond the fix — the pill variant never had the bug
+and is unchanged. The residual ~2px visual asymmetry is the `border-b-2`
+underline indicator, by design.
+
+## 2026-08-16 — Bulk-fill missing Pokédex sprites (IDs 624–1025)
+**Decided by:** Claude (on behalf of @cheyras). Fixes #39.
+**Decision:** Bulk-uploaded the 450 missing pixel sprites to Supabase Storage
+through `putUnmanifestedObject`, sourced from the existing pinned PokeAPI SHA
+(`bf4c47ac82c33b330e33d98b8882d1cedb2f53e7`). No code change — the pipeline
+was correct; the initial fill had only covered IDs 1–623.
+**Why:** The lazy-fill mechanism works per-request but leaves species showing
+Poké-ball placeholders until each is individually visited. Pre-filling makes
+every species render on first load.
+**Implications:** All 1025 pixel sprites now exist in the bucket. Art/shiny
+variants continue to lazy-fill from the species detail page. A future
+generation past #1025 will lazy-fill on demand, or another bulk fill can run
+through the same choke-point path.
+
+## 2026-08-16 — Layer the sheen scaffolding in premium.css (executed)
+**Decided by:** Claude (on behalf of @cheyras). Executes the plan logged above; fixes #44.
+**Decision:** Only the two sheen-scaffolding rule blocks (the
+`.btn-fill-*`/`.bg-action-*` group and `.bg-surface-tertiary.rounded-full`)
+moved into `@layer components`. Everything else in premium.css stays
+unlayered. LevelRing's inline-position workaround reverted; the card sheet
+header's spacer layout kept (it is a layout convenience, not a workaround).
+**Why:** As planned — layers resolve before specificity, so the unlayered
+scaffolding beat every positioning utility (`absolute`, `fixed`, `sr-only`)
+on matched elements. `@layer components` sits beneath `utilities` in the
+order declared by `@import 'tailwindcss'`, and any position value hosts a
+`::after` sheen as well as `relative` does.
+**Implications:** The box-shadow/background/radius/transform rules remain
+unlayered by design — making those lose to utilities is a separate decision
+with a 16-selector regression pass behind it. Casualties confirmed fixed:
+Profile avatar edit button, LevelRing level badge and avatar disc (the
+"empty profile image" of #41 was this bug), Pokédex dex-count badge,
+CardTile badge, landing skip-link. Any future scaffolding-only rule in
+premium.css goes inside `@layer components` too.
+
+## 2026-08-16 — Layer only the sheen scaffolding, not all of premium.css
+**Decided by:** Claude, at the user's request, after measuring the override
+surface. **Supersedes** the "move premium.css into `@layer components`"
+suggestion in the entry above — that was the right diagnosis and the wrong
+remedy.
+
+**The measurement.** premium.css is 878 lines / 88 rule blocks. Declarations
+that can collide with a Tailwind utility:
+
+| property | live rules | note |
+|---|---|---|
+| `transform` | 25 | 9 more sit in `@keyframes`, which layers do not touch — animations are a separate cascade origin above normal declarations |
+| `box-shadow` | 17 | the relief pass; 14 distinct selectors |
+| `position` | 8 | the only property that has actually caused bugs |
+| `background` | 7 | |
+| `border-radius` / `border-color` | 4 each | |
+| `z-index` / `overflow` / `isolation` | 2–3 each | |
+
+Nearly all of that is *intended*: restyling `.bg-surface-tertiary` and friends
+is the entire point of the skin. Only a narrow case fails — an element that
+carries a skin-matched class **and** needs a specific layout property of its
+own. Three found, all `position`: the landing skip link, LevelRing's avatar
+disc, the card sheet's close button.
+
+**Why not layer the whole file.** Moving all of premium.css into
+`@layer components` hands `shadow-panel` (11 uses), `shadow-lg` (4) and
+`shadow-xl` (1) a win over premium's relief `box-shadow` wherever an element
+carries both — and those shadows *are* the premium pass. It would need all 16
+usages checked against the 14 box-shadow selectors plus a visual pass over
+inputs, the header, the sidebar and the profile card. Large blast radius to fix
+a problem that only manifests in one property.
+
+**Decision.** Layer only the scaffolding: the rule blocks whose whole job is
+`position: relative; isolation: isolate; overflow: hidden` so a `::after` sheen
+has a containing block. Those three properties are plumbing, never the point of
+the skin, and `absolute`/`fixed`/`sticky` host a `::after` just as well as
+`relative` does — so the sheens are unaffected while every positioning utility
+starts working again.
+
+**Plan**
+1. Wrap the two sheen-scaffolding blocks (the `.btn-fill-*` / `.bg-action-*`
+   group, and `.bg-surface-tertiary.rounded-full`) in `@layer components`.
+   `@import 'tailwindcss'` in theme.css already declares the layer order, so an
+   `@layer components` block in premium.css appends beneath `utilities`.
+2. Verify in the BUILT css that the block really nested — a mis-scoped
+   `@layer` silently becomes a no-op and everything still "looks fine".
+3. Revert the two workarounds this made unnecessary: LevelRing's inline
+   `position`, and (optionally) the card sheet header's spacer-based layout.
+   Leave the skip link's `focus:`-only classes — those are correct regardless.
+4. Audit for remaining casualties: any element whose className carries both a
+   premium-matched class and a positioning utility.
+5. Visual pass on the surfaces those selectors touch: buttons, pills, the
+   profile ring, the card sheet.
+
+**Acceptance:** a positioning utility on an element matching those selectors
+wins; sheens still render on buttons and pills; no visual diff elsewhere.
+
+**Not in scope:** the box-shadow, background, radius and transform rules stay
+unlayered. If those ever need to lose to a utility, that is a separate decision
+with a real regression pass behind it.
+
+**Tracked as:** https://github.com/cheyras/deckpal/issues/44
+
+**Smell to watch for meanwhile:** a Tailwind utility that "does nothing" under
+the premium skin. Check premium.css before assuming the markup is wrong.
+
+## 2026-08-16 — premium.css is unlayered, so it outranks every Tailwind utility
+**Decided by:** Claude, chasing a 24px band of bare background above the landing
+hero.
+
+**Cause:** the landing page's skip-to-content link is `sr-only` (which needs
+`position: absolute`) and also carried `bg-action-primary` for its focused
+look. premium.css matches `.bg-action-primary` and sets `position: relative`, so
+the visually-hidden link fell back into normal flow and its padding box pushed
+`<main>` down 24px.
+
+**The mechanism is cascade layers, not specificity — and this is the part worth
+remembering.** Tailwind v4 emits utilities into `@layer utilities`.
+premium.css is imported unlayered. **Unlayered CSS beats layered CSS at any
+specificity**, so `.sr-only` and `.absolute` lose to a premium rule no matter
+what. Wrapping the premium selector in `:where()` does nothing about this; an
+earlier fix in this file assumed it did, and that assumption was wrong.
+
+**Decision (tactical):** elements that need their own `position` and match one
+of these skin selectors must state it where an unlayered rule cannot reach:
+- inline `style` — LevelRing's avatar disc, which was offsetting by its `inset`
+  instead of filling the ring;
+- or by not carrying the class until visible — the skip link's decorated classes
+  are all `focus:` variants now, so while hidden it carries only `sr-only`.
+
+**The real fix, not taken here:** move premium.css into `@layer components`.
+Then utilities win by layer order and none of this arises. It is a broad change
+— every rule in the skin would start losing to any utility — and wants its own
+visual regression pass rather than being smuggled into a spacing fix.
+
+**Smell to watch for:** a Tailwind utility that "does nothing" under the premium
+skin. Check premium.css before assuming the markup is wrong.
+
+## 2026-08-16 — The link preview is a rendered promo card, not a stock gradient
+**Decided by:** user, on seeing the iMessage preview for deckpal.app.
+
+**Decision:** `og-image-1200.jpg` is generated by `scripts/gen-og-image.mjs`,
+which renders a real HTML card in headless Chromium against the **built**
+stylesheet and woff2 files and screenshots it at 1200×630. It shows the app
+icon, the wordmark, the one-line pitch and a `21 tools over MCP` pill.
+
+**Why a browser and not SVG:** the wordmark is not a picture. It is Figtree 900,
+skewed −6°, with a four-stop cyan gradient clipped to the glyphs
+(`.brand-wordmark`). Hand-rolling that in SVG creates a second copy that drifts
+the first time the gradient is retuned. Pointing the card at the real
+stylesheet means a brand-colour change carries into the social card on the next
+run. The tradeoff is that the script needs `pnpm --filter deckpal-web build`
+first, because it reads `apps/web/dist`, and it needs a Playwright chromium.
+
+The previous image was an abstract AI-generated gradient from
+`gen-marketing-images.mjs`. It was competent as texture and useless as a link
+preview: someone pasting the URL got no idea what the product was.
+
+**Also fixed here:** the og/twitter/document titles began `DeckPal — connect…`
+with a lowercase c. iMessage strips a leading site name that matches
+`og:site_name`, so the preview rendered as the sentence fragment "connect Claude
+to your Pokémon TCG collection". Capitalised, so the title still reads as a
+sentence once the brand prefix is stripped.
+
+**Implications:**
+- Editing the card means editing the HTML template inside the script and
+  re-running it; the JPEG is a build product that happens to be committed.
+- `MANIFEST.json` records the file's byte count, so regenerate it
+  (`node scripts/gen-marketing-images.mjs manifest`) after replacing the image
+  or it drifts from disk.
+- Social platforms cache previews per URL, often for days. A redeploy does not
+  refresh an already-scraped link.
+
+## 2026-08-16 — Asset-shaped URLs must 404, not serve the SPA shell
+**Decided by:** Claude, on the user reporting the wrong icon when saving the
+site to an iOS home screen.
+
+**Symptom:** adding DeckPal to the home screen produced the marketing hero
+banner instead of the app icon.
+
+**Cause:** iOS probes `/apple-touch-icon-precomposed.png` at the site root
+*before* it honours the `<link rel="apple-touch-icon">` tag. That file did not
+exist, and the SPA fallback rewrite (`/(.*) → /index.html`) answered it **200
+with the HTML shell** rather than 404. iOS cannot decode HTML as an image, so
+it abandoned the icon entirely and fell back to its last resort: a screenshot
+of the page. On the landing page that screenshot is the hero.
+
+Every asset-shaped miss behaved this way — `/nonexistent.png`, `/favicon-9.ico`
+and any sized apple-touch variant all returned 4,694 bytes of `text/html` with
+a 200. This is the same failure class as the image tier serving `index.html`
+for every card URL (2026-08-10 entry); it was fixed there for `/deckpal/images`
+specifically and left standing everywhere else.
+
+**Decision:** the SPA fallback no longer matches paths ending in a known asset
+extension, so a missing asset reaches Vercel's real 404. Extensions are listed
+explicitly rather than excluding "any path containing a dot", because real app
+routes contain dots — `/series/scarlet-violet/sv03.5` has to keep reaching the
+router. `apple-touch-icon-precomposed.png` is also emitted as a real file, so
+the probe succeeds outright rather than relying on a clean 404.
+
+**Implications:**
+- A missing asset is now a visible 404 instead of a silent HTML 200. Anything
+  that was quietly "working" by receiving the shell will now fail loudly, which
+  is the point.
+- Adding a new asset extension to the app means adding it to the exclusion list
+  in `vercel.json`, or its misses go back to serving HTML.
+- `scripts/gen-app-icons.mjs` no longer writes `favicon-*`: those belong to
+  `scripts/gen-favicon.mjs`. Both writing them meant whichever ran last won, and
+  running the app-icon script silently replaced the drawn pixel art with a
+  downscale of the render.
+- iOS never re-fetches the icon of an already-added home-screen shortcut. Fixing
+  this server-side does not repair an existing tile — it has to be removed and
+  re-added.
+
+## 2026-08-15 — One Sheet primitive; `animation-fill-mode: both` is banned on transforms
+**Decided by:** Claude, on the user's report that "none of the modals are
+working right" on mobile.
+
+**Decision:** Every overlay in the app renders through one primitive,
+`components/ui/Sheet.tsx` — a bottom sheet below `nav:`, a centred dialog above
+it. Callers pass content and an `onClose`; positioning, scroll-lock, focus,
+Escape and both animations belong to the primitive, not to the caller.
+
+**The three bugs this closes, all measured on a 375×667 viewport:**
+
+1. **`fill-mode: both` retained a transform, which re-parented every modal.**
+   `px-rise` (premium.css) animated `.app-content > *` and ended on
+   `transform: none` — but an *animated* transform resolves to an interpolated
+   matrix, and `both` retains the final keyframe forever, so every routed page
+   permanently carried `transform: matrix(1,0,0,1,0,0)`. Any transform other
+   than `none` makes an element the containing block for `position: fixed`
+   descendants, so the "fixed" scrim was sized to a 20,329px page instead of the
+   viewport and the card sheet opened at y≈18,579 — the user had to scroll
+   thousands of pixels to find it. **Rule: never `both` on a keyframe that
+   touches `transform`; use `backwards`.** The end state is the element's
+   natural style, so nothing is worth retaining.
+
+2. **`items-end` + `overflow-y: auto` on the scrim is not scrollable.** Flex
+   overflow past the START edge is unreachable — `scrollHeight` equals
+   `clientHeight`, so there is nothing to scroll to. The bug reporter's panel
+   was 750px in a 667px viewport at `top: -83` (and `-430` with the keyboard
+   open), putting its textarea permanently off-screen. The scrim no longer
+   scrolls at all: the panel is capped at `92dvh` and its BODY scrolls.
+
+3. **No scroll-lock on the shared Modal**, so the page drifted behind it.
+   Locked via body-pinning (iOS ignores `overflow: hidden`), ref-counted for
+   stacked sheets, exact scroll position restored on close.
+
+**Also fixed, found on the way:** `.bg-surface-tertiary.rounded-full` set
+`position: relative` at specificity (0,3,0), beating Tailwind's `.absolute`
+(0,1,0) and silently forcing those elements back into flow — it was displacing
+the card sheet's close button and the profile level badge. Now wrapped in
+`:where()` so decorative defaults lose to layout utilities.
+
+**Implications:**
+- New overlays use `Sheet`. `Modal` in ListModals.tsx is a thin compat wrapper.
+- Long-form sheets put actions in `footer`, which is pinned below the scroll
+  area and survives a short screen or an open keyboard.
+- `Sheet` portals to `document.body`, so a future transformed ancestor cannot
+  reintroduce bug 1 even if the CSS regresses.
+
+## 2026-08-13 — Top bar: the cover header is pinned to its own composited layer
+**Decided by:** agent, from a user report of the bar flickering during scroll.
+**Decision:** `.app-header` in `cover` mode carries `transform: translateZ(0)`,
+`will-change: backdrop-filter` and `backface-visibility: hidden`. **Do not remove them
+as redundant.**
+
+What was ruled out first, so this is not cargo cult:
+- **Not JS.** Nothing in AppShell listens to scroll; the only state is `collapsed` /
+  `drawerOpen` / route. The inline `<style>` block re-renders only when the sidebar
+  width changes.
+- **Not performance.** Measured a controlled A/B (`?topbar=cover` vs `?topbar=flat`),
+  synthesised wheel scroll, rAF frame intervals: warm, both modes sit at 8.3ms mean,
+  p95 ≈ 9ms, ZERO frames over 32ms, on both a static grid and the virtualised Pokédex.
+  The blur costs nothing. (An earlier reading of 23–24% long frames on /pokedex was a
+  COLD run — first image decodes plus Vite dep optimisation — and is not real; re-measure
+  warm before trusting any number from that page.)
+
+What is left is a compositor correctness artifact, not a cost one: a `position: fixed`
+element with a backdrop-filter must re-read its backdrop every frame the content behind
+it moves, and with no promotion hint the compositor may re-rasterise that snapshot
+against the scrolling layer, strobing between a fresh and a stale sample. The three
+declarations are the standard remedy. `translateZ` is safe here **only** because nothing
+inside the header is `position: fixed` — it would otherwise become their containing
+block; re-check that before adding fixed children to the header.
+
+NOT confirmed visually: headless Chromium rasterises in software, so the artifact does
+not reproduce there. `?topbar=flat` is the one-click A/B — if flat is smooth and cover is
+not, the backdrop-filter is confirmed as the cause, and the next lever is the 18px blur
+radius (large radii are the usual trigger), not the tint, which was measured into place.
+
+**Addendum — the flicker's dependable trigger is the overscroll bounce (Chrome/macOS).**
+User: it happens on a set page's card list, most reliably when the scroll hits the very
+top or bottom and rubber-bands, and otherwise on fast flicks. Chrome implements the
+elastic bounce by translating the SCROLLING LAYER past its bounds in the compositor; the
+cover header is a fixed element sampling that layer through a backdrop-filter, and the
+backdrop snapshot is mishandled while the layer is displaced. Hence
+`overscroll-behavior-y: none` on the root and body, scoped to
+`[data-skin='premium'][data-topbar='cover']` — it removes the trigger outright rather
+than mitigating it, costs nothing visually, and leaves `flat` with the native bounce.
+Verified: cover → `overscrollBehaviorY: none` + promoted header, flat → `auto` + no
+promotion, header rect byte-identical in both.
+
+If it survives that, the next lever is the **blur radius** (18px), not the tint. Large
+radii are the usual trigger for stale-tile artifacts, and the radius is a spatial filter
+— it barely moves the bar's average value, so the measured tint tuning survives a
+reduction to ~12px. That change is the user's call, since they set 18 deliberately.
+
+## 2026-08-12 — Interface tuning pass from the 2026-08-12 screen recording
+**Decided by:** user (screen recording + narration, `~/Movies/CursorCaptures/capture-20260812-185915`).
+**Decision:** a named list of interface corrections, applied on `design-system`.
+
+- **Set header**: no art/gradient wash — it sits on the page surface like everything
+  else. Row 1 is set identity left + actions right; row 2 gives the collected/level
+  progress the full width. Logo enlarged (103→132px).
+- **Back control**: no longer a raised pill. `theme.css .back-plate` — face is the page
+  surface, pressed in by a dark top inner edge and a lit bottom edge, shaped as a
+  left-pointing plate (bevel via clip-path, tip blunted ~4px, other corners radius-sm).
+  All seven call sites already route through `BackPill`, so this was one edit.
+- **Tabs**: the underline variant padded only its bottom, so under the premium skin —
+  which turns the active tab into a raised tile whose box IS that padding — the label sat
+  jammed against the tile's top edge. Padding is now symmetric.
+- **Card modal**: the deck-scoped panel became a leading **tab** ("In this deck") instead
+  of a block stacked above the card body, which had repeated the art and the name/set line
+  the body renders inches below. Hero image is `sticky` on the two-column layout; the
+  scroll container's top edge is masked with a fade whose distance MATCHES its top padding,
+  so nothing dims until it actually leaves (no scroll listener needed).
+- **Insights**: labels inside the change-tinted panel take `--color-change-positive-label`
+  / `--color-change-negative-label` (emerald-200 / red-200) — grey on the green wash read
+  as dirt.
+- **Pokédex**: the completion bar routes through the `Progress` primitive, so its track is
+  the recessed `--color-track-subtle` like every other bar rather than a raised light rail.
+- **Series set rows**: the logo is a full-bleed section (card's radius on the left, square
+  right edge, own gradient), the set code badge shares the title line, and the progress bar
+  runs the full remaining width instead of being capped at 120px.
+- **Collapsed nav rail**: the mark and the expand control share one centred cell and
+  cross-fade on hover/focus. Previously the chevron sat beside the mark and shoved it off
+  the rail's centre line, out of alignment with the nav icons below.
+- **Deck history diff**: brand primary for additions, secondary (rose) for removals, in the
+  UI face with `tabular-nums` — not status green/red in monospace. The W/L record keeps its
+  status colours; that one IS a win/loss statement.
+
+**Root cause found while doing this — one skin rule, five symptoms.**
+`premium.css` set `position: relative` on `.bg-action-primary`, `.bg-action-brand`,
+`.btn-fill-*` and `.bg-surface-tertiary.rounded-full` to host its `::after` sheen. Those
+selectors are keyed on utility classes and this file is UNLAYERED, while Tailwind's
+utilities live in `@layer utilities` — so it beat `.absolute` on any element wearing both,
+silently dropping it back into normal flow. That is what caused, and is now fixed by
+guarding the declaration with `:not([class*='absolute'])` (substring, so `nav:absolute` and
+`focus:absolute` opt out too):
+- the Profile photo vanishing — its disc is `absolute … rounded-full bg-surface-tertiary`,
+  so it collapsed to 0px tall, taking the image and the fallback glyph with it;
+- the level badge and camera button stranded below the ring instead of overlaid on it;
+- the card modal's close button appearing centred — it is coded `absolute right-[10px]`
+  inside a `justify-center` flex header, so going static let the flex centre it. The user
+  read this as a design flaw ("it's in the center and I don't like it"); it was this bug;
+- the Pokédex `LVL n` tile badges and CardTile quantity badges leaving their corners.
+`position: relative` only ever existed to give a STATIC element a containing block; an
+already-positioned element has one and must not be overridden. **Keep the guard.**
+
+**Design-system ledger:** `routes/design/pending.ts` listed C6–C13 as outstanding when all
+eight had in fact landed and been adopted (verified per call site), and `completionStats()`
+hardcoded `done = 5` against a denominator of only the unfinished items — hence the
+nonsensical "5/8" badge. Entries now carry a `status` and stay in the file, so the tab is a
+ledger of what the system covers and the meter is derived: **13/13**. Three of the four
+off-theme values are promoted; the spacing scale stays explicitly `out-of-scope` (plan §8.2)
+rather than posing as debt in progress.
+
+**Deferred, needs its own branch:** deck records scoped to VARIANT rather than card. The
+user's stated requirement is that "2 Normal + 1 Reverse Holofoil" be two deck entries and
+that the modal's tab show exactly the variants present. `deck_card` is keyed
+`PRIMARY KEY (deck_id, card_id)` with an explicit "deck lists are variant-agnostic" comment;
+`owned` already SUMs across all variants and `price` is a `LATERAL … is_primary LIMIT 1`
+estimate. Reaching the user's model is a migration + backfill, the version-snapshot format
+(and the History diff that reads it), five `deck_card` write sites, PTCG-Live/PDF/mass-entry
+export aggregation, the MCP deck tools, and a variant picker in the add-card flow — see
+`roadmap/plans/variant-scoped-decks.md`. The new tab already renders its entries as a LIST
+for this reason, so the migration supplies more rows rather than reshaping the component.
+
+**Follow-up, same day — the back plate was rebuilt.** The first attempt used
+`clip-path` for the bevel and inset box-shadows for the stamp. The user rejected it:
+the shadow "cuts off the shadow on the corners", "doesn't follow that curvature",
+"shows up just on that left side", and "makes the tip feel square instead of rounded".
+All correct, and all the same cause — an inset shadow is painted in the border box and
+clipped afterwards, so along a clipped bevel it does not exist. Splitting it into a
+rounded box plus a nose SVG failed too: two shapes have two outlines, so the edge bands
+either seam at the junction or, on a 12×28 nose, a band heavy enough to match the body
+floods the triangle solid.
+
+The shipped build is ONE measured SVG path for the whole silhouette (rounded point,
+rounded shoulders, rounded right corners), with the stamp drawn as two copies of that
+same path nudged ±y and clipped back inside it. Width comes from a ResizeObserver, not
+`preserveAspectRatio="none"` — stretching a viewBox would make the point shallower on
+long labels and turn the corner arcs into ellipses. The face is `transparent`: the
+surface shows through, texture included, which is what "the same colour as the surface"
+actually means and what a solid fill could not deliver once the skin began painting a
+textured background.
+
+## 2026-08-23 — Deck-E: `escort`, a macro tool, because the barrier was construction cost
+**Decided by:** Claude, on evidence, after an adversarial consult (Fable).
+**Decision:** Add an `escort({ seriesSlug, setId?, opener? })` tool alongside
+`journey`. It carries no steps and names no landmark; the browser expands it
+into journey steps (`apps/web/src/character/host/escortPlan.ts`) and runs them
+on the existing sequencer. `journey` stays for walks the macro cannot express.
+
+**Why.** Asked "help me find Pitch Black", Deck-E described the destination
+instead of going there in 8 of 10 measured turns, ending `finishReason: "stop"`
+with an empty `toolCalls` array. Every prompt lever tried against it measured at
+roughly nothing — including the exact template that had moved writes from 0/20
+to 9/20.
+
+The control group is inside our own system and it settles the cause:
+
+| tool | argument | measured |
+|---|---|---|
+| `goTo` | one route string | 100% nav (`models.ts:159`) |
+| `express` | a flat array | called routinely |
+| `journey` | a compiled multi-step program | skipped 8/10 |
+
+Same model, same prompt, same turn. **The barrier is not "may I" but "can I".**
+Prompt emphasis lowers reluctance; it cannot lower construction cost — which is
+why the write-approval doctrine worked there and did nothing here.
+
+And the construction was never necessary. `journey.ts`'s own header states it:
+*"the selectors are constructible from ids the data tools return BEFORE anything
+moves."* That file argues for one-plan-not-four-turns by proving the path is
+deterministic, then hands the deterministic compilation to the model anyway.
+
+**Implications:**
+- The model's burden for an escort drops to `goTo`'s difficulty class — two ids
+  `search_cards` already returned.
+- `escort` has no server `execute`, so it is a `CLIENT_TOOL`; the structural
+  test in `tools.test.ts` enforces that pairing.
+- `deckpal-web` does not depend on `deckpal-api`, so the two halves meet on a
+  literal: `escort.test.ts` asserts the real `journeySchema` accepts the expanded
+  plan, and `escortPlan.test.ts` asserts the builder produces it. Verified
+  failable — breaking the builder three ways fails five tests.
+- Two defects fixed in the same commit: `goTo` claimed "TAKEN **or SHOWN**",
+  colliding with `journey`'s "SHOWN the way" on this exact query (contested
+  selection is a documented cause of calling *neither*, and the data agrees — 2
+  journeys, 0 goTo-only); and the prompt instructed `say` to come *before* the
+  move it belongs to, canonising a prose prefix that suppresses the tool call.
+- **Unmeasured.** The QA meter was exhausted when this was written. It is
+  reasoned, typechecked and unit-tested, not yet demonstrated to move the 2/10.
+  `roadmap/plans/decke-experience-pass/ESCORT-PLAN.md` holds the experiment.
+
+## 2026-08-23 — C21: the thinking beat fires on real events, and never on failure
+**Decided by:** Claude, resolving C21 + OR3.
+**Decision:** `character/host/thinkingBeat.ts` decides, as a pure function,
+whether a tool chip earns a brief `once` state change. It fires on a call that
+FINISHED (`ok`) and on a progress note that LANDED — the owner's *"little
+responses in between"* — rate-limited to one per 4s, and never under reduced
+motion.
+
+**Why.** C21: *"he's just kind of stuck in this one thing … he can kind of show
+a different emotion for a sec and then go back to thinking."* The brief filed it
+as blocked on there being no tool-boundary hook. C20 shipped one — the single
+chip writer every real tool event passes through — so the hook exists and this
+is the orchestration the brief said was missing. It hangs on that writer rather
+than a timer because a timer would fire while nothing was happening, which is
+the fabricated status surface X2 forbids.
+
+**Implications:**
+- **No beat on `error` or `partial`.** Crolic et al., *Journal of Marketing*
+  86(1) 2022: anthropomorphic warmth aimed at someone whose thing just broke
+  measurably lowers satisfaction, with no offsetting gain on anyone else. The
+  failure row is already loud and auto-expanded by design (D2); a character
+  flourish beside it competes with the one row that has to be read. **When
+  something breaks, he goes plain.**
+- `nod_yes`, not `happy`: punctuation, not a claim about a result nobody has
+  read yet. Distinct from the `curious` beat that marks the answer ARRIVING
+  (OR3, `useDeckeChat.ts`), so the two moments do not blur into one gesture.
+- The allow-list line IS the rule. An earlier draft had a separate
+  `error || partial` guard that was **unreachable**, and it was caught only by
+  mutating the code and noticing the failure test did not go red.
+- **OR3/C54 was already shipped** and `COVERAGE.md` recorded it as NOT SHIPPED —
+  the audit predates the commit.
+
+## 2026-08-23 — Deck-E can be turned off, and the setting is remembered
+**Decided by:** Claude, on measured evidence.
+**Decision:** A per-device `localStorage` preference (`character/deckePreference.ts`)
+hides Deck-E entirely. `DeckeHost` returns null before the canvas, the launcher
+and every effect that reaches for the runtime, so hiding him also stops him
+costing anything. Restored from a labelled control in Profile.
+
+**Why.** He could not be removed. There was no dismissal anywhere — the launcher
+mounted on every signed-in page and its only control opened him. That is the
+shape of the best-documented assistant backlash on record: Snapchat pinned My AI
+with no way to remove it and went **3.05 → 1.67** stars, one-star share **35% →
+75%**, review volume 5×. The complaint analysis is unambiguous that the anger was
+about being **pinned and unremovable**, not about answer quality — so Deck-E
+being good is not protection.
+
+**Implications:**
+- Per-device, not per-account, and the UI says so. It is a display preference
+  about one screen, it must resolve before any request does, and making it an
+  account column would need a migration, an API and a sync path.
+- **Every storage access is wrapped.** Reading `localStorage` *throws* in a
+  browser set to block site data; an unwrapped read would take the character
+  host down on exactly the privacy-conscious setup most likely to want him gone.
+  On a throw he is SHOWN — a reader who cannot persist a preference has not
+  asked for anything.
+- A same-tab custom event is dispatched alongside `storage`, which fires only in
+  other tabs; without it the control would appear to do nothing until a reload.
+- Still open: a one-click dismissal from his own panel. The settings toggle is
+  the reliable path; the direct one belongs beside the panel's ✕.
+
+## 2026-08-23 — The ad-hoc screen shows a sample, and the transcript announces shape not content
+**Decided by:** Claude, resolving C40 (first bullet) and D13's live region.
+**Decision:** `screenCompact.ts` cuts a large screen to 4 blocks / 6 cards with
+an accessible expand control and a truthful `Showing N of M`. `DeckeChat` gains
+one always-mounted `sr-only` live region that fires **once per turn boundary**
+with the reply's SHAPE ("Deck-E replied, with 2 panels"), never its content.
+
+**Why.** C40: *"he could present that ad hoc screen first as a little widget
+inline chat with some actual visuals."* `MAX_BLOCKS = 12` caps authoring, not
+display, so a full-budget panel is an order of magnitude larger than what a
+phone shows.
+
+**Implications:**
+- **Cut at block and card boundaries, not a max-height fade**, despite the brief
+  naming the fade. A clip feathers through the middle of a card or a table row;
+  cutting at boundaries means everything drawn is drawn whole and the number
+  says what is missing.
+- **`N of M` excludes cards no amount of pressing expand can reveal** — the
+  renderer refuses a group inside a group, so counting those would be a promise
+  the panel cannot keep.
+- The grid slices ids BEFORE `useCardArt`, so a compact panel does not fetch
+  thumbnails it will not draw.
+- **`aria-live` on the message list is the obvious repair and is worse than the
+  defect** — the list is rewritten per token, so a long answer would arrive as
+  hundreds of overlapping fragments. Hence the turn boundary. It says nothing
+  about tool failures or thinking, because `ToolRow` and `ThinkingRow` own live
+  regions already and announcing twice rebuilds the double-announcement bug this
+  branch fixed.
+- Openers rotate on **times-shown, not times-declined**: deciding when a chip
+  counts as declined is a guess about intent, and times-shown is a fact.
+
+## 2026-08-23 — A navigation no longer forces the far-plane round trip (C35)
+**Decided by:** Claude, from a measurement.
+**Decision:** `travelAfterRoute` asks `viaBackground()` instead of hard-coding
+`via: 'background'`. A destination genuinely across the new page still gets the
+round trip; a near one goes straight there. The observer also waits for a quiet
+window before launching, re-resolving the target, rather than firing on the
+first mutation.
+
+**Why.** Measured at the shipped desktop framing, same destination:
+
+| route | duration | peak tilt |
+|---|---|---|
+| forced `via: 'background'` (2 legs, 29.7 + 29.0 units) | **2271 ms** | 31.7° / 30.6°, past 20° for 610 ms |
+| straight there (1 leg, 8.5 units) | **836 ms** | 28.5° |
+
+The far-plane round trip is what makes him shrink away and swell back to full
+size mid-screen — C35's *"it kind of just became big"*. The first mutation after
+a route change is usually the skeleton, which is why he was launching at a
+loading spinner and re-aiming.
+
+**Implications:**
+- This REVERSES a shipped decision; the old comment argued the round trip was
+  always right. It was right about what the round trip reads as, and wrong that
+  every navigation earns it.
+- `viaBackground` now measures from HIM (`screenRect()`) rather than from the
+  viewport centre, falling back to the centre when his position is unresolved —
+  which reproduces the old answer exactly.
+- **D8 is confirmed still present and is NOT fixed by this.** Close/reopen go
+  through `returnHome()`/`flyTo()` in the host, never through `runUiTool`, so no
+  threshold here could ever have dissolved it — the brief's theory that it might
+  have was wrong about the code path.
+
+## 2026-08-24 — The animation pass: presence gets one authority, and every exit exists
+**Decided by:** Claude, executing the owner's 2026-08-23 recorded review (62
+frame annotations + narration; recon brief in the capture directory), which
+opened with "the animation is so bad that it would be better if the whole
+feature just didn't exist at all."
+
+**Decision:** The 2026-08-20 entry deferred "WHAT IS ON SCREEN has three
+authorities that can disagree" as "the right next change." This is that change,
+plus the exits nothing ever had:
+
+1. **Presence has one authority.** `DeckeHost`'s single choreography effect
+   (deps `[chatOpen, live, wide, travelling]`) replayed the FULL entrance on
+   any dependency flip — the measured uncommanded "hiccup" (land-centre → cut →
+   regrow at launcher), and the close-path double-launch. Replaced by a
+   presence machine (`presenceRef`, edge-triggered on `[chatOpen, live]`) plus
+   a separate re-park effect (`wide`/`travelling` changes measure + park, never
+   re-enter).
+2. **Tool navigation is exempt from the route-watcher tidy-up** via a
+   consume-once expected-pathname token set in the navigate callback
+   (`toolNavRef`). Bare `goTo` — confirmed from the recording's own tool chips
+   as the trigger of every route-change churn — no longer stomps `travelling`
+   mid-hop. A person's own navigation still tidies, which is the case the
+   watcher was written for. The ring is still cleared on every route change.
+3. **Exits exist, everywhere.** Engine: `flyTo({scaleTo})` drives the entrance
+   scale from the flight's OWN progress (eased into the destination), so
+   "gone" and "landed" are the same frame by construction — the close is now a
+   dive into the launcher chip. Panel: a real animate-out (`data-closing`,
+   `decke-chat-out`, falling-edge watcher — closes from `seeYouOut` too, not
+   just clicks). Bubble: read-time auto-dismiss with an animate-away. Entry
+   tween gained a direction (`playEntry({to})`).
+4. **The dolly re-solves the station.** `DeckE.setCharacterHeight` (public)
+   wraps `Stage.setCharacterHeight` + unpin + `stationDirty` — the "measure,
+   THEN move" invariant call sites hand-ordered is the engine's own now. The
+   host additionally HOLDS measure during the exit (`holdMeasureRef`), because
+   the close flips the keep-out band and the ResizeObserver re-dollied
+   mid-dive — the measured 260 → 452 px balloon.
+5. **Presenting rests small.** `uiTools` destinations (`flyTo`,
+   `travelAfterRoute`) park at `depth: 'background'` — the owner's own
+   BACKGROUND_SCALE system, which had only ever been a mid-flight waypoint.
+   The engine already kept park/keep-out/screenRect/beacon consistent at that
+   depth; only the call sites were hard-coded 'foreground'.
+6. **A presentation ends itself.** Bubble read-timer (2.6 s + 45 ms/char,
+   clamped 4–10 s) → bubble animates away → `seeYouOut` → dive → farewell.
+   The farewell line is picked at close (the no-repeat rule needs the click)
+   but SHOWN at arrival, anchored to the launcher chip's rect; no chip, no
+   line (the old null fallback was the top-left corner). The turn-boundary
+   arrival-close now yields to a live presentation (flying/highlighting) so it
+   cannot cut the bubble off unread.
+7. **Aborted flights report themselves.** `onArrive` fires with
+   `aborted: true` when a flight is replaced (`flyTo`/`returnHome`), instead
+   of being silently overwritten — the mechanism that used to eat `tuck()`.
+8. **Concurrent entrance.** Grow starts frame zero with the panel's own
+   entrance; the hop launches when his MARK's rect actually settles (a 90 ms
+   poll with an on-screen requirement, floor 240 ms, cap 2.4 s) and overlaps
+   the grow's tail. Not a fixed wait: probed on a cold mobile load, the glb
+   parse stalls the sheet's entrance mid-translate, so a timer fires while
+   the park box reads at y≈1044 of a 664 px viewport — stable AND wrong —
+   and he flew off the bottom of the screen. `park()` additionally refuses
+   any landmark that is not inside the viewport and takes the fraction
+   fallback (the composer watch re-parks him once the real mark settles).
+   Measured before the pass: 1.30 s tap-to-landed with 0.43 s dead air and a
+   0.27 s static scale-up. The README's sequential recipe was updated with
+   it — it documented the old design, and an agent reading it would have
+   "fixed" the concurrency back out.
+8b. **The lean law is budgeted across layers (D8 closed).** Apparent tilt =
+   root rotation (`LEAD_*`) PLUS the `bend`/`lean` curl morphs (18°/15°
+   full-scale). The old numbers (LEAD_MAX 34, curve clamp 0.72) stacked to
+   ~46-58 apparent degrees on long legs — the judge read a frame as "nearly
+   upside-down as it falls". Now LEAD_MAX 12, curve clamp 0.35: a worst-phase
+   stack under ~20°. `hopProfile.test.ts`'s "D8 is still open" measurement is
+   inverted into a gate (4° < peak ≤ 18°), per its own instructions.
+9. **Placement.** Mobile chat park gained `facing: -1` (the desktop fix from
+   2026-08-23 never reached the mobile call site three lines above it). The
+   phone park box now stands him just ABOVE the composer, measured live from
+   the composer's top. Docked travelling bar restyled to the composer's tokens
+   (was `surface-raised`/`text-muted`, measured 1.3–1.4:1 contrast). Bubble
+   placement now scores against HIS silhouette as well as the highlight, is
+   height-capped at 38vh, and animates in/out. Minimising no longer remounts
+   the panel (single element tree, CSS-driven), so no more `sheet-scrim-in`
+   replay.
+9b. **Two invisibility bugs, caught by screenshotting the frame the DOM said
+   the words were on screen.** (1) The bubble/farewell pop-in latched a
+   "played once" ref before scheduling its rAF; StrictMode's dev
+   mount-cleanup-mount cancelled the rAF and the latched ref skipped the
+   reschedule, so `entered` never flipped and both rendered at opacity 0 for
+   their whole lives — in dev, which is what the owner runs. "Once per
+   mount" is the `key`'s job; the refs are gone. (2) A `fixed` element's
+   auto width shrink-wraps against the viewport edge BEFORE its transform,
+   so the corner-anchored farewell collapsed to a one-word column, then
+   clipped. `w-max` plus right-edge anchoring (the chip lives in a corner;
+   the label's right edge sits on the chip's) fixed it; the bubble got
+   `w-max` for the same hazard.
+10. **Prompt policy** (`apps/api/src/decke/prompt.ts`): presenting = small in
+    the background until dismissed; any turn that moved him ends in 1–2 short
+    lines (the bubble renders the ordinary reply, not just journey `say`);
+    after `goTo` the chat closes itself at turn end; "show me" for
+    escort-unreachable destinations means a hand-authored `journey`, never a
+    bare `goTo` to an index.
+
+**Why:** Four root causes (overloaded `travelling` + effect dependency; camera
+dolly with no station re-solve; no exit animation on any surface; background
+depth with no resting state) accounted for essentially every annotated frame.
+Each was fixed at its mechanism, not its symptom, per the recon's warning that
+fixing the six `travelling` symptoms individually would produce a seventh.
+
+**Implications:**
+- **A deliberate conflict with 2026-08-23's "placement beside the composer":**
+  that entry chose overlap ("that overlap is the point"); the owner's
+  recording, made the same evening, asks for "just above the input" four
+  times. The recording is the newer signal and was implemented. If the raised
+  box reads wrong, the knob is the park box's offset in `DeckeChat.tsx`.
+- `arrived` callbacks now receive `(aborted: boolean)`; ring/`then` are
+  skipped on aborts. Callers must not do arrival work on `aborted === true`.
+- `entryScaleAt(u, from, to)` gained a third parameter (default 1 — every
+  existing caller unchanged).
+- The visual harness gained a `chat-exit` scene whose `assert` pins the dive
+  ("never disappears abruptly at full size… never grows during the trip").
+  When judging video scenes, pass `--frames` matching the scene's own value —
+  the judge's 9-frame default undersamples the ~325 ms grow and produces
+  false FAILs (verified live).
+- New unit pins: `exit.test.ts` (scaleTo ride, abort honesty, reversed entry
+  tween); bubble non-overlap-with-him cases; a farewell render test.
+- The gray-void question from the recon (§8.1, chat-close racing destination
+  paint) is MITIGATED by the animated close + him staying visible, not
+  root-caused. If it reappears, it needs a runtime trace of the destination
+  route's loading UI.
+
+## 2026-08-24 — Round two: the card spotlight, the snap legs, and the strand that survived round one
+**Decided by:** Claude, from the owner's live test of round one ("Wow, it is much
+better" — and then a card-navigation request that stranded him parked beside a
+card for the life of the page).
+
+**Decision:**
+
+1. **A card tile on a set page is addressable now** — the "card spotlight."
+   The system prompt used to say the floor out loud: the grid is
+   window-virtualized, only visible tiles exist, so waiting for one never
+   finished — which is why "take me to the illustration rare" got improvised
+   highlight-and-wait instead of the choreography the owner specced ("bring up
+   the set page … then scrolled down the page for me to the specific card …
+   so it looks like he's flying down the page to the card"). The wait is a
+   REQUEST now: `travelAfterRoute`, waiting on the strict one-spelling form
+   `[data-decke-card="<cardId>"]` (allowlisted as exactly that shape and
+   nothing looser), dispatches a `decke:reveal` window event every 400 ms; the
+   set page listens, smooth-scrolls its virtualizer to the card (dedupe by
+   identity, already-centred check, remembered across the not-loaded gap),
+   the tile mounts, and the ordinary settle + `flyTo(scrollWith)` carries him
+   to it. Tiles are flyTo/highlight targets, never clickable. Proven live
+   end-to-end through the real `runUiTool` against the dev server, including
+   the cold-navigation race (the listener mounts AFTER the first ask; the
+   re-ask lands) and the polite 6 s failure for a nonexistent id. The prompt's
+   addressability paragraph was rewritten into the recipe, and
+   `prompt.test.ts`'s floor pin flipped to pin the new truth.
+2. **The chat legs are snap legs.** `FlyOptions.rate` (playback-only, scales
+   the solved track's duration and can touch nothing else — pinned by a test
+   that proves same tilt, half time) with `SNAP_RATE = 2` on exactly the
+   chip→mark entrance hop and the mark→chip exit dive. Measured live off
+   `getState().flying`: entrance 518 ms, dive 432 ms, against ~1000/940+ at
+   the old pace; the mid-session correction hop stays ordinary (321 ms leg
+   observed untouched). Owner: "twice as fast … nice and snappy."
+3. **The strand is fixed at both ends.** `onTravel` now fires on EVERY leg
+   that moves him (the once-per-turn guard meant a mid-turn tidy — the reader
+   navigating themselves — left later legs unable to re-mark him as out: no
+   bubble, no read-timer, no retirement; "he never left. He just stayed
+   parked"). And a WORDLESS presentation retires on its own shorter clock
+   (`SILENT_RETIRE_MS`) — the read-timer used to key on the bubble having
+   text, so highlight-and-say-nothing parked him forever.
+4. `toolNavRef` stores only the pathname half of a tool navigation — a `goTo`
+   may carry a query now, and the watcher compares against `pathname`, which
+   never does.
+
+**Implications:**
+- "He was static when I scrolled" is understood and BOUNDED, not eliminated: a
+  tile virtualized out of the DOM stops re-solving his station (grid overscan
+  keeps ~1350 px of margin mounted), and the auto-retire now guarantees he
+  leaves shortly after; perfect element-tracking through virtualization is
+  deliberately not attempted.
+- BinderView paginates rather than scrolls, so a spotlight into another binder
+  page still fails politely at the cap; TableView rows carry the attribute.
+- While the chat sheet is open the app scroll-locks the body, so no reveal can
+  scroll the page in that state — irrelevant to the real flow (he dismisses
+  the sheet before going out), recorded for whoever wants sheet-up reveals.
+- New pins: the one-spelling allowlist (+8 refusals), the reveal-seam
+  contract, an addressable-card audit tripwire, the rate playback pin.
+
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-24_
