@@ -95,6 +95,49 @@ All read from the npm registry on **2026-07-24** **[measured]**.
 | `@tanstack/react-query-persist-client` | 5.101.4 | 3.0 KB | Offline hydration (§B.4) |
 | `idb-keyval` | 6.3.0 (2026-07-08) | ~1 KB | IndexedDB persister backing store |
 
+#### "Lazy" is a property of the OUTPUT, not of the import **[measured 2026-08-24, issue #75]**
+
+A dynamic `import()` in the source does not guarantee a chunk stays off the
+critical path, and for six months it did not. `index.html` shipped
+
+```html
+<link rel="modulepreload" crossorigin href="/assets/Decke-runtime-<hash>.js">
+```
+
+— 1.2 MB, **361 KB gzip**, of three.js and the character runtime, fetched at high
+priority ahead of first paint by every visitor, including signed-out ones who
+cannot open the feature at all.
+
+The mechanism is the part to remember: **a Rolldown `advancedChunks` group
+absorbs the DEPENDENCIES of the modules its `test` matches**, not only the
+matches. `character/decke/cardSource.ts` imports `lib/api.ts`, so the character
+group swallowed `lib/api.ts`, `lib/supabase.ts`, `lib/landingRoute.ts` and
+`lib/returningVisitor.ts` — modules the entry reaches from ~50 places. That gave
+the entry chunk a *static* import of the character chunk, and Vite then did the
+correct thing for a static entry dependency and preloaded it.
+
+Measured on production, cold client at 1.6 Mbps / 150 ms RTT / 4x CPU: **6.3 s**
+to first content, against **0.3 s** warm. The reported symptom was "a blank gray
+screen that wouldn't load for a while" — the gray was `body`'s own background,
+painted while `#root` sat empty.
+
+Two rules came out of it:
+
+1. **Claim shared modules into a higher-priority group** so a heavy group cannot
+   absorb them (`app-lib`: `src/lib/**` and `src/character/*.ts`). Do NOT widen
+   this to "everything except the heavy directory" — that absorbs three.js as a
+   dependency and emits one 2.3 MB chunk that is both precached *and* preloaded,
+   strictly worse than the bug.
+2. **Enumerate the doors.** `check-precache.mjs` gate ONE had guarded the service
+   worker's precache by CONTENT (not by name, because names are fragile) and was
+   working perfectly. The payload used `index.html` instead. Gate THREE now fails
+   the build if anything the document references directly contains three.js.
+
+Corollary for the budgets in §B.5: a passing build is not a fast one. The entry
+chunk was inside its own size budget the whole time; what was over budget was the
+*critical path*, which is the entry plus everything the document preloads
+alongside it. Budget the path, not the chunk.
+
 ### Explicitly rejected
 
 | Package | Version | Why rejected |
@@ -781,6 +824,15 @@ scanner, stream tools, profile insights. `defaultPreload: 'intent'` on the route
 them on hover/touch **[verified: RouterOptions]**, so the split costs nothing perceptible.
 
 Enforce with a Rolldown output-size assertion in CI, not a human eyeballing `dist/`.
+
+**Measured critical path, 2026-08-24 (issue #75):** before the fix ~**597 KB
+gzip** (entry 214 + `Decke-runtime` 361 + CardImage 19 + jsx-runtime 3), after
+~**294 KB gzip** (entry 210 + `app-lib` 67.5 + CardImage 16 + jsx-runtime 0.6).
+Still over the 250 KB hard-fail line above, and honestly so: that budget was
+written for the entry chunk alone and nothing has ever enforced it. The next
+piece of work here is a CI assertion on the sum of everything `index.html`
+references, not on any single file — `check-precache.mjs` gate THREE already
+walks exactly that list and only checks it for three.js today.
 
 ### LCP — target **≤ 1.2 s** p75, hard fail **2.0 s**
 
@@ -1481,4 +1533,4 @@ visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-24_
