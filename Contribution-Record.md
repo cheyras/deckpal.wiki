@@ -123,5 +123,6 @@ six runs, checked both panels in a real browser at 390px and desktop, and
 documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-08-24 | Claude Fable 5 | @cheyras | The Deck-E animation pass (PR #81), both rounds: presence state machine, exits everywhere, dolly-station coupling, background resting depth, lean law (D8 closed), card spotlight for virtualized tiles, 2x snap chat legs, strand fixes; verified by 576 web + 237 api tests and the visual harness with vision-judge + pixel measurement |
+| 2026-08-24 | Claude Opus 5 | @cheyras | Fixed Deck-E's mobile chat placement (PR #82): `composerTop` was measured against the viewport while the panel sat at `translateY(100%)` under its `backwards` entrance fill, latching to -670 and putting the park box off-screen — which both dropped him to the old low corner and disabled the transcript's right-edge clearing. Measured against the panel instead; `reflow` gains `composerTop`; the composer's left gutter deleted. Verified by WebGL colour-buffer measurement at 375x812, 576 web + 52 api tests |
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-24_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-24_
