@@ -11102,8 +11102,12 @@ candidate is **pokemontcg.io**. Everything is written up in
 `image-slots.md`, `API.md` and `README.md` were all corrected so the next agent
 does not reach for a retired source.
 
-**Not deployed by this session.** The code changes are committed-ready but only
-take effect on a deploy, which is the maintainer's call (B9). The warm is data
-and is already live.
+**Deployed 2026-08-26**, at the owner's explicit instruction, via PR #112
+(squash-merged to `main` after all six checks went green — CI, CodeQL, Vercel and
+the owner auto-approval). Verified on the live site afterwards rather than
+assumed: `/series`, `sv03.5`, `me01` and `/pokedex` now serve **0 redirects and 0
+placeholders**, against 89-320 image requests per page that were **100% 302s**
+before; every tile loads at both DPR 1 and DPR 2 (66 direct object requests, 0
+proxy hops). The warm is data and was already live ahead of the deploy.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
