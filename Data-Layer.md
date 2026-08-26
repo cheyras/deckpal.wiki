@@ -863,10 +863,27 @@ about 40 minutes each. Run it after every catalog import and set release.
 art at any source TCGdex serves — trainer kits (`tk-*`), e-card sets, and some
 promos. Those answer the placeholder honestly.
 
-**pkmn.gg is ruled out as a source** (owner's decision, 2026-08-26, on legal
-grounds). `warm:pkmn` therefore is NOT the route for this residue, and should not
-be reached for on the next gap either; a replacement source needs researching and
-its licensing posture approving first.
+**Two sources are ruled out, and the replacement search is finished.** pkmn.gg —
+owner's decision, 2026-08-26, on legal grounds; `warm:pkmn` is retired and must
+not be run. **TCGplayer images too**: their Terms forbid collecting content from
+the Site by automated means other than through API access, the API Terms bar
+redistributing content to end users, and new API access is not being granted —
+so there is no compliant route, not merely an unattractive one.
+
+The full evaluation is `research/CARD-ART-SOURCES.md` in the repo, with the
+per-card residue committed alongside it as `research/card-art-residue.json`.
+Headline: the only approved-shaped candidate left is **pokemontcg.io** (public,
+unauthenticated, 600×825 or better — an exact match for the `high` tier), and it
+covers **88 of the 592**. It has no middle tier: it either has a card well or not
+at all. That leaves **504 cards (2.4% of the catalog) with no approved source**,
+concentrated in the XY/HS/DP/SM trainer kits, `mfb`, and the tail of
+`cel25cc`/`ecard2` that it numbers differently.
+
+Worth recording because it is the reusable lesson: TCGdex, pokemontcg.io,
+TCGplayer *and* Pokémon's own asset host all lack usable scans of the same
+trainer kits. Four independent catalogs converging on one gap is evidence the
+scans are not publicly available, rather than evidence that nobody looked hard
+enough. The residue is documented, not chased.
 
 ### 5.4 WebP vs AVIF re-encode — measured, and the answer is no
 

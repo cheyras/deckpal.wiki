@@ -11082,10 +11082,25 @@ page 74 → **0 proxy hops**, and `/pokedex` sprites **2/100 → 99/99** loaded.
 placeholder, which is the correct answer until a source exists.
 
 **pkmn.gg is ruled out as a source** (owner's decision, 2026-08-26, on legal
-grounds), which retires `warm:pkmn` as the answer for this residue and for
-future gaps. A replacement third-party source has to be found and its licensing
-posture approved before anything is fetched — see the `add-tcg` skill's
-definition of done, which requires exactly that note.
+grounds), which retires `warm:pkmn` for this residue and for future gaps.
+
+**Follow-up the same day — the replacement search is finished, and TCGplayer is
+ruled out too.** Researched at the owner's request. Its Terms forbid collecting
+content from the Site by automated means *other than through API access*; the API
+Terms bar redistributing "TCG Content" or making it available to end users; and
+TCGplayer is not granting new API access, so the compliant channel cannot be
+obtained by asking. Caveat recorded honestly: both help-centre pages answer HTTP
+403 to automated fetching, so this rests on search summaries and the developer
+docs rather than the primary text — and deliberately so, since scraping past that
+403 to read a document about not scraping would be the very conduct at issue.
+
+That finding is expensive and the note says so: it moves the closable gap from
+415 cards to **88** and the documented residue from 177 to **504**. The surviving
+candidate is **pokemontcg.io**. Everything is written up in
+`research/CARD-ART-SOURCES.md` with the per-card residue in
+`research/card-art-residue.json`; the `add-tcg` and `fill-missing-assets` skills,
+`image-slots.md`, `API.md` and `README.md` were all corrected so the next agent
+does not reach for a retired source.
 
 **Not deployed by this session.** The code changes are committed-ready but only
 take effect on a deploy, which is the maintainer's call (B9). The warm is data
