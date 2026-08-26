@@ -980,7 +980,7 @@ us write `src/sw.ts` with Workbox 7.4.1 modules and still get the precache manif
 | **Catalog API** (`/api/deckpal/sets/**`, `/cards/**`, `/pokedex/**`) | **StaleWhileRevalidate** | `deckpal-api-catalog` | `maxEntries: 300`, `maxAgeSeconds: 7d`. Catalog is immutable-ish; instant paint then refresh. |
 | **Price API** (`/api/deckpal/prices/**`) | **NetworkFirst**, `networkTimeoutSeconds: 3` | `deckpal-api-prices` | `maxAgeSeconds: 24h`. The [project brief](Project-Brief) §5 wants *last-known* prices offline — NetworkFirst gives exactly that. |
 | **Collection mutations** (POST/PATCH) | **Never cached.** Queue with `BackgroundSyncPlugin` | `deckpal-mutations` | `maxRetentionTime: 24h`. Lets you tick cards off in a card shop with no signal. |
-| **Card images** (`/deckpal/img/**`) | **CacheFirst** | `deckpal-img-v1` | See §C.5 — bounded, and the bound is the whole design problem |
+| **Card images** (`/deckpal/images/**` **and the public object origin — see §C.2a**) | **CacheFirst** | `deckpal-img-v2` | See §C.5 — bounded, and the bound is the whole design problem |
 | **Set logos / symbols** (218 sets, ~4.4 MB **[[Data Layer](Data-Layer) §5.2]**) | **CacheFirst**, precache-on-install | `deckpal-chrome` | Never expire. 4.4 MB buys a fully-navigable offline app. |
 
 `registerType`: **`'prompt'`**, not `'autoUpdate'`. **[verified: options.ts]** `'prompt'` is
@@ -992,6 +992,45 @@ browse). Show the toast that [UI Spec](UI-Spec) §3.14 already specifies — bot
 `navigateFallback: '/deckpal/index.html'` and `navigateFallbackDenylist: [/^\/api\//]` so an
 API 404 surfaces as a 404, not as a silently-served HTML shell (a bug that presents as
 "JSON.parse: unexpected token <").
+
+## C.2a Card art is addressed on the object origin, not through the app
+
+*Added 2026-08-26. See DECISIONS.md / [Decision Log](Decision-Log) for the measurements.*
+
+On the cloud deployment card art is no longer requested from the app's own origin
+at all. `/deckpal/images/*` is a Vercel function that, on a HIT, does not serve
+bytes — it probes Supabase Storage and answers `302` to the public object URL. So
+every tile cost a serverless invocation plus two sequential round trips, and a
+200-card set page opened ~200 invocations. Measured on production, cold cache:
+**89–320 image requests per page, 100% of them 302s**, card art landing at p50
+1954 ms / p90 4154 ms / slowest **12 647 ms**, with 7 of 22 tiles still blank six
+seconds after the page had settled.
+
+The stored object path is a pure function of the request path (AGENTS.md B6), so
+the browser can address it itself. `src/lib/cardArt.ts` does exactly that, reusing
+`parseImagePath` — the tier's own parser — through the `@deckpal/storage/paths`
+subpath export rather than reimplementing the mapping, which is non-obvious in both
+directions (`sprites/pixel/25.png` → `sprites/25.png`; `…/001/low.webp` →
+`…/001.low.webp`).
+
+Three consequences for this page's subject matter:
+
+- **The proxied path is still there, as the fallback.** A cold object fails the
+  direct request and `CardImage` retries through `/deckpal/images/…`, which fills
+  it lazily as before. Self-host has no object origin, so it never leaves the
+  proxied path — nothing in §C.5's offline story changes for it.
+- **The SW route matches two origins now**, and the cache is `deckpal-img-v2`.
+  The rename is load-bearing: v1 was full of **opaque** responses (an `<img>`
+  without `crossorigin` following a cross-origin redirect yields status 0), and
+  browsers pad opaque entries against the origin quota far beyond the ~14 KB a
+  card weighs — so a full 2,000-entry cache could trip `purgeOnQuotaError` and
+  drop *everything*, which is §C.3's problem arriving by the back door. Art is now
+  fetched `crossorigin="anonymous"` (the bucket sends `Access-Control-Allow-Origin: *`),
+  so entries are real, measurable responses and §C.5's "2,000 images ≈ 33 MB" is
+  an honest budget again rather than an optimistic one.
+- **A preconnect is issued at boot** (`preconnectArtOrigin()` in `main.tsx`),
+  because the art origin is now a *different* origin from the document and the
+  first tile would otherwise pay DNS + TCP + TLS before any byte moved.
 
 ## C.3 Storage quota reality
 
@@ -1533,4 +1572,4 @@ visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-24_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_

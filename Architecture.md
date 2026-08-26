@@ -269,19 +269,48 @@ Supabase Storage. `/deckpal/images/*` is served by a serverless function
 - **MISS** — read the `image_asset` row for that logical path, fetch the bytes
   from its recorded `source_url`, write bytes + `image_object` row through the
   `putAsset()` choke point, then `302`.
-- **FAIL** — no row, or upstream won't serve it → the same ~1 KB placeholder
-  WebP `apps/images` serves for cards, `404` for set imagery, both
-  `max-age=60` so they self-heal. An image URL never answers with HTML — that
-  invariant is what this function exists to restore: before it shipped, every
-  image URL on the cloud deployment fell through to the SPA's `index.html` and
-  served `200 text/html` as if it were a picture.
+- **FAIL** — upstream won't serve it → the same ~1 KB placeholder WebP
+  `apps/images` serves for cards, `404` for set imagery, both `max-age=60` so
+  they self-heal. An image URL never answers with HTML — that invariant is what
+  this function exists to restore: before it shipped, every image URL on the
+  cloud deployment fell through to the SPA's `index.html` and served
+  `200 text/html` as if it were a picture.
+  *(Until 2026-08-26 "no row" was also a FAIL, and a permanent one: the fill
+  declined to try the canonical derivation of the request path, so 585 cards
+  served the placeholder on every request forever and no re-warm could heal
+  them. A card-shaped path now falls back to that derivation — it is a
+  documented derivation of a path our own API emitted from our own catalog, not
+  a guess, and nothing is written unless the fetch succeeds.)*
 
 Path validation (`parseImagePath()` in `@deckpal/storage`) is an allow-list
 regex with no separator character, so the parsed relative path — which becomes
 the Storage object key — cannot escape its subtree via `..` or percent-escape
-tricks. A full eager backfill of the disk cache remains available (the object
-key is the disk path verbatim) and is gated on the Supabase Pro tier (below);
-until then the bucket only ever holds what a real visitor actually requested.
+tricks.
+
+### The SPA skips this function for art that is already there (2026-08-26)
+
+The section above describes what still happens on a MISS, and it is still the
+only way a cold asset ever gets into the bucket. What changed is that a HIT no
+longer goes through it at all: since DECISIONS.md 2026-08-26 the browser derives
+the public object URL itself (`apps/web/src/lib/cardArt.ts`, using the same
+`parseImagePath` above via the `@deckpal/storage/paths` subpath export) and
+requests the object directly.
+
+The reason is that a HIT was never as cheap as "the CDN caches the redirect"
+suggests: the function still had to be **invoked**, and still probed Storage,
+before it could answer `302`. Measured on production beforehand — 89–320 image
+requests per page, **100 % of them 302s**, card art at p50 1954 ms / p90 4154 ms
+/ slowest 12.6 s, with 7 of 22 tiles blank six seconds after the page settled.
+The proxied path remains as the fallback on any failure, so cold assets still
+fill and self-host (which has no object origin) is untouched.
+
+"until then the bucket only ever holds what a real visitor actually requested"
+was also true, and was the second half of the same problem: **18 840 of 21 066
+cards had no object at all**, because no bulk warm path for the cloud tier
+existed — the other warmers target the self-host disk cache, and
+`storage:backfill` only mirrors one that already exists.
+`pnpm --filter deckpal-images warm:cloud` is that path now; run it after every
+catalog import and set release.
 
 **CDN:** Supabase Storage includes a CDN. The SPA references Storage public URLs
 instead of relative paths. Image transforms (resize, format conversion) are
@@ -1110,4 +1139,4 @@ DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
 2026-08-19 decision against raising it for writes), and streamed so a timeout
 returns partial findings labelled as incomplete rather than nothing.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_

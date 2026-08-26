@@ -826,6 +826,48 @@ Mirroring the upstream path (`{lang}/{serie}/{set}/{localId}`) means the local p
 
 nginx serves this directly (`location /deckpal/img/ { alias …; expires max; }`), so image requests never touch Node. Given the origin sends `cache-control: max-age=31536000`, we do the same.
 
+#### 5.3a The cloud tier needed its own warmer — and had none until 2026-08-26
+
+Everything in §5.3 describes the **self-host disk** cache, and it is still
+accurate for it. The cloud deployment has no such disk, and the gap that opened
+there is worth recording because it was invisible from every angle:
+
+- `warm`, `warm:gaps` and `warm:pkmn` all write to `IMAGE_CACHE_ROOT` through
+  `apps/images/src/store.ts` — a path a Vercel function cannot read.
+- `storage:backfill` sounds like the cloud equivalent but is a **mirror**: its
+  work-list is the local disk cache, so on a machine without one it finds nothing
+  to do and exits successfully.
+- Which left the read path's own lazy fill as the only thing that ever put card
+  art in the bucket — one card, per page view, per person who happened to look.
+
+Swept on 2026-08-26 against the public bucket: **18,840 of 21,066 cards had no
+object at all (89%)**. Every first view of one paid a ~1.5–2.5 s upstream fetch
+and upload *inside the image function* before a byte reached the page, which is
+what "the art loads slowly and some tiles never load" actually was. Nothing
+alerted, because each individual miss still rendered eventually.
+
+`pnpm --filter deckpal-images warm:cloud` (`apps/images/src/cloudWarm.ts`) is the
+missing path. It drives the deployed tier's own fill over a work-list taken from
+**our catalog** via the public API — the §5.3 rule that the work-list comes from
+our data and not the source's manifest, which matters as much here as on disk
+(`datas.json` omits promo, energy and trainer-kit sets we carry). It needs no
+database, no service-role key and no session; it is idempotent (a warm asset is
+one cheap `302 HIT`) and resumable. It writes nothing itself — `putStorageAsset`
+does, inside the handler — so there is exactly one implementation of the
+provenance rules rather than two to keep in step (AGENTS.md B1).
+
+Full catalog warm, measured: **~8.5 assets/s**, low + high, both qualities in
+about 40 minutes each. Run it after every catalog import and set release.
+
+**Residue is real and is reported, not papered over.** ~591 cards (2.8%) have no
+art at any source TCGdex serves — trainer kits (`tk-*`), e-card sets, and some
+promos. Those answer the placeholder honestly.
+
+**pkmn.gg is ruled out as a source** (owner's decision, 2026-08-26, on legal
+grounds). `warm:pkmn` therefore is NOT the route for this residue, and should not
+be reached for on the next gap either; a replacement source needs researching and
+its licensing posture approving first.
+
 ### 5.4 WebP vs AVIF re-encode — measured, and the answer is no
 
 TCGdex already serves WebP, so "re-encode to WebP" is a no-op. The only remaining lever is AVIF. Benchmarked on this Pi (8 real `high.webp` files, `ffmpeg`/`libaom-av1`, `-still-picture 1 -cpu-used 8`):
@@ -1074,4 +1116,4 @@ Every command in this document was run from `/tmp/claude-1000/-home-cheyras/9d47
 
 Scratchpad is session-scoped and will be discarded; the shallow clone of `cards-database` was deleted after measurement to free tmpfs.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_

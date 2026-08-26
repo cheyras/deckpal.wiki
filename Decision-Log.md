@@ -11023,4 +11023,72 @@ above and a `research/foil-harness/README.md` script inventory).
   None of it had run when this was written; this entry records the pass and
   its plan, not its proof.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-25_
+## 2026-08-26 — Card art addressed directly on the object store; whole catalog warmed
+
+**Decided by:** Claude Opus 5 on behalf of @cheyras
+
+**Reported:** pages load slower than wanted, card art loads slowly and "spottily"
+— some tiles never arriving — and cards are missing art throughout the catalog.
+All three reproduced before anything was changed, and turned out to be three
+different causes.
+
+**Measured baseline** (production, cold cache, 1440×900, QA account): card art
+p50 **1954 ms**, p90 **4154 ms**, slowest **12 647 ms**; 7 of 22 tiles on
+`sv03.5` still blank six seconds after the page settled; the loaded-tile count
+*fell* while scrolling (20 → 14 → 28 → 9) as the virtualiser recycled rows and
+each remount restarted the same slow request.
+
+**Cause 1 — a serverless hop + redirect per image.** `/deckpal/images/*` is a
+Vercel function that on a HIT does not serve bytes: it probes Storage and answers
+`302`. Measured 89/93/320 image requests per page, **100 % of them 302s**.
+
+**Cause 2 — 89 % of the catalog had no object.** Swept every card against the
+public bucket: **18 840 of 21 066** had no `low` object. No bulk warm path for
+the cloud tier existed — the other warmers fill the self-host DISK cache, and
+`storage:backfill` only *mirrors* a disk cache, so on a box without one its
+work-list is empty and it succeeds silently. The bucket held only what someone
+had happened to look at, and every first view paid a ~1.5–2.5 s fill.
+
+**Cause 3 — a card with no manifest row could never self-heal.**
+`resolveSourceUrl()` returned null when no row existed, so the fill declined to
+try the canonical derivation — permanently. 585 cards were in that state.
+
+**Decisions.** The SPA addresses the public object URL directly
+(`apps/web/src/lib/cardArt.ts`), reusing `parseImagePath` via the new
+`@deckpal/storage/paths` subpath export rather than reimplementing a mapping that
+is non-obvious in both directions; the image tier stays as the fallback, so cold
+assets still self-heal and self-host is untouched. Art is fetched
+`crossorigin="anonymous"`, so the SW caches real responses instead of opaque ones
+the browser pads against the origin quota (cache renamed `deckpal-img-v2`, and
+`deckpal-img-v1` is explicitly deleted on activate — `cleanupOutdatedCaches()`
+retires precaches only). `warm:cloud` (`apps/images/src/cloudWarm.ts`) is the
+missing bulk path: it drives the deployed tier's own fill from the public API, so
+there is one implementation of the provenance rules, not two (B1). The
+missing-row case now uses the canonical derivation. Separately, `/pokedex` issued
+the same 1 025-species request **twice** on every cold load (two query keys,
+identical parameters); the completion count now reads off the main result when
+the filters have not diverged.
+
+**Verified.** Live production, same pages, after the warm and BEFORE the code
+ships: `sv03.5` p50 1954 → **338 ms**, p90 4154 → **396 ms**, 15/22 → **44/44**
+tiles; `me01` p50 3178 → **334 ms**, slowest 12 647 → **626 ms**, → **44/44**;
+`/pokedex` p50 2456 → **370 ms**, 37/43 → **100/100**. A/B of the two bundles
+through one local harness against the same live backend isolates the code change
+on top of that: card-art p50 ~2×, p90 ~2.8× better again, image requests per set
+page 74 → **0 proxy hops**, and `/pokedex` sprites **2/100 → 99/99** loaded.
+
+**Residue, honestly.** ~592 cards (2.8 %) have no art at any TCGdex-served source
+— trainer kits (`tk-*`), e-card sets, `mfb`, some promos. They answer the
+placeholder, which is the correct answer until a source exists.
+
+**pkmn.gg is ruled out as a source** (owner's decision, 2026-08-26, on legal
+grounds), which retires `warm:pkmn` as the answer for this residue and for
+future gaps. A replacement third-party source has to be found and its licensing
+posture approved before anything is fetched — see the `add-tcg` skill's
+definition of done, which requires exactly that note.
+
+**Not deployed by this session.** The code changes are committed-ready but only
+take effect on a deploy, which is the maintainer's call (B9). The warm is data
+and is already live.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
