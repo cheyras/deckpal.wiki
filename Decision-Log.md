@@ -11346,4 +11346,43 @@ deliberately: `apps/mcp/src/{index,cloud}.ts` log caught pg errors to the server
 console, which has a different audience and a different bar. Full CI-equivalent
 green locally. PR #119.
 
+
+## 2026-08-27 -- "The string did not match the expected pattern": Purchase Set was calling a path cloud does not serve
+
+**Decided by:** Claude Opus 5, on behalf of @cheyras (issues #89 and #113)
+
+`PurchaseSetMenu` hand-rolled its fetch instead of going through
+`apps/web/src/lib/api.ts`, and wrote the **self-host** prefix:
+`fetch('/deckpal/api/sets/:setId/massentry')`. `vercel.json` has no rewrite for that
+path, so on cloud the catch-all SPA rule answered it -- **HTTP 200 with `text/html`**.
+`res.ok` was true, the component's error branch never ran, and the failure landed four
+lines later inside `res.json()`. Probed against production:
+`/api/sets/me05/massentry` -> 401 JSON, `/deckpal/api/sets/me05/massentry` -> 200
+text/html. The feature had never worked on cloud.
+
+**#113 is the user-visible half of #89, and the wording proves it.** An iPad reporter on
+`/series/mega-evolution/me05` -- the page this component lives on -- saw "did not match
+expected pattern". WebKit's `Response.json()` rejects with a bare
+`ExceptionCode::SyntaxError` (`fulfillPromiseWithJSON`, `JSDOMPromiseDeferred.cpp`) and
+`DOMException`'s table describes that code as **"The string did not match the expected
+pattern."** Reproduced in Chromium against the live backend: the pre-fix component gets
+`200 text/html` and renders Chromium's phrasing of the identical rejection.
+
+The fix is a new `api.setMassEntry()` in `lib/api.ts`, which brings the base path, the
+`Authorization` header (the route is per-user and 401s without one -- fixing only the
+string would have swapped a mystery for a 401) and the 401-refresh retry. Two guards
+ship with it: `jsonBody()` refuses a 2xx whose content-type is not JSON and names the
+path instead of leaving a parser riddle, and `apps/web/scripts/check-api-base.mjs` --
+first step of `pnpm --filter deckpal-web build`, so CI and Vercel both run it -- fails
+the build on any hardcoded API base under `apps/web/src`. See
+[Frontend Research](Frontend-Research) A.6.1.
+
+**Reported, not fixed here:** `buildCart` deliberately keeps proven product-id links
+apart from best-effort token links, because Mass Entry is all-or-nothing, but
+`cartPayload` concatenates them into one `urls` array and the UI renders every entry as
+an identical "part i of N" button -- which is what closed issue #37 ("couldn't fill
+every single one") describes. The response already carries `exactUrls` and
+`bestEffortUrls` separately. The 20s `AbortSignal.timeout` is NOT a cause: measured
+2.1-2.9 s for all three goals on a 120-card set, ~7x headroom.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_

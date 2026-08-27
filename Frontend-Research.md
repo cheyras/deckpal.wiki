@@ -407,6 +407,44 @@ cannot be served at `/`. Add a `scripts/verify-base.mjs` postbuild check that gr
 for `/deckpal/assets/` and fails the build otherwise. That is thirty seconds of work and it
 prevents the exact expensive-late failure the brief warns about.
 
+### A.6.1 The API base is the same trap, and it bit **[measured 2026-08-27]**
+
+The table above settles the *asset* base. The **API** base has the same two-valued
+shape — `/api` on Vercel, `/deckpal/api` behind nginx — and `apps/web/src/lib/api.ts`
+is the one place allowed to know which:
+
+```ts
+const BASE = isCloudMode ? '/api' : '/deckpal/api'
+```
+
+`PurchaseSetMenu.tsx` bypassed it and wrote `fetch('/deckpal/api/sets/…/massentry')`
+by hand. On cloud that path has no rewrite, so the catch-all SPA rule answered it —
+**HTTP 200 with `text/html`**, the app's own `index.html`. Every signal said fine:
+`res.ok` was true, so the component's error branch never ran, and the failure
+surfaced inside `res.json()` as a parser message with no path and no status in it.
+On WebKit that message is its whole text — `Response.json()` rejects with a bare
+`ExceptionCode::SyntaxError` and `DOMException`'s table describes that code as
+**"The string did not match the expected pattern."** An iPad user filed exactly that
+sentence as a bug report ([#113](https://github.com/cheyras/deckpal/issues/113)); the
+code-side sighting was [#89](https://github.com/cheyras/deckpal/issues/89). The
+feature had never worked on cloud.
+
+Three rules come out of it, all now enforced rather than remembered:
+
+| Rule | Enforced by |
+|---|---|
+| Nothing in `apps/web/src` writes an API path literal — a caller with no method in `lib/api.ts` gets one | `apps/web/scripts/check-api-base.mjs`, run first in `pnpm --filter deckpal-web build`, so CI and Vercel both fail on it |
+| A 2xx whose content-type is not JSON is an error, not a body | `jsonBody()` in `lib/api.ts` (predicate in `lib/jsonContentType.ts`, unit-tested) |
+| Hand-rolling the fetch also skips the `Authorization` header and the 401-refresh retry | same gate — going through `lib/api.ts` is the only way to get all three |
+
+The gate matches a quoted path literal starting `/deckpal/api` or `/api/` **in value
+position** (after `(`, `=`, `,`, `:`, `?`, or at line start). Both prefixes are written
+in backticks throughout this codebase's prose — one of them inside a JSX paragraph — so
+a position-blind rule would fire on explanations and be switched off within a week.
+Two files are allowlisted, each with its reason in the script: `lib/api.ts`, which owns
+the decision, and `character/host/useDeckeChat.ts`, which targets `api/chat.mjs`, a
+Vercel function with no Express twin to switch to.
+
 ---
 
 # B. Performance — the core of the problem
@@ -1572,4 +1610,4 @@ visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
