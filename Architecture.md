@@ -1099,9 +1099,19 @@ stream transform moved there out of `api/chat.mjs` (which keeps only a
 only by a live deployment -- and the ordering bugs were in that half, including
 a held tail flushed under a literal `id: 'narration'`, a block no `text-start`
 ever opened, which a conformant reader drops along with the end of a real
-sentence. It is deliberately narrow, anchored on our seven tool names in any
+sentence. It is deliberately narrow, anchored on our own tool names in any
 namespace and in the `name="…"` attribute form the gate suite caught, so `<b>`
-and `10% < 15%` survive. It also records its own boundary: four of five observed
+and `10% < 15%` survive. That list is DERIVED from `COSMETIC_TOOLS` in `tools.ts`
+rather than written out. It was a hand-written seven while `buildTools` exposed
+nine, so a leaked `<journey>` or `<xai:escort>` walked straight past the filter
+for as long as those two tools had existed -- no type error, no failing test, and
+the only symptom a reader seeing markup in a speech bubble (issue #90).
+`tools.test.ts` pins `COSMETIC_TOOLS` to the tools that factory actually returns
+and `narration.test.ts` asserts every one of them is stripped in all three
+shapes, so a tool cannot be added without the filter learning it. The 23 data
+tools and 4 deep tools stay deliberately out of scope: their names are ordinary
+English (`decks`, `lists`, `health`, `revert`) and the attribute rule strips a
+whole element on a bare `name="…"` match. It also records its own boundary: four of five observed
 failures were bare prose (`flyTo [data-decke-goal-switcher] point=true`), which
 no pattern catches without also eating sentences he is supposed to say.
 
@@ -1139,4 +1149,4 @@ DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
 2026-08-19 decision against raising it for writes), and streamed so a timeout
 returns partial findings labelled as incomplete rather than nothing.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
