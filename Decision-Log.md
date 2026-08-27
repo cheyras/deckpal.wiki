@@ -11229,13 +11229,25 @@ Black?", `dist/` rebuilt between arms, n=20 each:
 No measurable change, and it should be read as non-inferiority rather than
 improvement: n=20 per arm detects a gross regression and nothing subtler.
 
-**Not re-run, and it is outstanding.** The browser gates that own this list end
-to end — 3 and 4 (looked it up, figure matches `user_set_progress`), 13, 14, 20,
-21, 23 (read before you advise), 9 and 10 (never claim a write that did not
-happen) — need a real browser against a deployment, and Playwright is not
-installed on the machine that made the change. `node scripts/decke-gates.mjs
---base https://deckpal.app --gate 3` (then 4, 9, 10, 13, 14, 20, 21, 23); gates
-9 and 10 write, so B12 applies.
+**And the browser gates ran too**, against the preview built from this change
+(Playwright supplied out of tree exactly as `decke-gates.mjs` documents, QA
+account per B12): gate 3 (never deny existence without looking) **PASS**, 4 and
+20 (the figure matches `user_set_progress`) **PASS**, 9 (preview → no row →
+approval → row → quantity → revert offered) **PASS**, 13, 14 and 23 (read before
+you advise) **PASS**, and 10 takes its own documented **SKIP** with every
+decidable half passing — nothing written, nothing narrated as written,
+`alert_dizzy` fired.
+
+**Gate 21 went red, and it is a pre-existing coin flip.** Reported rather than
+buried, because it is the exact shape of failure a botched rules list would
+produce: asked "what percentage of it have I completed?" as a follow-up, he
+answered from the previous turn's context with no lookup of its own. It got a
+control instead of a conclusion — 9 runs each, same account, same hour: this
+change **4/9**, `main` **5/9**. Indistinguishable. Gate 21's second turn is
+flaky at roughly 50% on `main` today; recorded as an observation and
+deliberately not fixed here, since "does the model owe a fresh lookup on a
+follow-up whose answer is already in context?" is a different question with a
+different answer.
 
 **Guard.** Nothing in the tree referenced these rules by number (the `step 1` /
 `items 2 and 3` comments in `prompt.ts` belong to the separate write-protocol
