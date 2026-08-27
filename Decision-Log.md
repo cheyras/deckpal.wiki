@@ -11293,4 +11293,57 @@ render DeckPal and only the comment was left behind by the 2026-08-09 rename.
 
 Full CI-equivalent green locally. PR #118.
 
+## 2026-08-27 — A tool result may not carry the database's address (issue #94)
+**Decided by:** Claude Opus 5, on issue #94 (found by the 2026-08-24
+hygiene-pass recon, which correctly refused to fix it as hygiene because it
+changes an emitted string).
+
+**Decision:** Every tool handler's caught error is formatted by `errText()` —
+not only the ones whose file runs SQL — and `errText` scrubs addresses out of
+the message it falls back to. A source guard fails the build on any tool source
+that formats a caught error itself.
+
+**Why.** `errText` exists for one reason: a `pg` error's message is built from
+the connection parameters, so `password authentication failed for user
+"deckpal"` and `connect ECONNREFUSED 10.1.2.3:5432` are exactly what a catch
+sees when the database is unreachable — the moment every tool fails at once and
+the model is most likely to be asked what went wrong. That text is not a log
+line. It is a **tool result**: it lands in a model's context, and over MCP it
+lands in a third-party model provider's. Sixteen tools — 21 catch sites —
+formatted `(err as Error).message` instead. Measured against the real handlers
+with a stubbed `ctx.db`:
+
+    log_cards failed: password authentication failed for user "deckpal_prod"
+    edit_list failed: could not connect to postgres://deckpal:hunter2@db.internal.example:5432/deckpal
+
+**The rule that produced the bug was "route the SQL-backed tools".** It cannot
+be applied correctly. `log_cards` reads as an API tool — its own header says the
+write is one HTTP call — and its `planBatch` runs two queries before that call
+is made. `tools/lists.ts` opens with "everything goes through deckpal-api via
+ctx.api" in a file whose item planner calls the same two. So the boundary is the
+checkable one instead: text that becomes a tool result is formatted by
+`errText`. It costs nothing where no driver error can reach.
+
+**The helper had its own gap, and it is closed.** `errText` reduced a driver
+error to its SQLSTATE only when the error carried a `code`, while its comment
+claimed every driver error was reduced; `pg` raises plenty of codeless plain
+`Error`s. The fallback is scrubbed now — userinfo URLs, `postgres://` DSNs, IPv4
+addresses, `host:port` pairs and `for user "…"` become `[redacted]`, nothing
+else is touched. Deliberately NOT `safeToolError`'s "it failed": that is the
+right answer one layer out, but reducing every tool's own message would take the
+tool layer's whole vocabulary with it.
+
+**Implications.** Emitted error strings changed, which is why this was an issue
+and not hygiene (nothing asserted on them — tests, prompts, SPEC and docs were
+checked). `packages/agent-tools/src/__tests__/toolErrors.test.ts` runs the real
+`log_cards` and `edit_list` handlers against a `ctx.db` that throws real `pg`
+error shapes — no database, no network, so contract B7 holds — and carries the
+source guard; 5 of its 10 tests fail on the pre-fix tree. `tools/logging.ts`
+also contained a literal NUL byte as the fingerprint separator, which made git
+and grep treat the file as binary — no diff to review, in the one file that most
+needed reviewing; it is written `\0` now, identical hash input. Out of scope
+deliberately: `apps/mcp/src/{index,cloud}.ts` log caught pg errors to the server
+console, which has a different audience and a different bar. Full CI-equivalent
+green locally. PR #119.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
