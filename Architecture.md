@@ -634,6 +634,22 @@ always. Tier 1: visited art, LRU-capped ~2,000 images. Tier 2: opt-in pack
 (owned cards + tracked sets). Offline means full metadata browse, search and
 edit everywhere; real art for what you own.
 
+**Nothing may block first paint without a deadline, and the auth session is the
+one that did** (issue #75, 2026-08-27). `supabase.auth.getSession()` reads
+localStorage only while the stored access token is more than 90 s from expiry;
+otherwise it refreshes over the network first, and `@supabase/auth-js` puts no
+`AbortSignal` and no timeout on that fetch — so a request that never *settles*
+held it open forever. Three places awaited it before anything rendered: the
+index route's `beforeLoad`, `AuthGuard`, and `api.ts`'s `authHeaders()` before
+every request. `lib/sessionDeadline.ts` bounds the read, `lib/authSession.ts` is
+the only module allowed to call the client, and
+`apps/web/scripts/check-auth-deadlines.mjs` fails the build if a raw
+`auth.getSession()`/`auth.refreshSession()` reappears elsewhere. **A timeout
+means UNKNOWN, never "signed out"** — every fallback is non-destructive, and a
+late answer settles the UI with no reload. An inline watchdog in `index.html`
+replaces a still-blank page with a message and a Reload button after 12 s,
+whatever the cause. Full rationale: [Frontend Research](Frontend-Research) B.5.2.
+
 ## 14. Design system and the /design editor
 
 The visual language is a token system in `apps/web/src/theme.css`: three brand
@@ -1148,5 +1164,7 @@ function's own `maxDuration` (raised 60 → 300 for this reason -- see
 DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
 2026-08-19 decision against raising it for writes), and streamed so a timeout
 returns partial findings labelled as incomplete rather than nothing.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_

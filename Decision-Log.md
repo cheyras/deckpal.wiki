@@ -11397,4 +11397,51 @@ every single one") describes. The response already carries `exactUrls` and
 `bestEffortUrls` separately. The 20s `AbortSignal.timeout` is NOT a cause: measured
 2.1-2.9 s for all three goals on a 120-card set, ~7x headroom.
 
+## 2026-08-27 -- Issue #75: the grey screen was an unbounded auth read, not a bundle
+
+[#87](https://github.com/cheyras/deckpal/pull/87) fixed a real problem -- a
+`<link rel="modulepreload">` for the character chunk on the critical path, 6.3 s to first
+content -- and the reporter still saw an indefinite grey screen. The signature in
+[#49](https://github.com/cheyras/deckpal/issues/49)'s last comment is what gave it away:
+*a refresh does not clear it, closing the tab and re-navigating loads it instantly.* A
+bundle gets slower or faster; it does not hang.
+
+`supabase.auth.getSession()` is commented all over this codebase as "reads the persisted
+session out of localStorage, so the common case resolves in a tick". That holds only while
+the stored access token is more than `EXPIRY_MARGIN_MS` (90 s) from expiry; inside that
+window, and on every load where it has already expired, the client refreshes over the
+network first -- and `@supabase/auth-js` 2.112.3 attaches no `AbortSignal` and no timeout
+anywhere in that request path (`dist/module/lib/fetch.js` contains no `AbortController`).
+Its retry ladder only runs for a fetch that FAILS. A fetch that never SETTLES never
+settles. Three places awaited it before anything could render: `main.tsx`'s index route in
+`beforeLoad`, `AuthGuard`, and `api.ts`'s `authHeaders()` before EVERY request -- which is
+why the public catalog came up as nav chrome with no content rather than merely
+signed-out.
+
+Measured in a real browser with the token endpoint held open (a seeded session that
+expired an hour ago plus a `page.route` that never answers): `/` had **0 children and 0
+characters of text in `#root`** at 12 s, on desktop and on a phone viewport; after the
+fix, content at 4.3-4.9 s on all four combinations. `scripts/visual-harness/probe-first-
+paint.mjs` is that measurement, kept: it exits 1 on the pre-fix tree and 0 after.
+
+**#87's inline first-paint state cannot cover this, and that is the transferable lesson.**
+`createRoot(...).render()` replaces `#root`'s children on first commit, so the "Loading
+DeckPal" card is gone before the hang starts. A loading state inside the container React
+owns can explain a WAIT but never a HANG.
+
+Shipped: `lib/sessionDeadline.ts` (pure, `node --test`-reachable, `SESSION_DEADLINE_MS =
+4000`), `lib/authSession.ts` as the single choke point, eight call sites converted with
+fallbacks chosen so **a timeout means UNKNOWN and never "signed out"**, a build gate
+(`apps/web/scripts/check-auth-deadlines.mjs`) that fails on any raw
+`auth.getSession()`/`auth.refreshSession()` elsewhere, and an inline 12-second first-paint
+watchdog in `index.html` that replaces a blank page with a message and a Reload button
+whatever the cause. See [Frontend Research](Frontend-Research) B.5.2.
+
+**Not claimed:** the mechanism is measured, the reporter's *trigger* is not. Ruled out by
+reading and measurement: the service worker (every route in `sw.ts` is bounded, and none
+matches the auth origin), a `navigator.locks` deadlock (auth-js 2.112.3 deprecated its
+locks and no longer acquires them), IndexedDB (the app opens none), and a return of the
+#87 bundle regression (production still preloads only `jsx-runtime` and `app-lib`).
+
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_

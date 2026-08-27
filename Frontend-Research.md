@@ -938,6 +938,48 @@ business".
 ~6.8 MB (`mid`) on a DPR-2 phone. Repeat visit, service worker warm: **~9 KB** (the set
 JSON revalidation) — everything else is cache-first immutable.
 
+### B.5.2 A budget is a ceiling, and an unbounded await has none **[measured 2026-08-27]**
+
+Every number above is a *size*, and sizes only bound the load when everything on the
+critical path is bounded. One thing on ours was not, and it turned a slow page into a
+page that never arrived — [#75](https://github.com/cheyras/deckpal/issues/75).
+
+**`supabase.auth.getSession()` is not a localStorage read.** It is one *while the
+stored access token is more than `EXPIRY_MARGIN_MS` (90 s) from expiry*. Inside that
+window, and on every load where the token has already expired — i.e. every cold load
+after a couple of hours away — the client refreshes over the network first:
+
+    getSession() → initializePromise → _initialize → _recoverAndRefresh
+                 → _callRefreshToken → POST /auth/v1/token?grant_type=refresh_token
+
+`@supabase/auth-js` 2.112.3 attaches **no `AbortSignal` and no timeout** anywhere in
+that request path — read `dist/module/lib/fetch.js`; there is no `AbortController` in
+it. Its retry ladder runs only for a fetch that *fails*. A fetch that never *settles*
+— a socket stranded by a network change, a sleep/resume, a captive portal, a stalled
+H2 connection — never settles, and `initializePromise` never resolves.
+
+Three places awaited it before anything could render: the index route's `beforeLoad`
+(§A.5 — TanStack Router renders nothing until it resolves), `AuthGuard`, and
+`api.ts`'s `authHeaders()` before **every** request, which is why the public catalog
+came up as nav chrome with an empty page rather than merely signed-out.
+
+**And the inline first-paint state could not cover it.** `createRoot(...).render()`
+replaces `#root`'s children on first commit, so the "Loading DeckPal" card is gone
+before the hang begins — measured, `#root` had **0 children and 0 characters of text**
+15 s in. *A loading state that lives inside the container React owns can explain a
+WAIT but never a HANG.* Anything meant to survive the app failing to mount has to be
+a separate, inline mechanism.
+
+The rule this leaves behind, and it generalises past auth: **on the critical path,
+prefer a wrong-but-recoverable answer to a correct one that might never come.** The
+deadline is 4 s (`apps/web/src/lib/sessionDeadline.ts`), the fallbacks are all
+non-destructive — a timeout means UNKNOWN, never "signed out", because reading a
+stalled network as a sign-out turns a bad connection into a logout — and a late answer
+settles the UI through an `onLate` callback with no reload. A build gate
+(`apps/web/scripts/check-auth-deadlines.mjs`) keeps every reader on that one path, and
+`scripts/visual-harness/probe-first-paint.mjs` asserts the property in a real browser
+by holding the token endpoint open: 4/4 loads blank before, 4/4 rendered after.
+
 ---
 
 # C. Offline / PWA
@@ -1609,5 +1651,7 @@ silently useless file. Always parse the exported glb and assert the target count
 visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
