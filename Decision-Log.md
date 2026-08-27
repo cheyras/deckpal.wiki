@@ -11196,4 +11196,52 @@ alias table maps `CEL-CC` to, because a carve-out keyed on a set id fails
 silently if upstream re-keys the set. `test:deck` 68/68 (the fixture fails before
 the change, `expected illegal, got []`), full CI-equivalent green locally.
 
+## 2026-08-27 — Deck-E prompt revision: the rules list is numbered 1..6, and the numbering is now pinned
+**Decided by:** Claude Opus 5 on behalf of @cheyras (issue #91)
+
+**Decision.** The data-tools list in `apps/api/src/decke/prompt.ts` — headed
+"Rules, in the order they matter" — shipped as **1, 2, 3, 3, 4, 5**: "If they
+correct you, look it up." and "Read before you advise." were both marked `3.`.
+Renumbered 3/3/4/5 → 3/4/5/6. Nothing else moved — no rule reworded, no rule
+reordered, no paragraph relocated, no other list touched.
+
+**Why it waited.** `prompt.ts` documents its own change procedure and it is
+strict: *"Position is not cosmetic in a prompt, so it is not tidied."* Wording
+and even paragraph position in that file are measured artifacts, so changing
+prompt bytes is a **prompt revision**, not a typo fix — which is why the
+2026-08-24 hygiene pass routed this out of a zero-behaviour-change sweep and
+filed it instead. This is that revision. The numbers are the list's ordering
+claim, not decoration: as written it told the model two rules share a rank and
+that there are five rules where there are six.
+
+**Measured, before and after, everything else held identical.**
+`scripts/decke-tool-choice-probe.mjs` — the real `buildSystemPrompt`, the real
+cosmetic/client tool surface, `MODELS.chat`, data tools as fixtures — from route
+`/` (the page gate 3 opens on), asking gate 3's own sentence "What's in Pitch
+Black?", `dist/` rebuilt between arms, n=20 each:
+
+| | old (3/3/4/5) | new (3/4/5/6) |
+|---|---|---|
+| looked something up before answering | 20/20 | 20/20 |
+| questioned that the set exists | 0/20 | 0/20 |
+| invented a card count | 0/20 | 0/20 |
+
+No measurable change, and it should be read as non-inferiority rather than
+improvement: n=20 per arm detects a gross regression and nothing subtler.
+
+**Not re-run, and it is outstanding.** The browser gates that own this list end
+to end — 3 and 4 (looked it up, figure matches `user_set_progress`), 13, 14, 20,
+21, 23 (read before you advise), 9 and 10 (never claim a write that did not
+happen) — need a real browser against a deployment, and Playwright is not
+installed on the machine that made the change. `node scripts/decke-gates.mjs
+--base https://deckpal.app --gate 3` (then 4, 9, 10, 13, 14, 20, 21, 23); gates
+9 and 10 write, so B12 applies.
+
+**Guard.** Nothing in the tree referenced these rules by number (the `step 1` /
+`items 2 and 3` comments in `prompt.ts` belong to the separate write-protocol
+list, which was already 1..5). `prompt.test.ts` now asserts that **every**
+ordered list in every branch of the rendered prompt runs 1..n with no repeat and
+no gap, plus a positional pin on the six rules — both fail on the pre-fix
+prompt. `test:decke` 318/318, full CI-equivalent green locally.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
