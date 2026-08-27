@@ -287,6 +287,26 @@ regex with no separator character, so the parsed relative path — which becomes
 the Storage object key — cannot escape its subtree via `..` or percent-escape
 tricks.
 
+**The MISS also has a destination control now (2026-08-27, issue #96).** The path
+validation above only ever covered the *request*; the fetch on a MISS took
+whatever URL `image_asset.source_url` held, with `redirect: 'follow'` and no host
+check at all — so a `302` from an otherwise-trusted CDN was followed
+cross-origin, in a function that holds `SUPABASE_SERVICE_ROLE_KEY` and
+republishes what comes back to a public bucket at a derivable path.
+`packages/storage/src/upstream.ts` now holds an explicit allow-list —
+`assets.tcgdex.net` and `raw.githubusercontent.com`, the only two hosts any code
+path derives — enforced with `redirect: 'manual'` and re-checked on **every hop**,
+with the resolved addresses screened for loopback, RFC1918, CGNAT and link-local
+(`169.254.169.254`). The magic-byte / content-type checks are unchanged and sit
+alongside it: they catch a bad *body* from a good host, this catches a bad *host*.
+Separately, `assertSafeObjectPath` puts the same segment allow-list at each
+exported Storage function, so the bulk paths that address the bucket from
+database rows (`storage:backfill`, `rekey:set`, the warmers) get the guarantee a
+request already had. `SECURITY.md` records what these do and — as importantly —
+what they do not cover: the allow-list is checked on the hostname and on what it
+resolves to at check time, so DNS rebinding against one of the two CDNs is
+narrowed rather than excluded.
+
 ### The SPA skips this function for art that is already there (2026-08-26)
 
 The section above describes what still happens on a MISS, and it is still the
