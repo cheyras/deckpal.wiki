@@ -11244,4 +11244,53 @@ ordered list in every branch of the rendered prompt runs 1..n with no repeat and
 no gap, plus a positional pin on the six rules — both fail on the pre-fix
 prompt. `test:decke` 318/318, full CI-equivalent green locally.
 
+
+## 2026-08-27 — Every exported PDF carried a brand from two renames ago (issue #92)
+
+`header()` in `apps/api/src/export/pdf.ts` drew the literal `'pokédex'` as the
+title band's right-aligned brand mark, so every deck export, list export and set
+checklist shipped a name from two renames ago (pokédex → DeckScout → DeckPal) —
+on the same sheet of paper whose footer stamp and `Author` metadata both said
+DeckPal. One document, two product names.
+
+**Root cause.** The brand was five separate string literals in one file: the
+header mark, three footer stamps, and `Author`. The renames swept four and missed
+one, because nothing connects those literals to each other and nothing renders a
+PDF where a reviewer would see it. There is one `BRAND` constant now and the five
+sites read from it, so the next rename has one place to land. Its value is the
+string the other four already had — which is why the before/after `pdftotext`
+diff is exactly one line per document and the footer stamps came out
+byte-identical.
+
+**The other direction matters as much.** `pokedex` is also a live *feature* name
+here: the `/pokedex` route, the `pokedex_binder` list kind, the "Pokédex binder"
+label, the `Pokédex` pseudo-set-id on species rows. Those are correct and were
+left alone. Not hypothetical — an earlier `pokedex → deckpal` sweep hit the API
+path and 404'd every species page, a scar still commented in
+`apps/web/src/lib/api.ts`. So the regression suite pins **both** directions, and
+`BRAND`'s doc comment says which is which.
+
+**Verified against rendered PDFs, not the diff.** A throwaway harness (agent
+scratchpad, not `scripts/` — contract B1) called the three builders with fixture
+data and wrote real files. `pdftotext` shows the header going `pokédex` →
+`DeckPal` with nothing else moving; the pages were then rasterised with the
+Windows built-in `Windows.Data.Pdf` renderer and looked at — before, a red
+`pokédex` over a `DeckPal` footer; after, DeckPal in both, with the list export
+still reading "Pokédex binder list".
+
+**A test that fails first.** `apps/api/src/export/__tests__/pdf.test.ts` renders
+each export to a buffer, inflates the Flate content stream and rejoins pdfkit's
+kerned `[<hex> … ] TJ` runs into the strings actually drawn — asserting on the
+PDF's bytes rather than on the module's own constant, because a test that imports
+the literal it is checking proves nothing. Pre-fix: **6 of 9 fail**; the 3 that
+pass are the footer-stamp assertions, already correct, matching the bug report
+exactly. After: **9/9**. Wired into CI as its own `test:export` step, since CI
+does not run `pnpm -r test` and an unwired suite never runs at all.
+
+Also corrected the stale `.brand-wordmark` comment in `apps/web/src/theme.css`,
+which described the app logotype as rendering "Pokédex"; all six call sites
+render DeckPal and only the comment was left behind by the 2026-08-09 rename.
+
+Full CI-equivalent green locally. PR #118.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
