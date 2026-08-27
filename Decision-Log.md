@@ -11563,4 +11563,30 @@ would have passed while the bug was still there.
   dismissed in the UI; that is the maintainer's call, and it should only be
   needed if an alert survives the fix.
 
+### Addendum, same day — the analyser saw five of six, and the sixth said something true
+
+The first push closed #37, #60, #39, #56 and #57 and re-raised the
+`fetch-source.ts` finding as **#63** at the new `fetch()` inside the hop loop.
+Fair call, not a false positive: the check *decided* on the URL and then handed
+the caller back the URL it had been given, so the host of the outgoing request
+was still, literally, a value derived from the input.
+
+Fixed by taking the rule's own advice — *"pick the hostname from an allow-list
+instead of constructing it directly from user input"*. `originFor(host)` returns
+a **constant** origin per allow-listed host and the request URL is rebuilt from
+it, so scheme, host and port come from a `switch` over string literals. Only the
+path survives, validated after one `decodeURIComponent` against the same
+`[A-Za-z0-9.-]` id space `parseImagePath` uses — the decoded form, because `URL`
+percent-encodes anything unusual and a class that allowed `%` would let `%00` and
+`%20` straight back in.
+
+**Confirmed:** `refs/pull/123/merge` carries zero open code-scanning alerts of any
+kind; #36, #37, #39, #56, #57, #60 and the transient #63 all read `fixed`, with no
+dismissals.
+
+The general lesson: **a validator that returns the value it validated has not
+narrowed anything a reader — or an analyser — can rely on.** Returning a value
+built from the allow-list is a different and stronger claim than returning the
+caller's value with a blessing attached.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
