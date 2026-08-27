@@ -11110,4 +11110,90 @@ placeholders**, against 89-320 image requests per page that were **100% 302s**
 before; every tile loads at both DPR 1 and DPR 2 (66 direct object requests, 0
 proxy hops). The warm is data and was already live ahead of the deploy.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
+## 2026-08-27 -- The narration leak filter derives its tag list instead of holding a copy of it
+
+**Decided by:** Claude Opus 5 on behalf of @cheyras (issue #90)
+
+**Decision.** `apps/api/src/decke/narration.ts` no longer holds a hand-written
+`TOOL_TAGS` literal. It derives the alternation from a new `COSMETIC_TOOLS`
+export in `decke/tools.ts` -- the union of `SERVER_TOOLS` (`express`,
+`showScreen`) and the existing `CLIENT_TOOLS` -- and both halves are pinned by
+`tools.test.ts` against the structural property that decides them (whether the
+tool has an `execute`). `narration.test.ts` closes the loop from the other side:
+it reads `Object.keys(buildTools(...))`, the tool registry itself, and asserts
+every name is stripped as a plain element, behind a namespace prefix, and as a
+`name="..."` attribute.
+
+**Why.** The literal said seven while `buildTools` exposed nine. `journey` and
+`escort` were added later and nobody came back to the filter, so a model that
+wrote `<journey>...</journey>` or `<xai:escort>...</xai:escort>` as prose reached
+the reader in full -- the exact defect the file exists to remove, reintroduced by
+an unrelated feature, with no type error, no failing test and no log line to say
+so. The comment even carried the count ("OUR seven tool names"), a fact with an
+expiry date sitting next to the thing that expires it. A test alone would have
+caught the drift; a derivation makes it unrepresentable. The cost is one import
+(`narration.ts` was dependency-free and now pulls `tools.js`), no cycle, and
+nothing new on the hot path -- both existing importers already load `tools.js`.
+
+**Scope deliberately not taken.** The model holds 36 tools: 9 cosmetic, 23 data,
+4 deep. This covers the 9. The other 27 could leak the same way, but their names
+are ordinary English -- `decks`, `lists`, `health`, `revert` -- and the attribute
+rule strips a WHOLE ELEMENT on a bare `name="..."` match, so widening trades an
+unmeasured leak for false positives on prose that happens daily. Written into
+`narration.ts` as an explicit boundary rather than left as an omission.
+
+**Regex safety, checked rather than assumed.** `TOOL_TAGS` is interpolated into
+four patterns with no escaping pass. Two properties now have tests: no name
+contains a regex metacharacter (asserted over the registry, so a future `get*`
+fails loudly instead of silently widening the pattern), and no name can shadow a
+longer one -- every use follows the alternation with `` or with the closing
+quote of a `name="..."`, which is why `<journeyman>` and `<input
+name="escorted">` still survive.
+
+**Implications.** Adding a tool to `buildTools` now requires updating
+`CLIENT_TOOLS` or `SERVER_TOOLS`; three tests fail otherwise, one of them naming
+the real consequence ("`<newtool>` leaked as an element"). `narration.ts` is no
+longer a leaf module. Behaviour for the seven names already listed is unchanged;
+`test:decke` goes from 316 passing to 323.
+
+## 2026-08-27 — GLC's Classic Collection carve-out is enforced, and it outranks the reprint oracle
+**Decided by:** Claude Opus 5 on behalf of @cheyras
+
+**Decision.** `apps/api/src/deck/formats.ts` gains `ruleSetCarveouts`, enforcing
+the `set_carveouts` block `glc-rules.json` has carried since the data was
+vendored (DECK-FORMATS §2.3.4 item 5). Any `cel25cc` (Celebrations Classic
+Collection) print whose normalized name is not in `except_names` — anything that
+is not Reshiram or Zekrom — is now `NOT_IN_FORMAT` in GLC. Closes issue #93,
+filed by the 2026-08-24 hygiene pass, whose "vendored, not yet enforced"
+annotations on `SetCarveout` are removed because they are no longer true.
+
+**Why it was a real bug, not dead data.** The GLC pool rule passes a card three
+ways: set prefix, regulation mark, or the reprint oracle (§2.1.5). `cel25cc`
+matches no GLC prefix and carries no regulation mark — but every Classic
+Collection card is a fingerprint-identical reprint of an older print, which is
+exactly what the oracle waves through. Against the real catalogue the whole set
+therefore validated as GLC-legal: a legality **false-negative**, the app telling
+a user an illegal deck is legal. The pure suite never saw it because a test with
+no oracle injected gets a `NOT_IN_FORMAT` from the pool rule for an unrelated
+reason and looks fine; the new fixtures inject the production shape
+(`isInFormatByReprint: () => true`) so the carve-out is the only thing left.
+
+**Shape.** §2.3.6 item 5 defines the GLC pool as BW-onward **minus** the
+carve-outs — subtraction, not another way in — so the deny is evaluated ahead of
+the oracle, and the pool rule takes a `carvedOut` predicate and stays quiet about
+those cards so one illegal card yields one violation row. The deny keys on
+`setTcgdexId`, the exception on `normalizeName(name)`: the same keys bans and
+exclusive groups already use. Keying the deny on name alone would fail every
+Blastoise ever printed — a false *positive*, worse for a user than the gap being
+fixed — so there is a fixture for that too. Basic Energy is exempt (§3.3), and
+carve-out modes other than `deny_except` are ignored rather than guessed at.
+
+**Consequence.** No new violation code and no API/frontend change: `NOT_IN_FORMAT`
+already means "outside this format's pool". A stored GLC deck holding a
+non-excepted Classic Collection card now reports **Not Legal** where it used to
+report legal. `data.test.ts` pins the carve-out's set id to the id the PTCGL
+alias table maps `CEL-CC` to, because a carve-out keyed on a set id fails
+silently if upstream re-keys the set. `test:deck` 68/68 (the fixture fails before
+the change, `expected illegal, got []`), full CI-equivalent green locally.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
