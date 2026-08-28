@@ -11589,4 +11589,42 @@ narrowed anything a reader — or an analyser — can rely on.** Returning a val
 built from the allow-list is a different and stronger claim than returning the
 caller's value with a blessing attached.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
+## 2026-08-28 — The mobile tape: above the permission prompt, one hop, and a quieter transcript
+
+A 5m56s iPhone screen recording of Deck-E, narrated in the reader's own words
+and with two of the five defects typed into the conversation as it happened.
+Four fixes, each with a before/after control run in the same sitting.
+
+**He stood on the permission prompt.** *"I'd like him to like jump up above the
+permission prompt … so we can actually read the text that he's covering up."*
+His phone park box anchored to the composer, and the approval card is a sibling
+above it. `parkFloor.ts` now takes the higher edge, with a ceiling so a tall card
+cannot push him off screen. Measured at 390x844 on the real app: **101px of the
+card behind him → 8px of clearance.**
+
+**He drifted downward for five seconds.** Tracked frame by frame at 10 Hz, his
+silhouette fell in six discrete hops over ~90 CSS px — the mark watch firing six
+times, because any move over 1px bought a full flight. A size threshold alone
+took it to four; the missing idea is that **you cannot fly to a moving target**,
+so a move arriving while the layout is still settling is a cut rather than a
+journey. Replaying the tape's own six hops into the real app: **6 flights → 1.**
+
+**`express` was telegraphed.** *"The 'change how he looks' commands don't need to
+be telegraphed to the user ever."* It is the tool's own documented contract. The
+chip came from the pass that made `showScreen` visible, whose reasoning is
+entirely about panels — a panel is a thing the next leg has to know about; an
+animation is the character moving, and the reader is watching it.
+
+**He proposed a write when asked to read.** *"You attempted to edit the strategy
+guide again instead of just looking at it."* Reproduced against the live model,
+n=44 — eight proposed guide-writes, **all eight byte-identical to the guide he
+had just read.** Not a bad judgement about what to write; nothing to write. So
+the fix is structural, on the precedent `declined.ts` set: a write that would
+change nothing is neither asked about nor run. The accompanying prompt paragraph
+is credited with nothing — it measured 2/12 before and 2/12 after.
+
+The fifth — lookups on a message that asked nobody anything — is a prompt rule
+and is the one change here with no measurement behind it: the probe could not
+reproduce it from a cold turn on either variant.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-28_
