@@ -11627,4 +11627,39 @@ The fifth — lookups on a message that asked nobody anything — is a prompt ru
 and is the one change here with no measurement behind it: the probe could not
 reproduce it from a cold turn on either variant.
 
+## 2026-08-28 — The chat bar's drift was WebKit unwinding a scroll, not Deck-E chasing a mark
+
+**A correction to the entry above it.** That pass read the post-keyboard drift as
+Deck-E re-parking six times and fixed that — correctly, and it was the wrong
+layer. The thing that drifts is the PANEL; he was faithfully tracking a composer
+that is itself sliding.
+
+The panel is `fixed; bottom: 0`, the LAYOUT viewport's floor. iOS does not shrink
+the layout viewport for a keyboard, only the visual one, so WebKit scrolls the
+document to reveal the focused input — even a document held with `overflow:
+hidden` — and every fixed layer rides that scroll. `character/viewport.ts` had
+the measurement already, taken on a real iPhone for an unrelated bug: the canvas
+goes `0..760` with the keyboard down and `-268..492` with it up.
+
+The reveal half works. The unwind half is the defect: WebKit returns the document
+to 0 **on its own clock, after the keyboard's own animation has finished**, and
+the panel rides all of it. No CSS transition to shorten, because none of it is
+ours.
+
+`keyboardInset.ts` lifts the panel's floor by the measured keyboard height and
+pins the document at `scrollY === 0`. With nothing left to reveal there is no
+reveal-scroll and no unwind. The two halves ship together — pinning alone would
+take away the only thing keeping the composer clear of the keyboard — and a
+property test asserts no sample can separate them.
+
+Measured at 390x844 against the real component, with a control: the bar lifts
+**0px** for a 268px keyboard before and **268px** after, his mark comes with it,
+and there is **0px of drift across 2s** once the keyboard has gone.
+
+Honest about its own limits: a headless browser has no software keyboard. The
+probe fakes `visualViewport` on the real object and dispatches its real event, so
+the wiring runs as it does on the phone — but WebKit's reveal-scroll is not
+reproducible in any headless engine and is not claimed to be tested. The
+arithmetic is pinned against the hardware numbers instead.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-28_
