@@ -1187,4 +1187,25 @@ returns partial findings labelled as incomplete rather than nothing.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
+## 2026-08-29 — Two agent-layer flows from the agentic pass
+
+**Card rules text**: `get_card` renders abilities, attacks, effect text and
+weakness/resistance from the migration-003 tables (`card_ability`,
+`card_attack`, `card_matchup`, `card.effect`/`retreat`), making the catalog
+the grounding source for rules claims on both agent front-ends (MCP and
+Deck-E).
+
+**Battle-log deck inference**: `add_battle_log` with no `deck_id` calls
+`POST /decks/log-preview` — parse the pasted log, score it against every
+deck's current-version card list (`scoreDeckMatch`: name overlap plus
+normalized PTCG Live card codes, both players considered) — and returns
+ranked candidates as a pure read (capped at 40 recent decks, per-user rate
+limited). The write happens only on a second, explicit call, and Deck-E's
+approval card is where the reader confirms. Deck-E additionally gained
+turn guards (`apps/api/src/decke/turnGuards.ts`): empty-answer,
+truncation, cross-tool error-budget, phantom-action and ungrounded-card-id
+detectors wired into the chat loop, each answering a failure mode mined
+from the owner's real conversation history (see the repo's
+`roadmap/plans/decke-agentic-pass/HISTORY-MINE.md`).
+
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-29_
