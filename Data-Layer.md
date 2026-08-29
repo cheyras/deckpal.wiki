@@ -754,6 +754,110 @@ REVOKE UPDATE, DELETE ON price_history FROM pokedex;
 - Create next month's partition in the sync job (fail-closed: if the partition is missing, the insert errors rather than silently landing in a DEFAULT partition — so **do not create a DEFAULT partition**).
 - `ALTER TABLE price_history_YYYY_MM SET (fillfactor = 100)` — append-only, no HOT updates needed, packs pages tight, which matters on microSD.
 
+### 4.7 Tiered retention — the answer to "and then what?"
+
+§4.6 sizes the append-only history and says old partitions "can be `DETACH`ed +
+`pg_dump`ed to cold storage." Shipped 2026-08-29 (migration `048_price_bucket.sql`),
+that turned into a real mechanism, because the projection needed revisiting at
+cloud scale. Measured against the live database, counts not estimates:
+
+| Fact | Number |
+|---|---|
+| Pokémon rows/day that join to a `card_variant` | 28,622 |
+| Storage per `price_observation` row | ~112 B → ~3.2 MB/day |
+| Daily-forever, Pokémon + Magic + Yu-Gi-Oh | **~6.6 GB/year** |
+| Supabase Pro includes | 8 GB |
+| The two-year Pokémon backfill | ~2.5 GB |
+
+Daily-forever is dead on arrival on the cloud tier. So retention is tiered by
+AGE, and each non-daily tier stores the **shape** of its period rather than a
+closing value:
+
+| Tier | Window | Where | How it expires |
+|---|---|---|---|
+| daily | ~30 days | `price_observation`, all nine metrics | monthly partition DETACHed, DROPped one run later |
+| weekly | ~30 days → ~6 months | `price_bucket` `grain='week'` | quarterly sub-partition DROPped |
+| monthly | beyond ~6 months | `price_bucket` `grain='month'` | never — month grain is forever |
+
+Steady state ~2.9 GB growing ~0.27 GB/year, against 6.6 GB/year.
+
+**Each bucket stores `open, high, low, close, high_on, low_on, mean, median,
+n_obs` over `market_minor`.** The evidence, measured over 633,431 real weekly
+buckets (>=6 observations, >\$0.50):
+
+- **Close alone misleads 46.8% of the time** — that fraction of weeks close at or
+  near an extreme of their own range. This is the core justification for OHLC.
+- Average intra-week range is 4.2% of close; 11.0% of weeks swing >10%; 2.5% >25%.
+- Mean and median diverge >5% in only 1.9% of weekly buckets — median earns its
+  column monthly, where a longer period lets one spike-day distort the mean more.
+- **`corr(stddev, high-low) = 0.9878`** — a stored variance column would be
+  redundant with the range. Volatility is DERIVED on read (Parkinson /
+  Garman-Klass). Parkinson (1980) is why that is not a compromise: the range is a
+  *more* efficient volatility estimator than close-to-close sampling, so these
+  buckets measure volatility better per byte than the daily closes they replace.
+- **VWAP is impossible: TCGCSV supplies no volume.** Recorded so nobody
+  rediscovers it. For the same reason the arithmetic mean IS the time-weighted
+  mean — observations are daily and evenly spaced.
+
+Only `market_minor` is bucketed. It is the one metric every consumer reads, and
+Cardmarket maps its headline `trend` into it, so EUR series are covered too.
+Bucketing all nine would multiply storage ~9x for columns nothing reads
+historically; they are deliberately lost with the partition.
+
+**The job that does it verifies before it deletes.** Per month, in order:
+snapshot `n_obs`; upsert both grains; recompute the same aggregation into a TEMP
+table and `EXCEPT` it against what is stored, BOTH directions; check conservation
+(`sum(n_obs)` over the month buckets equals the distinct
+`(variant, source, currency, day)` count in the partition — a series that got no
+bucket at all cannot hide from this); check no bucket SHRANK; only then DETACH +
+rename to `…_retired`. The DROP happens ONE RUN LATER, after re-deriving the
+month bucket from the retired table itself — one month of undo for the cost of
+one month's storage. Month buckets are built from the daily rows and never from
+week buckets: a median of weekly medians is not a median.
+
+ISO weeks straddle month boundaries, so ownership is pinned — rollup(M) owns
+every week whose START falls in M, and reads the PARENT table so a straddler sees
+its first days of M+1. Oldest-first processing makes that safe by induction.
+
+**The reader picks a grain from two cheap floors** rather than by introspecting
+partitions: `day_floor = max(month bucket_start) + 1 month`,
+`week_floor = min(week bucket_start)`. `GET /cards/:cardId/prices` serves month,
+then week, then day, in one point shape — a day being a degenerate bucket with
+`open=high=low=close`, `n=1`. Two seams overlap by up to six days each; an
+overlap was chosen over a gap deliberately, because a hole in a chart reads as
+missing data.
+
+**Completeness is checked before correctness**, and that distinction was found
+the hard way. Every check above compares the buckets to THE PARTITION — the right
+question for "did the rollup summarise correctly" and completely blind to "was
+there anything to summarise". A month with an eight-day ingest outage (the shape
+of the 2026-08-08 one) rolls up, verifies perfectly, retires and drops, and the
+outage becomes permanent. So a month with days carrying no observation at all is
+REFUSED by name, with `--allow-gaps` as the acknowledgement that TCGCSV never
+published them.
+
+**A refusal HALTS the run rather than skipping the month.** Rolling past it would
+move `day_floor` beyond a month whose daily rows are only served BELOW that
+floor — the data would sit in the database visible at no grain, a months-long
+hole in every chart. Halting keeps `day_floor` at the first un-rolled month,
+which is the invariant the reader silently depends on.
+
+**`price_bucket` carries RLS on the parent AND on every partition.** Postgres
+does not apply a parent's policies to a partition reached directly by name, and
+the API serves the public price endpoint under `SET LOCAL role` =
+`anon`/`authenticated`, which hold default CRUD grants on Supabase. After the
+rollup runs, this table is the only copy of that history.
+
+The ultimate backstop: even a wrongly-dropped month is recoverable, because
+TCGCSV's daily archives are the durable copy and `backfill.ts` replays them.
+Which is also why `backfill` treats a day covered by a bucket as already
+ingested — otherwise a replay across a rolled-up range would rebuild the very
+partition the rollup verified and retired, greenly. But only when the bucket
+PROVES the day was there: a day counts as covered only when some series'
+`n_obs` equals its bucket's full span, because a week bucket with `n_obs = 2`
+spans seven days and witnessed two. Without that, the rollup buries a hole and
+the repair tool then skips exactly the days needing repair, reporting success.
+
 ---
 
 ## 5. Images & disk — the critical Pi constraint
@@ -1133,4 +1237,4 @@ Every command in this document was run from `/tmp/claude-1000/-home-cheyras/9d47
 
 Scratchpad is session-scoped and will be discarded; the shallow clone of `cards-database` was deleted after measurement to free tmpfs.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-26_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
