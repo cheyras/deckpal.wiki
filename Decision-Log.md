@@ -12177,3 +12177,88 @@ live `get_card` call on a deployed preview remain owed before the prompt
 wording is iterated further.
 
 _Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-29_
+
+## 2026-08-29 — Rarity glyphs are sized by ink area, not by bounding box
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `lib/rarityShapes.ts` registers every rarity glyph as MEASURABLE
+geometry (a polygon's points, or a circle) rather than as an opaque SVG path
+string, computes each shape's area, and derives its render scale as
+`opticalScale = sqrt(TARGET_INK_AREA / inkArea)`. `RarityMark` applies that scale
+about the glyph's centre. Multi-glyph rows are spaced by `GLYPH_GAP_RATIO`
+(0.08), a fraction of glyph size rather than a fixed pixel gap.
+
+**Why:** Every glyph was drawn to the same 24x24 viewBox, so their BOUNDING
+BOXES matched while their ink did not. A five-point star covers ~37% of the area
+a circle of the same box covers and a diamond ~64%, so the stars read as
+noticeably smaller than the circles — which is what the owner saw. Matching boxes
+is the wrong invariant; matching ink is the right one. Measured before/after, on
+a 24x24 box: circle 254.5 -> scale 0.627, diamond 162.0 -> 0.786, star 95.2 ->
+1.025, star-outline 116.0 -> 0.928, sparkle 80.0 -> 1.118. Ink spread across the
+whole set afterwards: **0.000%**.
+
+**Implications:**
+
+- **The scale is DERIVED, never hand-tuned, and that is the point.** The owner
+  asked for "a standing system so that all rarity glyphs throughout the TCG (and
+  for future TCGs that will be added later) automatically visually read as the
+  same size". A lookup table of eyeballed numbers would look identical today and
+  rot the moment anyone adds a shape. A contract test asserts the sqrt identity
+  exactly, so pasting a magic constant FAILS — adding a shape to a future game
+  means drawing it and nothing else.
+- Area is exact and dependency-free: the shoelace formula for polygons,
+  `pi*r^2` for circles. Shapes must therefore be authored as polygons or
+  circles; a future shape needing curves has to flatten them or extend the area
+  function, and the registry says so.
+- `TARGET_INK_AREA` (100) is the single tuned constant in the system. It is
+  bounded from above by the requirement that the largest scaled glyph still fit
+  the 24x24 box — the sparkle binds it at 22.36. Raise it and the sparkle
+  overflows and clips. Because stars are the sparsest shape, parity is reached by
+  bringing circles and diamonds DOWN rather than pushing stars out of the box,
+  which is normal practice in icon design.
+- Outline shapes are measured as outer area minus inner area, not as their filled
+  twin's area, or hollow marks would still read small.
+
+## 2026-08-29 — The cloud tier can actually fill set imagery (the crosswalk had no effect without this)
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `resolveSourceUrl()` in `apps/api/src/images/handler.ts` now
+consults `setImageFallbackUrl()` when a set logo/symbol has no recorded source,
+and `cloudWarm` gained `--assets sets|cards|both` (default both) so set imagery
+has a bulk fill path at all.
+
+**Why:** Two gaps meant the 43-entry crosswalk shipped earlier the same day could
+never have reached deckpal.app, and both failed silently:
+
+- The cloud handler's set branch ended `return null` under a comment reading
+  "Set imagery has no derivable URL — the upstream path lives in card_set, and
+  every recorded set row carries it. A NULL here is a real dead end." That was
+  true when written and stopped being true when the crosswalk landed; nothing
+  told the handler. Every one of those 43 assets would have kept answering the
+  placeholder forever, no matter how many times the page was viewed.
+- `cloudWarm` built its work-list purely from `card.images.low/high`. Set logos
+  and symbols were left entirely to per-page-view lazy fill, so there was no bulk
+  command to run even once the handler could resolve them.
+
+**Implications:**
+
+- Resolution ORDER is load-bearing and tested: a recorded `source_url` still
+  wins; the crosswalk is consulted only when there is none; a (setId, kind) the
+  crosswalk does not know still resolves to `null`, which is the honest dead end.
+  Card behaviour is untouched.
+- The provenance written is the URL ACTUALLY FETCHED, never the assumed crosswalk
+  entry, and the write still goes through `putStorageAsset` — contract B1 is
+  unchanged. Nothing is written unless a fetch succeeded; a miss still answers
+  the placeholder with the existing short TTL so it self-heals.
+- The comment above `resolveSourceUrl` was extended rather than replaced. It
+  documents a real past bug in detail and is worth keeping; it now also records
+  that set imagery has exactly one more thing to try and what governs it.
+- The fill itself is an operator action, not a deploy-time one:
+  `pnpm --filter deckpal-images warm:cloud -- --assets sets`. It needs no
+  credentials because it drives the DEPLOYED tier's own lazy fill rather than
+  uploading anything itself — deliberately, so there is only one implementation
+  of the provenance rules. It therefore only works once this code is live.
+- Dry run against production on 2026-08-29: 398 set assets in the work-list
+  (2 per set across 199 sets). Most already exist and answer a cheap `302 HIT`.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
