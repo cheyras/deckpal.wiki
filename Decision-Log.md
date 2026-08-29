@@ -11869,4 +11869,172 @@ the variables, so the two never fight over one declaration.
 Filmed again on the simulator, both entrances: he holds a constant offset to the
 composer for the whole slide. No trail, no overshoot, no hop.
 
+## 2026-08-29 — Rarity is drawn as the mark the card actually prints, read off the scans
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `rarityGlyph()` — five Unicode characters standing in for all 30
+catalog rarity values — is replaced by `lib/rarity.ts` (a data table) and
+`components/RarityMark.tsx` (hand-authored SVG). Every entry is derived from a
+real high-resolution card scan, named in that entry's comment, and NOT from a
+press release, a wiki, or a prose description.
+
+**Why:** The old mapping collapsed `Illustration rare`, `Special illustration
+rare`, `Hyper rare` and `Ultra Rare` onto one white star, so a card printing
+three gold stars and a card printing one black star looked identical in the
+grid. Two things only the scans could settle:
+
+- **Hyper rare prints THREE gold stars** (jtg/188). One gold star is
+  Illustration rare (me1/133), two gold is Special illustration rare (me1/177).
+  A first pass built from a written source had Hyper rare at two.
+- **Six rarities print a plain star where we had invented a letter badge** —
+  `V`, `PRIME`, `LEGEND`, `RADIANT`, `TGU`, `SH`. That is the same defect the
+  owner complained about for set symbols (a badge of letters standing in for the
+  real glyph), reproduced in the rarity marks. Corrected against swsh12/008,
+  hgss2/84, hgss2/90, swsh12/016, swsh12tg/TG23 and swsh45sv/SV105.
+
+**Implications:**
+
+- **The print is the source of truth.** Do not "improve" an entry from a
+  description; fetch `https://images.pokemontcg.io/<set>/<number>_hires.png` and
+  look at it. Every entry cites the card it was read from, so any claim in the
+  table is re-checkable by one HTTP GET.
+- The printed colour tracks the CARD's own background — a star is inked black on
+  a pale card and white on a dark one — so it is contrast, not identity. Our UI
+  has a single dark surface, so `black` resolves to `currentColor` and both read
+  as the REGULAR star. **The distinction that must survive is regular vs gold.**
+  `Double rare` and `Ultra Rare` are allowed to look alike, because they do on
+  the card; do not invent a matte-vs-metallic treatment to separate them.
+- We author the geometry ourselves. No Pokémon-specific rarity artwork is
+  cleanly licensed: Malie's SVG set publishes no reuse grant (its licensing
+  section reads "FIXME") and Bulbagarden's files carry only an uploader's
+  fair-use claim. Shipping traced or downloaded marks was rejected in favour of
+  our own shapes, which is also what the owner asked for.
+- `Promo`, `Classic Collection` and `Black White Rare` are **UNVERIFIED** — no
+  scan was obtained for them. They keep their previous treatment and say so in
+  the table. Do not quietly promote them.
+- A contract test the implementing agent could not edit pins the star ladder and
+  forbids a `wordmark` shape on any of the six corrected rarities, so this cannot
+  silently regress.
+
+## 2026-08-29 — Card boxes use the real card's geometry: 63 x 88 mm, radius 4.7619% of width
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `lib/cardGeometry.ts` is the single source of truth for every box
+that draws a card. A standard Pokémon TCG card is **63 x 88 mm with a 3 mm
+corner**, so the box aspect becomes `63 / 88` (0.7159090909) and the corner
+radius becomes **4.7619% of the rendered width** — about 11.7px at our 245px
+grid tile, 28.6px in a 600px detail view. The ratio and the percentage are
+COMPUTED from the three millimetre constants, never typed in as decimals.
+
+**Why:** Both numbers used to be arbitrary. The box was `245 / 337` (0.7273,
+**1.55% too wide** — a 5.2px vertical error at 245px) with a flat `8px` radius.
+Card art without an alpha channel therefore showed the photographed card's own
+rounded edge sitting inside a differently-rounded frame. A percentage radius
+also fixes a subtler bug: a fixed pixel radius makes a thumbnail and a detail
+view different SHAPES, where a proportional one keeps them the same card.
+
+**Implications:**
+
+- `GridView`'s `IMG_RATIO` is derived from the same constant. It feeds
+  virtualised row-height arithmetic, so if it ever disagrees with what
+  `CardImage` paints, rows overlap, total scroll height is wrong and
+  `scrollToIndex` centres on the wrong row. Deriving it makes that
+  unrepresentable rather than merely unlikely.
+- A percentage `border-radius` resolves against each axis INDEPENDENTLY, so the
+  horizontal and vertical percentages are given separately (4.7619% / 3.40909%).
+  Collapsing them to one value gives an elliptical corner on a non-square box.
+- `BinderView` had a third ratio (`300 / 418`) across three synchronised layers;
+  all of them move together or the pocket alignment breaks.
+- Empty and loading placeholders (Profile, Deck-E screen, approval card, landing
+  mockups) share the token, or the layout visibly shifts when art loads.
+- **The 3 mm radius is triangulated, not official.** It comes from a Japanese
+  die-cutting specification quoting 63x88 with "R3" corners plus a Pokémon-
+  specific size guide; a second manufacturer quotes 2.5 mm for standard cards,
+  and one source notes the radius varies between print runs. The credible range
+  is 2.5-3.0 mm and no TPCi factory drawing is published. The 63x88 footprint,
+  by contrast, is well attested and unchanged since 1996. The module says all of
+  this in a comment rather than implying a precision we do not have.
+- `routes/Scan.tsx` already carried `CARD_ASPECT = 63 / 88` for its capture
+  guide. The right number was in the codebase; it just was not where the grid
+  could see it.
+
+## 2026-08-29 — The hover lift moves the card's FRAME, not the image inside it
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `premium.css` no longer transforms `a:hover img` / `button:hover
+img`. The lift is scoped to `.px-card-art` — the wrapper `CardImage` draws, the
+one that owns `overflow-hidden` and the border radius — in both the default and
+the `prefers-reduced-motion` block.
+
+**Why:** The old rule scaled the `<img>` INSIDE a frame that did not move, so
+the frame cropped the extra pixels off every edge. The card did not grow; its
+own art was eaten. Transforming the rounded, clipping box scales the clip along
+with its contents, so nothing is cropped. Measured after the change: the frame
+goes 241.81px -> 245.20px on hover and the card is uncut.
+
+**Implications:**
+
+- **This was a deliberately global selector and its blast radius was the bug.**
+  `a:hover img` also moved set logos, set-symbol tiles, Pokédex species sprites,
+  the desktop and mobile avatars, the collapsed-nav brand mark and the landing
+  and auth brand marks. None of those are card art; they are now still, and that
+  is the intended outcome, not collateral damage. Verified: a set logo's own
+  `transform` is `none` on hover, and its offset inside its link is unchanged.
+- Cropped thumbnails that do NOT go through `CardImage` (deck and list covers,
+  table-view rows, deck-builder rows) also stop lifting. Reaching them would
+  mean reinstating the unscoped rule, which is what caused the clipping.
+- The transformed frame paints in its own stacking context, so it takes
+  `z-index` on hover to stay above its grid neighbours. An ancestor with
+  `overflow-hidden` would still clip a grown card; that fix belongs in the
+  ancestor, not here.
+- `:focus-visible` is included alongside `:hover`, so the affordance is not
+  hover-only, and the reduced-motion block carries exactly the same scoping.
+- The class name `.px-card-art` is a contract between this file and
+  `CardImage.tsx`. Renaming it in one place silently disables the effect.
+
+## 2026-08-29 — Set symbols and logos: a static crosswalk fills 43 of the 90 gaps, 47 stay blank on purpose
+
+**Decided by:** @cheyras, implemented by Claude Opus 5 via a Ringer swarm
+**Decision:** `packages/storage/src/setImageFallback.ts` holds a static
+(setId, kind) -> source URL crosswalk. `setWarmer` consults it when
+`card_set.logo_url` / `symbol_url` is NULL, and `SetSymbolTile` no longer gates
+the image on a catalog URL that is null for exactly the sets we are trying to
+fill. **43 pairs become fillable; 47 stay blank deliberately.**
+
+**Why:** For all 90 missing pairs BOTH catalog columns are null, so the warmer
+never even tried and the UI fell back to a derived letter tag — `TG` on every
+Trainer Gallery, `PE` on Prismatic Evolutions, `ME02` on Phantasmal Flames. Two
+findings made this cheaper than it looked:
+
+- **Our ids are zero-padded and dotted; the source's are not.** `me02` -> `me2`,
+  `sv08.5` -> `sv8pt5`, `sm3.5` -> `sm35`, `cel25cc` -> `cel25c`. A plain id
+  match found nothing; normalising found 54 of 90.
+- **Subsets serve their parent's symbol under their own id.** Verified byte-for-
+  byte: `swsh12tg/symbol.png` and `swsh12/symbol.png` are identical (md5
+  `d83e51dffd610a4d8fd4f27f4f72e396`). So Trainer Gallery, Galarian Gallery,
+  Classic Collection and Shiny Vault need a fetch, not a fallback rule.
+
+**Implications:**
+
+- **All 12 McDonald's Collection LOGOS stay excluded**, upholding the 2026-08-10
+  ruling. Independently reproduced here: nine of them are byte-identical at
+  76,597 bytes — the McDonald's corporate mark, not a set logo. The **9
+  McDonald's SYMBOLS are included** (owner's call, 2026-08-29): unlike the
+  logos, each is distinct and is the genuine printed expansion symbol.
+- **The four EX Trainer Kit logos stay excluded** (owner's call, 2026-08-29):
+  they are one byte-identical generic "Trainer Kit" wordmark, and the same logo
+  on four different sets reads as a bug rather than as design. All 20 Trainer
+  Kits keep their text treatment, which at least is uniform.
+- **Three files come from Bulbagarden** (MEE symbol, MEP Black Star Promos
+  symbol, My First Battle logo) under a contributor fair-use claim rather than a
+  transferable licence. The owner accepted that risk knowingly for these three
+  only; it is not a precedent for the slot.
+- **Nothing here has been warmed yet.** This commit is code plus tests only — no
+  database write, no Supabase Storage write. The actual fill is a separate,
+  owner-approved operation, and the cloud path only takes effect once deployed,
+  because `warm:cloud` drives the DEPLOYED image tier's lazy fill.
+- Provenance still goes through the B1 choke point with `fromUrl(<the URL
+  actually fetched>)`. The fallback sources are PNG, not the TCGdex `.webp` that
+  `setImageSourceUrl()` assumes, so the source-URL derivation handles both.
+
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_

@@ -645,6 +645,7 @@ copyright 12px/500/21px `--text-muted` → disclaimer → contact → legal link
 |---|---|---|
 | Tile footprint @1440 desktop | **207.81 × 364.52 px** | M |
 | Card image | **207.81 × 290.52 px**, `border-radius: 8px`, `object-fit: fill` | M |
+| **Card geometry — OURS, 2026-08-29** | `lib/cardGeometry.ts` is the single source of truth. A physical card is **63 × 88 mm with a 3 mm corner**, so the box is `aspect-ratio: 63 / 88` (0.7159090909) and the radius is **4.7619 % of the rendered width** (`4.7619% 3.40909%` — a percentage radius resolves per axis, so the two differ) — ≈11.7 px at a 245 px tile, ≈28.6 px at 600 px. Both derived values are COMPUTED from the millimetre constants. Replaces the old arbitrary `245 / 337` (1.55 % too wide) and flat `8px`. `GridView`'s virtualisation ratio is derived from the same constant so rows cannot drift. The 3 mm radius is triangulated (credible range 2.5–3.0 mm), the 63 × 88 footprint is well attested. See DECISIONS.md 2026-08-29 | I |
 | Image aspect ratio | **0.7153** rendered, matching the source asset's intrinsic **299×418**. A separate `aspect-ratio: 0.714286 / 1` (= 5 ∶ 7, the physical card ratio) appears on 50 elements — that is the *container/skeleton* ratio | M |
 | Source image URL shape | `…/fit-in/300x418/filters:format(webp)/images/cards/<set>/<set>-<num>.png` — a thumbor-style resize service. **We must build the equivalent locally** | M |
 | Footer block height | **74px** total | D |
@@ -653,11 +654,13 @@ copyright 12px/500/21px `--text-muted` → disclaimer → contact → legal link
 | Price | Same row, right-aligned, 16px/400/23px, `--change-positive` `#35F197`. `N/A` when unpriced | M |
 | Number row | 12px/400/23px `--text-muted`, left ("#001") | M |
 | Rarity glyph | Same row, right — ○ Common · ◇ Uncommon · ☆ Rare · ☆☆ Double Rare (rendered as glyphs, not tokens) | M |
+| **Rarity mark — OURS, 2026-08-29** | We no longer render a text glyph. `components/RarityMark.tsx` draws an authored SVG per rarity from the table in `lib/rarity.ts`, which covers all **30** catalog rarity values and is derived from **actual card scans** (each entry cites the card, e.g. `jtg/188`). Key facts only the scans settle: Hyper rare prints **three** gold stars, Special illustration rare two, Illustration rare one; and six rarities (`Holo Rare VSTAR`, `Rare PRIME`, `LEGEND`, `Radiant Rare`, `Full Art Trainer`, `Shiny rare V`) print a plain star where an earlier pass had invented a letter badge. Printed colour tracks the card's own background, so `black` resolves to `currentColor`; **the distinction that survives is regular vs gold**, and `Double rare`/`Ultra Rare` are allowed to look alike because they do in hand. `Promo`, `Classic Collection`, `Black White Rare` are UNVERIFIED. See DECISIONS.md 2026-08-29 | I |
 | "+N Variants" badge | Bottom-left **overlay on the image**, `--surface-tertiary-transparent` fill, radius ~6, 12px/500/18px `--text-muted`, count in bold | M |
 | Hover transform / shadow | **None. No change measured** — not on the tile, not on the image, not on the name link. Hovering the tile and diffing all 60 captured computed properties before/after yields an empty delta, and the CSSOM contains no `:hover` rule that matches any part of the tile. pkmn.gg's card tile is completely inert on hover | M |
 | Pressed / `:active` | **None. No change measured**, and there is **not one `:active` rule in the entire stylesheet** | M |
 | Focus ring | **None.** The name link is reachable by Tab and matches `:focus-visible`, but the only ring is the Chromium UA default (`outline: auto 1px`). No authored focus style exists anywhere (§3.10) | M |
 | **Our addition (I)** | Faithfully reproducing "no feedback at all" would be a regression. Implement `translateY(-4px)` + `--shadow-elevated` over `--duration-fast`, and a 2px `--action-primary-strong` focus ring at 2px offset. **Flag both as ours — pkmn.gg has neither** | I |
+| **Hover, as shipped — OURS, 2026-08-29** | The premium skin lifts the card on hover, but the transform is on the **frame**, not the `<img>`: `.px-card-art` is `CardImage`'s wrapper, the element that owns `overflow-hidden` and the radius. Transforming the img instead scaled it *inside* a frame that did not move, so the frame cropped every edge — the card did not grow, its art was eaten. Measured after the fix: 241.81 px → 245.20 px, uncut. The rule was previously the unscoped `a:hover img`, which also moved set logos, set-symbol tiles, species sprites, avatars and brand marks; those are deliberately still now. `:focus-visible` is included, and the `prefers-reduced-motion` block carries identical scoping. See DECISIONS.md 2026-08-29 | I |
 
 **Grid variants of the same tile** (all **M**):
 
@@ -1498,4 +1501,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-20_
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
