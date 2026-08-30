@@ -12475,8 +12475,10 @@ denormalised (composite FK). `owned`/`price` become the printing's own
 numbers; engine/PTCGL/PDF aggregate to card level, Mass Entry stays per
 printing. Snapshots gain variant identity; the diff treats variant-less
 snapshots as "primary, never a change" and reports same-total printing
-swaps separately. UNAPPLIED: migration + API deploy must land in one step
-(backup + scratch dry run first). Full entry in repo `DECISIONS.md`.
+swaps separately. Applied to production 2026-08-29 after a backup
+(`backup_deck_card_20260829`) and a passing scratch dry run; verified live
+(278/278 rows backfilled, PK swapped, owner scenario browser-verified on
+deckpal.app). Full entry in repo `DECISIONS.md`.
 
 ## 2026-08-30 — The retention catch-up on production, and the two things only production could show
 
