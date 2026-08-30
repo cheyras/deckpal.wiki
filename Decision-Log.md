@@ -12440,4 +12440,42 @@ the same parent-only RLS gap (021 enables the parent alone). It is pre-existing,
 sits on the ingest path, and widening this change to cover it would be scope this
 plan did not ask for. Flagged here so the next reader finds it.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
+## 2026-08-29 — UI preferences move to the account; localStorage becomes the cache
+
+Migration 049 + `GET`/`PATCH /me/settings` and `GET`/`PUT /me/showcase`: the
+five device-local UI preferences (Deck-E visibility, skin, top bar, Series
+index sort/grouping) and the profile showcase move to `user_settings` /
+`user_showcase` — both tables existed since 005 with RLS. localStorage is
+demoted to an offline cache; `lib/settingsSync.ts` applies the account's
+values on boot/sign-in with a one-time upward migration of local choices.
+`skin`/`topbar` columns are NULLable (NULL = follow the app default). Full
+entry in repo `DECISIONS.md`.
+
+## 2026-08-29 — List covers are a mosaic of the list's own cards
+
+`GET /lists` summaries carry `coverImages` (up to 8 distinct cards, cover
+pick first); the tile renders only fill-able grids (4×2 / 3×2 / 2×2 / 3×1 /
+2×1) with a `+N` chip for overflow. Distinct by card — duplicates are a
+quantity, not tiles. Full entry in repo `DECISIONS.md`.
+
+## 2026-08-29 — Smart lists: a saved query, re-evaluated on read
+
+Migration 050 (`card_list.rule` JSONB). A rule-backed dynamic list evaluates
+`missingForGoal` on every read — own a card and it leaves the list, which is
+what the owner expected "dynamic" to mean. One shared parser with
+`addMissing`; "remove" is an exclusion (undoable, restorable in the rule
+editor); `PATCH {rule:null}` pins the list into stored rows. New mutation
+ops `list.rule.set`/`list.rule.exclude` with real undo. Full entry in repo
+`DECISIONS.md`.
+
+## 2026-08-29 — Variant-scoped decks: one row per printing (migration 051)
+
+`deck_card` PK becomes `(deck_id, card_variant_id)`; `card_id` kept
+denormalised (composite FK). `owned`/`price` become the printing's own
+numbers; engine/PTCGL/PDF aggregate to card level, Mass Entry stays per
+printing. Snapshots gain variant identity; the diff treats variant-less
+snapshots as "primary, never a change" and reports same-total printing
+swaps separately. UNAPPLIED: migration + API deploy must land in one step
+(backup + scratch dry run first). Full entry in repo `DECISIONS.md`.
+
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-29_
