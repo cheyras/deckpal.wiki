@@ -12688,4 +12688,80 @@ short to be evidence. The `chat.mjs` threading is pinned in
 `chatWiring.test.ts` — an unthreaded ledger is this repository's most repeated
 defect, and this pass found two more of them in #138.
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-29_
+
+## 2026-08-29 — `prices-cardmarket` could write half of what it reported, and nothing would say so
+
+**Decided by:** Chey + agent (branch `fix/cardmarket-observations`)
+**Decision:** The Cardmarket ingest READS BACK what it wrote before reporting
+success, records a `sync_run` row for a skipped run, and closes its run row on
+any failure. `rows_written` is a count taken from `price_observation`, not an
+in-process counter. No schema change.
+**Why:** `price_current` held 26,738 EUR rows, `price_observation` none for
+`source_code = 2` ever, and five nightly runs all said `ok / rows_written:
+26738`. Both tables are written from ONE array in ONE transaction, so those
+facts contradict each other. Driving the real `ingestCardmarket` against a real
+Postgres (PGlite/PG18) over migration 007 verbatim — at production shape, 19,865
+products and 26,486 priced variants, a `+0200` stamp and a non-UTC session
+TimeZone — appends every EUR row correctly, and killed every listed hypothesis
+(swallowed exception, stamp outside every partition, natural-key collision, a
+CHECK rejecting rows, metric-mapping mismatch, `ON CONFLICT DO NOTHING` hiding a
+conflict). `rows_written` was `appendObservations`’ own return value, so it
+asserted 26,738 committed history rows; and its equality with the
+`price_current` count is not a smoking gun, because under a WORKING
+implementation both numbers are `points.filter(hasAnyMetric).length`. The real
+finding: a job that reports its intentions rather than its results cannot be
+used as evidence about itself.
+**Implications:** After COMMIT the job counts `price_observation` for its own
+`(source, currency, captured_at)` and reports that; short of the priced-point
+count the run is `failed` — not `partial`, which `lastOkStamp` reads as a
+claimed stamp and would never retry — with the shortfall in `items_failed` and
+both halves named in `error`. A skip now writes a `skipped` row (SCHEMA.md always
+said it should); `prices-tcgcsv` deliberately still does not, its skip being a
+`*/15` poll. Work between `startRun` and the transaction moved inside the error
+handler: a throw there left `status='running'` forever and
+`sync_run_one_active` then failed every later `startRun` — one blip, job dead,
+silently. Nine pure tests, five of which fail against the previous code. Flagged
+and NOT fixed: `captured_at` is not truncated to the source day (Cardmarket’s
+`+0200` stamp files every price on the previous UTC day, and every 1st-of-month
+file in the previous month’s partition); `ensureObservationPartition` writes
+TZ-dependent partition bounds; `price-refresh.yml`’s Cardmarket step ignores its
+own `force` input.
+
+**Postscript — what the production run established (2026-08-30):**
+
+The four read-only queries were run, then the FIXED ingest was run against the
+live database. Results:
+
+- **The write path is correct, on production.** 28,490 EUR observations
+  inserted, read back as 28,490 stored, `ok`, and they persist. EUR prices were
+  three weeks stale and are now current. The agent's reading of `rows_written`
+  was right and the "smoking gun" that started this — `rows_written` equalling
+  the `price_current` row count — was an artefact: both are
+  `points.filter(hasAnyMetric).length`, so they are necessarily equal when the
+  job WORKS.
+- **So the 15 nightly runs from 2026-07-24 to 2026-08-09 did commit ~26.7k EUR
+  rows each, and those rows are gone.** They would live in
+  `price_observation_2026_07` and `_2026_08`; both are present, attached, and
+  were never touched by the retention rollup (which only ever processed months
+  up to 2026-06, and would have produced EUR `price_bucket` rows had it seen
+  any — there are none). Partition bounds are UTC, so the timezone hazard below
+  is not biting here. Nothing in the repository issues a DELETE against
+  `price_observation`.
+- **The mechanism is still unexplained, and there is one strong candidate.**
+  `price_observation.card_variant_id` is `REFERENCES card_variant(id) ON DELETE
+  CASCADE` (007). `card_variant` currently holds 41,471 rows with a maximum id
+  of 154,037 — a 3.7x gap, which is proof that variants have been deleted and
+  re-created at some point rather than only inserted. Any such churn silently
+  deletes price history for the affected variants, leaves no `sync_run` row and
+  no log line, and would hit EUR harder than USD (5,933 of the 28,490 EUR
+  variants have no USD rows at all). No `catalog` run is recorded between
+  2026-07-20 and now, so this is a mechanism rather than a demonstrated cause.
+
+**Owed, and deliberately not attempted here:** establish whether a catalog
+import can delete `card_variant` rows, and if so whether an append-only price
+history should really cascade from it. That is a schema-shaped question about a
+different subsystem, and the honest state is "an append-only table lost 15
+nights of rows and we do not know how". What this branch guarantees is that the
+NEXT occurrence is loud on night one instead of invisible for three weeks.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-30_
