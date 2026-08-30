@@ -769,9 +769,20 @@ cloud scale. Measured against the live database, counts not estimates:
 | Supabase Pro includes | 8 GB |
 | The two-year Pokémon backfill | ~2.5 GB |
 
-Daily-forever is dead on arrival on the cloud tier. So retention is tiered by
-AGE, and each non-daily tier stores the **shape** of its period rather than a
-closing value:
+Daily-forever is dead on arrival on the cloud tier. **Ran against the live
+database 2026-08-30**, 23 months oldest-first, every verification exact:
+
+| | Before | After |
+|---|---|---|
+| `price_observation` (attached) | 2.374 GiB | 0.216 GiB |
+| retired, awaiting DROP | — | 0.104 GiB |
+| `price_bucket` | 0 | 0.175 GiB |
+| **total** | **2.374 GiB** | **0.495 GiB** |
+| daily rows | 19,261,468 | 1,744,979 |
+| buckets | 0 | 601,035 month + 716,166 week |
+
+So retention is tiered by AGE, and each non-daily tier stores the **shape** of
+its period rather than a closing value:
 
 | Tier | Window | Where | How it expires |
 |---|---|---|---|
@@ -847,6 +858,19 @@ does not apply a parent's policies to a partition reached directly by name, and
 the API serves the public price endpoint under `SET LOCAL role` =
 `anon`/`authenticated`, which hold default CRUD grants on Supabase. After the
 rollup runs, this table is the only copy of that history.
+
+**Two things only production could show.** Supabase ships
+`statement_timeout = 2min` on the database role, and the recompute-and-EXCEPT
+verification over a week-grain month (~24k variants x 5 weeks) exceeds it — the
+catch-up died on 2025-11 AFTER writing its buckets and BEFORE detaching
+anything, which is the safe half of the failure and exactly what the ordering
+was designed for. The job now raises its own timeout to 30 minutes for its
+session. And a response-shape change breaks the CLIENTS ALREADY RUNNING: this is
+a PWA, the browser keeps the previous bundle until the user reloads, and the
+service worker caches API GETs for seven days — so the old chart received points
+with no `date` and threw a RangeError that unmounted the whole card page. Bump
+`cacheName` in `apps/web/src/sw.ts` on EVERY response-shape change, and never
+let a chart throw on a point it cannot place.
 
 The ultimate backstop: even a wrongly-dropped month is recoverable, because
 TCGCSV's daily archives are the durable copy and `backfill.ts` replays them.
