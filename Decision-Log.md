@@ -2397,8 +2397,8 @@ Pro-tier ($25/mo, 100 GB) path and remains one command.
 
 **Decided by:** Claude Opus 5 on behalf of @cheyras
 
-**Decision:** Four API changes (commit `f9358de`), each measured against prod
-before and after, plus one config change made in parallel (`ad4ba76`, sfo1).
+**Decision:** Four API changes (commit `f9358de` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31)), each measured against prod
+before and after, plus one config change made in parallel (`ad4ba76` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31), sfo1).
 
 **Why:** The owner's complaint was "basically every page is loading a lot slower
 than I'd like." It was not one cause. Measured on prod (functions in **iad1**,
@@ -2626,7 +2626,7 @@ both buckets was 156,579,648 bytes (**14.6%**), far below the 60% stop-line, so 
 Pro decision was needed.
 
 **Found on arrival:** the bytes were already in the bucket. An out-of-band run of
-`scripts/storage-backfill.mjs` (since committed by another session as `a4ac5f7`)
+`scripts/storage-backfill.mjs` (since committed by another session as `a4ac5f7` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31))
 uploaded all 1,854 between 04:00 and 04:05 UTC, before this work started. That
 script writes objects directly rather than through `putStorageAsset`.
 
@@ -3022,7 +3022,7 @@ was carrying. Resolution order, identical in both deployments:
    (`defaultUserId()`, lowest `app_user.id`), which is the pre-pivot behaviour and the
    same rule `apps/mcp/src/ctx.ts` applies.
 
-**Why the `!` pattern was unsafe.** The cloud pivot (730339c) rewrote ~30 routes from
+**Why the `!` pattern was unsafe.** The cloud pivot (730339c (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31)) rewrote ~30 routes from
 `await defaultUserId()` to `req.user!.id`. That is correct in cloud. In self-host
 `authMiddleware` is deliberately a no-op — the reverse proxy is the auth boundary
 (SECURITY.md) — so `req.user` is `undefined`, the non-null assertion erases at compile
@@ -3441,7 +3441,7 @@ fetch the disc was **empty** — no photo, no fallback — because an `<img>` wh
 bytes are still in flight paints nothing, and the disc was an if/else. The glyph
 is now a layer *underneath* the image, and a finished upload decodes the new URL
 before handing it to the query cache so the swap lands on something already in
-memory. Fixed in `4185bc1`, re-verified in the browser.
+memory. Fixed in `4185bc1` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31), re-verified in the browser.
 
 
 ## 2026-08-10 — The hosted card scanner matched nothing: it died at `spawn magick` (#20)
@@ -3688,7 +3688,7 @@ It calls `scripts/refresh-catalog.sh` rather than re-implementing the extraction
 (never start the TCGdex server) keeps one enforcement point. `PGPOOL_MAX=1`, one
 `concurrency` group that queues rather than cancels, no `continue-on-error` anywhere.
 
-**It does not swallow the two defects `5ce5570` fixed.** Both abort the whole import
+**It does not swallow the two defects `5ce5570` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31) fixed.** Both abort the whole import
 rather than skip a row, so they land as a red run — and when the summary file is missing
 the job summary says which two shapes to look for instead of leaving 400 log lines. And a
 **rename now fails the job on purpose**, after the import has committed: the catalog is
@@ -3907,7 +3907,7 @@ _Filed by agent on behalf of @cheyras — 2026-08-10._
 the current `swsh9tg`/`swsh10tg`/`swsh11tg`/`swsh12tg`, and fixed the one
 matching `set` value (Flapple TG02) in `banlist-expanded.json`.
 
-**Why:** f5fb3e7 re-keyed the *image* tier for these four upstream TCGdex
+**Why:** f5fb3e7 (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31) re-keyed the *image* tier for these four upstream TCGdex
 renames (#21); the *deck-import* data files were a separate, un-migrated
 reference to the same old ids and got missed by that pass. Verified against
 both DBs (`.env` local `pokedex`, `.env.cloud` Supabase) that `card_set` only
@@ -6866,8 +6866,8 @@ commit's claim to have fixed it.
 
 **Why:** Four of the ten (#46, #47, #49, #53) were already fixed and nobody had
 noticed. #46 and #47 were the recovered `design-system` stash that landed as
-6baf4cc, filed the day before that commit; #53 was collateral damage from
-premium.css being unlayered (#44) and was healed by the layering fix in 148cc77.
+6baf4cc (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31), filed the day before that commit; #53 was collateral damage from
+premium.css being unlayered (#44) and was healed by the layering fix in 148cc77 (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31).
 Reading those four as open work would have meant re-fixing code that was already
 correct — and reading the *commit message* as proof would have been the same
 mistake in the other direction. Both were settled by loading the pages.
@@ -6878,7 +6878,7 @@ mistake in the other direction. Both were settled by loading the pages.
   top/left/bottom edges (#47); the LVL badge sits inside the sprite tile (#53).
   Closed as fixed, with the commit that fixed each.
 - #49 ("a lot of animation I'm not seeing") is the one with no defect behind it.
-  Diffing the design-system base (fcbef90) against HEAD shows nothing
+  Diffing the design-system base (fcbef90 (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31)) against HEAD shows nothing
   motion-related was lost: every removal is a documented replacement —
   `px-rise` `both`→`backwards` (the containing-block trap), `px-modal-in` folded
   into the Sheet primitive in theme.css, and `background-attachment: fixed`
@@ -12062,7 +12062,7 @@ prompt last, because prompt-only levers here have twice measured at zero.
    confirms (X3). Explicit `result`/`opponent` args now beat the parser
    (battle #34 once listed the owner as his own opponent despite explicit
    args), and a format-drift tripwire forces `confidence: low` when both
-   players' overlap is ~zero on a populated parse — the 9237a77 silent
+   players' overlap is ~zero on a populated parse — the 9237a77 (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31) silent
    inversion cannot recur quietly.
 3. **Previews for battle-log writes.** `add_battle_log`/`edit_battle_log`
    gained real `dry_run`; only `deck_strategy` remains always-approval. The
@@ -12563,7 +12563,7 @@ requests want 2N connections, and production's request pool was pinned to 2 by
 a stale `PGPOOL_MAX_API` override (a self-host value; `.env.example` un-pinned
 it on 2026-08-11, the Vercel env never followed). Two concurrent `GET /decks`
 deadlocked until `connectionTimeoutMillis`. PR #138 did not introduce the call
-site (it predates it, `07405e7`); it raised the arrival rate. `battle_logs`
+site (it predates it, `07405e7` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31)); it raised the arrival rate. `battle_logs`
 failed alongside because its deck-name resolution rides the same `/decks` call.
 **Implications:** These catalog reads now run inside the request's RLS
 transaction instead of on a BYPASSRLS connection — strictly tighter. The stale

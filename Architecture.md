@@ -712,7 +712,7 @@ the componentization ledger. It has two modes with one structural rule:
 **Status: complete. Ships to production, owner-only.** (Corrected here
 2026-08-21 -- this page had lagged the repo's canonical copy since the
 `/dev/decke` gate moved from dev-only to a server-verified owner check; see
-`d42337c`, "Document the owner-only gate on /dev/decke".) Route `/dev/decke`,
+`d42337c` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31), "Document the owner-only gate on /dev/decke".) Route `/dev/decke`,
 gated the same way as `/design`: `beforeLoad` checks the server-verified
 `owner` flag on `GET /me` and throws `notFound()` for everyone else, so the
 route is indistinguishable from one that never existed for anyone but the
