@@ -30,6 +30,7 @@ The repo is AGPL-3.0 and lives at
 | [Prior Art](Prior-Art) | What to borrow, what to avoid, license posture -- analysis of existing self-hosted TCG collection apps. |
 | [Project Brief](Project-Brief) | The original mission brief that launched the project (historical). |
 | [Decision Log](Decision-Log) | Snapshot of the running decision log. The living version is [`DECISIONS.md`](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) in the repo. |
+| [Foil Branch Log](Foil-Branch-Log) | Pre-deletion archive of the eight `foil/*` branches -- 465 commit messages, 76k words of foil measurements and reasoning that exist nowhere else, plus every branch tip SHA. |
 
 ### Meta
 
@@ -54,4 +55,4 @@ These documents live in the repo because they are tightly coupled to the code:
 | `research/SCHEMA.md` | research/ | Data model, variant taxonomy, tier/goal derivation |
 | `README.md` | repo root | Project overview |
 
-_Last updated by Claude Opus 5 (1M context) on behalf of @cheyras -- 2026-08-11_
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_
