@@ -987,25 +987,45 @@ provenance rules rather than two to keep in step (AGENTS.md B1).
 Full catalog warm, measured: **~8.5 assets/s**, low + high, both qualities in
 about 40 minutes each. Run it after every catalog import and set release.
 
-**Residue is real and is reported, not papered over.** ~591 cards (2.8%) have no
-art at any source TCGdex serves — trainer kits (`tk-*`), e-card sets, and some
-promos. Those answer the placeholder honestly.
+**The approved image-source ladder is TCGdex (primary) and pokemontcg.io
+(fallback).** Two sources were evaluated and ruled out: **pkmn.gg** — owner's
+decision, 2026-08-26, on legal grounds; `warm:pkmn` is deleted (not just
+retired) and the name has been removed from the codebase per the 2026-08-31
+"Retire the third-party reference surface" decision. **TCGplayer images too**:
+their Terms forbid collecting content from the Site by automated means other
+than through API access, the API Terms bar redistributing content to end
+users, and new API access is not being granted — so there is no compliant
+route, not merely an unattractive one. Adding any future source requires a
+`DECISIONS.md` record plus an `IMAGE_SOURCE_HOSTS` entry
+(`packages/storage/src/upstream.ts`) — the allow-list is what enforces the
+ladder, not a warning in prose.
 
-**Two sources are ruled out, and the replacement search is finished.** pkmn.gg —
-owner's decision, 2026-08-26, on legal grounds; `warm:pkmn` is retired and must
-not be run. **TCGplayer images too**: their Terms forbid collecting content from
-the Site by automated means other than through API access, the API Terms bar
-redistributing content to end users, and new API access is not being granted —
-so there is no compliant route, not merely an unattractive one.
+**pokemontcg.io was adopted and executed 2026-08-31 (Project Holo 2c, part
+2).** Of the ~592 cards TCGdex could not serve, plus a further ~1,320
+`image_asset` rows with a blank or retired-host `source_url` (1,912 affected
+rows total, 914 distinct cards), a set-level crosswalk between TCGdex and
+pokemontcg.io (`tools/card-art/build-crosswalk.mts`, mapping 173 of 218 sets)
+re-sourced **1,417 assets** from `images.pokemontcg.io` through the shipped
+`storage:backfill` choke point (AGENTS.md B1) — re-encoded to webp, 0 upload
+failures. **495 rows had no approved source and were deleted** (both the
+objects and their manifest rows), per the owner's approval — an honest gap
+beats serving the wrong printing's art or bytes with no rights behind them.
 
-The full evaluation is `research/CARD-ART-SOURCES.md` in the repo, with the
-per-card residue committed alongside it as `research/card-art-residue.json`.
-Headline: the only approved-shaped candidate left is **pokemontcg.io** (public,
-unauthenticated, 600×825 or better — an exact match for the `high` tier), and it
-covers **88 of the 592**. It has no middle tier: it either has a card well or not
-at all. That leaves **504 cards (2.4% of the catalog) with no approved source**,
-concentrated in the XY/HS/DP/SM trainer kits, `mfb`, and the tail of
-`cel25cc`/`ecard2` that it numbers differently.
+**The published, current no-art list is `research/card-art-unavailable.json`
+— 952 cards.** That is the 495 just deleted, plus a 485-card residue that
+never had art to begin with (the original 2026-08-26 measurement of 504,
+rederived under the new crosswalk — coverage rose from 88 to 107, almost
+entirely `cel25cc`'s `_A`/`_B` numbering the original probe couldn't decode).
+The original 592/504 residue measurement is kept verbatim in
+`research/card-art-residue.json` as the historical record, with a
+`rederivations` entry recording the 2026-08-31 re-measurement alongside it.
+
+**Outstanding:** `storage:backfill --reconcile` has not yet been run (60
+uploaded objects still lack their `image_object` per-tier row, so
+`manifest:check` reports DRIFT until it does), and whether to add
+`images.pokemontcg.io` to `IMAGE_SOURCE_HOSTS` so future re-sourced assets
+self-heal through the normal warm path is an open decision, not yet put to
+the owner's final word beyond the initial adoption approval.
 
 Worth recording because it is the reusable lesson: TCGdex, pokemontcg.io,
 TCGplayer *and* Pokémon's own asset host all lack usable scans of the same
@@ -1262,4 +1282,4 @@ Every command in this document was run from `/tmp/claude-1000/-home-cheyras/9d47
 
 Scratchpad is session-scoped and will be discarded; the shallow clone of `cards-database` was deleted after measurement to free tmpfs.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_

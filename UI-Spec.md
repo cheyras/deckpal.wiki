@@ -572,9 +572,13 @@ theme-ready; the theme just isn't shipped.
 
 Adopt the same architecture, on the assumption we may add a light scheme later:
 
-1. **Class + attribute on `<html>`** — `class="pkmnDark"` for parity of intent, plus
+1. **Class + attribute on `<html>`** — a marker class for parity of intent, plus
    `data-theme="dark" | "light"` as the machine-readable switch (this is also what the
-   Artifact/host runtime toggles, so it's the pragmatic choice).
+   Artifact/host runtime toggles, so it's the pragmatic choice). **Update, 2026-08-31:**
+   shipped as `class="deckpalDark"`, not `pkmnDark` as originally written here — renamed
+   as part of retiring the third-party reference surface from the working tree
+   (`DECISIONS.md` 2026-08-31, "Retire the third-party reference surface"). It remains a
+   marker only; nothing keys off the literal string.
 2. **Token block per scheme.** Default the tokens under `@media (prefers-color-scheme: dark)`,
    then let `:root[data-theme="dark"]` / `:root[data-theme="light"]` override in both directions
    so an explicit user choice always wins.
@@ -1502,4 +1506,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-29_
+_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_
