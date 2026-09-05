@@ -1208,4 +1208,56 @@ detectors wired into the chat loop, each answering a failure mode mined
 from the owner's real conversation history (see the repo's
 `roadmap/plans/decke-agentic-pass/HISTORY-MINE.md`).
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-29_
+## 16. Billing — a cache in front of Stripe, and a schedule for one question
+
+*(added 2026-09-05; canonical copy in the repo's `ARCHITECTURE.md`)*
+
+`billing_account` (migration 053) is one row per account and is **not a
+licence**. There is deliberately no entitlement column: the hosted tier is
+pay-what-you-want with $0 a valid permanent answer, and nothing in the product
+reads this row to decide what somebody may do.
+
+It holds two unrelated things, which is why the table has a divider in it:
+
+1. **A cache of Stripe.** Amount, status, period end, and a card's brand/last
+   four/expiry. Stripe is the source of truth; if the two disagree, this row is
+   stale and `stripe_synced_at` says how stale. No money is ever computed from
+   these columns — they exist to render a page without a round trip to Stripe on
+   every profile load. There is no `amount_owed`, no `paid_through` and no
+   invoice history: invoices live in Stripe and are reached through its portal.
+2. **When to ask again.** `visit_count` (sessions, not page loads — at most one
+   per six hours, counted in SQL), `prompt_last_shown_at`, `onboarded_at`. This
+   is per-ACCOUNT rather than per-device on purpose: clearing site data must not
+   restart the cadence, and signing in on a phone must not re-ask what was
+   answered on a laptop.
+
+**Writes have two paths and both are narrow.** The Stripe webhook
+(`POST /api/stripe/webhook`) is mounted on the bare Express app ahead of the
+JSON parser — signature verification hashes the exact bytes Stripe sent — and
+outside the RLS middleware, since a Stripe delivery carries no session; it runs
+as the connection's owning role and writes by customer id. The billing routes
+run as `authenticated` and write through three `SECURITY DEFINER` functions that
+derive the row from `auth.uid()`. The alternatives — a second pooled connection
+per request, or a `RESET ROLE` dance on the request's own client — are
+respectively a B2 violation and a way to leave a whole request running with RLS
+off.
+
+**Every webhook handler is a full re-sync, not a delta.** Stripe events are not
+ordered; an `updated` can arrive after the `deleted` that superseded it. So no
+handler reads its event's object — it takes the customer id and asks Stripe for
+the current truth. Out-of-order delivery becomes harmless, a missed event repairs
+itself on the next one of any kind, and `billing_event` makes a replay a no-op.
+
+**The subscription has no Price object.** A pay-what-you-want amount cannot be a
+fixed Stripe Price, so each subscription item carries inline `price_data` against
+one Product (`STRIPE_SUPPORT_PRODUCT_ID`). Every invoice then reads "DeckPal
+Support $5.00/month" and the dashboard still groups supporters under one product
+— unlike the quantity-of-dollars trick, which invoices as "25 × $1.00".
+
+**No card data reaches this system.** The card is typed into Stripe's own
+cross-origin iframe (the Payment Element). DeckPal receives a brand, four digits
+and an expiry; migration 053 has no column that could hold anything more. See
+`SECURITY.md` → Payments.
+
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-09-05_
