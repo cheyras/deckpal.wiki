@@ -13145,4 +13145,66 @@ bar, `/auth` and the landing nav and footer. No horizontal overflow at 390 with
 the full signed-in header (burger, mark, search, scan, bug). Typecheck clean,
 `deckpal-web` build clean, `check-precache` clean.
 
-_Last updated by Claude Opus 5 (1M context) on behalf of @cheyras -- 2026-09-07_
+## Go-live, and the two bugs a Stripe we wrote could not contain (2026-09-08)
+
+**The pay-what-you-want tier is live on deckpal.app.** Migrations 057-063
+applied, live Stripe objects created (product, webhook endpoint with 16 events,
+payment-method domain, portal configuration), five Production variables set, the
+go-live cleanup run once, a real signed webhook delivery verified end to end, and
+the owner paying $1 a month.
+
+**The premise everyone had been reasoning from was wrong.** Every review round,
+and both docs, said migrations 053-057 were applied to production. `057` was
+not. Nobody caught it because `migrate:status` run from the main checkout —
+which has none of those files — reports a tidy "0 pending". It took asking the
+database from the branch's own worktree. `057` widens `billing_ab_event`'s
+`kind` CHECK to admit `chose_one_time`, so every one-time gift's analytics write
+had been violating the constraint and being silently swallowed. **Ask the
+database; documentation about the database is not the database.**
+
+**Then the first live payment failed**, and the reason is the lesson of the
+whole project. From Stripe's own request log:
+
+> You cannot confirm with `off_session=true` when `setup_future_usage` is also
+> set on the PaymentIntent.
+
+Stripe sets `setup_future_usage` on a subscription's first invoice itself — it is
+how the card becomes usable for renewals — so that call was always rejected and
+**the path could never have worked for anybody**. Fifty rounds of fresh-context
+review, a four-way adversarial sweep, and every PGlite harness all ran against a
+Stripe stand-in written from our own understanding of the API. A stand-in can
+only confirm the understanding that built it, and the one line that could only
+fail against real Stripe was the one line nothing tested.
+
+A second of the same family surfaced the moment Link was tried: Link attaches a
+PaymentMethod of `type: 'link'` with no `card` object, and
+`ensureDefaultPaymentMethod` required one — so a supporter who used Link and
+never separately typed a card could not subscribe at all. Stripe would have
+billed them happily; DeckPal was the only refusal in the chain. The profile
+compounded it by reading "no card on file" beside a renewing subscription.
+
+**The correction** is `scripts/stripe-contract-check.mjs` (`pnpm --filter
+deckpal-api test:stripe-contract`): it drives the Stripe CLI against TEST mode,
+asserts our calls are calls Stripe accepts, and reproduces the go-live bug on
+demand on a fresh customer so the guard is falsifiable rather than decorative.
+It caught two false passes in itself while being written. Run it on any change
+to `billing/service.ts`.
+
+**Honesty defects fixed alongside**, because they turned one failure into three:
+the error funnel withheld Stripe's own message from the log (costing the
+diagnosis); a rejected request was reported as "check whether it went through"
+when nothing had been charged; and the profile asserted a bank challenge that
+had never been requested.
+
+**Observed, not theorised:** aggressive polling of `/api/health` during a deploy
+exhausted the Supabase pooler (`EMAXCONN, limit: 200`) and every route 500'd.
+That is the outstanding connection-per-request finding, reproduced by accident.
+
+**Implications:** the tier takes real money now. The cutover section of
+`DEPLOYMENT.md` is a record, not a runbook to re-run — its cleanup SQL is
+destructive after go-live. Outstanding and named: a request still holds its
+database connection across the Stripe leg; the webhook shares the request pool;
+`ourSubscriptions` is listed three times per subscription write; and the
+`?prompt=` override should be removed before the $1 experiment is read.
+
+_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-09-08_
