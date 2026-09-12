@@ -166,27 +166,25 @@ function and is not covered by that REST guard; the token's own RLS scoping
 
 ## Tools
 
-23 tools: `health`, `collection_summary`, `collection_log`,
-`collection_value`, `search_cards`, `get_card`, `set_progress`, `decks`,
-`save_deck`, `delete_deck`, `deck_strategy`, `add_battle_log`,
-`battle_logs`, `deck_history`, `edit_battle_log`, `delete_battle_log`,
-`lists`, `edit_list`, `delete_list`, `log_cards`, `set_cart`,
-`mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
+24 tools: `health`, `collection_summary`, `collection_log`,
+`collection_value`, `card_price_history`, `search_cards`, `get_card`,
+`set_progress`, `decks`, `save_deck`, `delete_deck`, `deck_strategy`,
+`add_battle_log`, `battle_logs`, `deck_history`, `edit_battle_log`,
+`delete_battle_log`, `lists`, `edit_list`, `delete_list`, `log_cards`,
+`set_cart`, `mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
 contract.
 
-**Where they live.** In production, the 23 tools are defined inside `apps/mcp`
-(`apps/mcp/src/tools/*.ts`), per `apps/mcp/SPEC.md` §5 — this is the only
-front-end onto them today. A refactor extracting them into a shared
-`packages/agent-tools` workspace package, so Deck-E (DeckPal's in-app
-assistant) could reuse the read half of the same 23 tools through a different
-adapter, was built on the `decke-agent` branch (PR #74) but **has not
-merged** — nothing about `https://deckpal.app/mcp` reflects it yet, and Deck-E
-in production has its own separate tool set (browser/UI-control tools, e.g.
-`flyTo`/`highlight`/`goTo` — see `apps/api/src/decke/tools.ts`), not a share
-of the MCP registry. If/when that PR lands, this section should be updated to
-describe the new location and any payload changes (e.g. a `series <slug>`
-field) it ships with — check `apps/mcp/src/tools/` still exists before
-trusting anything written about it here.
+**Where they live.** In production, the 24 tools are defined once in the shared
+`packages/agent-tools` workspace package (`packages/agent-tools/src/tools/*.ts`,
+`@deckpal/agent-tools`) and surfaced through **two adapters**: the MCP adapter
+(`apps/mcp/src/adapters/mcp.ts`, the only file that knows MCP exists — it walks
+`allTools()` and calls `server.registerTool(...)` per tool) and Deck-E's AI SDK
+adapter (`apps/api/src/decke/adapters/aisdk.ts`). A tool added or changed for
+Claude over MCP appears for Deck-E in the same commit, and vice versa.
+`card_price_history` (added 2026-09-12) is the newest read-only tool: it pulls
+per-card OHLC price history through the existing `GET /cards/:cardId/prices`
+endpoint, with the same rollup MAY/MAY NOT interpretation contract the REST
+route enforces. `get_card` still returns current prices.
 
 ## Self-host
 
@@ -264,4 +262,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by GPT-6 Astra on behalf of @cheyras -- 2026-09-12_
+_Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_

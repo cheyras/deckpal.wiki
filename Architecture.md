@@ -444,7 +444,7 @@ served by `apps/images`. Sync jobs run via cron or any scheduler.
 ## 10. The agent tool layer — one definition, two front-ends
 
 **`packages/agent-tools` (`@deckpal/agent-tools`) is the single definition of
-what an agent may do in DeckPal.** 23 tools (12 read, 11 write, 4 of those
+what an agent may do in DeckPal.** 24 tools (13 read, 11 write, 4 of those
 also destructive), each a `ToolDefinition`: a zod input schema, `annotations`
 (`readOnlyHint` is required in the type, not optional as MCP's own SDK has
 it — a tool that forgets to state it fails to compile rather than defaulting
@@ -463,6 +463,13 @@ with no `deck_id` calls `POST /decks/log-preview` (parse + score the log
 against every deck's current-version list, `apps/api/src/deck/battlelog.ts`'s
 `scoreDeckMatch`) and returns ranked candidates as a pure read; the write
 happens only on a second, explicit call.
+
+The 13th read (added 2026-09-12) is `card_price_history`: a read-only OHLC
+price-history tool that delegates to the existing `GET /cards/:cardId/prices`
+endpoint through `ctx.api.get` — no schema change, no new credential — and
+carries the endpoint's verbatim MAY/MAY NOT rollup interpretation contract in
+its description. It is registered through `catalogTools`/`allTools`, so both
+adapters serve it; `get_card` is unchanged.
 
 Two adapters translate that one definition into a protocol:
 
@@ -490,7 +497,7 @@ a set's name.
 
 ### MCP server — live and multi-user
 
-`deckpal-mcp`'s 23 tools are served to any signed-up user at
+`deckpal-mcp`'s 24 tools are served to any signed-up user at
 `https://deckpal.app/mcp` (`apps/mcp/src/cloud.ts`), authenticated per-user by
 a personal access token (`dsk_…`, SHA-256 hashed, shown once at creation,
 revocable from Profile). Each call resolves the token to a `user_id` and runs
@@ -1586,4 +1593,4 @@ both "what happened to this card" and "which operation did it belong to".
 UPDATE — so a revert appends compensating events rather than editing history.
 See SECURITY.md for why that matters on Supabase specifically.
 
-_Last updated by GPT-6 Astra on behalf of @cheyras -- 2026-09-12_
+_Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_

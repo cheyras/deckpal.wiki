@@ -55,4 +55,4 @@ These documents live in the repo because they are tightly coupled to the code:
 | `research/SCHEMA.md` | research/ | Data model, variant taxonomy, tier/goal derivation |
 | `README.md` | repo root | Project overview |
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_
+_Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_

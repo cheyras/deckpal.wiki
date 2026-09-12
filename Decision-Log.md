@@ -19753,4 +19753,65 @@ lock is unchanged. This does not upgrade pnpm.
 
 **Implications.** The candidate passed 27 CI-equivalent checks, 97 security tests, 22 browser assertions, and zero audit findings. Rendering dependency updates need visual comparison as well as CI: here that comparison ran on Chromium SwiftShader with mobile viewport emulation on one machine — not on a physical-phone GPU or Safari — and cross-version pixels differ slightly even though the baseline scenes decoded exact RGB-equal (scene matrix hashes rounded to 1e-6). Approval remains conditioned on green owner-PR CI as stated in the Decision; the PR has not yet merged.
 
+## 2026-09-12 — card_price_history tool, Upcoming Sets, and B10 bug-report doc correction
+**Decided by:** Codex (Ringer supervisor) on behalf of @cheyras,
+recording the user's authorization; GLM-5.2 (Ringer documentation worker)
+documented them on the verified integrated branch.
+
+**Decision.** Three approved changes, implemented on the integrated branch,
+verified and ready for GitHub CI and merge (not yet merged, not yet deployed):
+
+1. **`card_price_history`** — a new shared read-only tool in
+   `packages/agent-tools/src/tools/cardPriceHistory.ts`, registered through
+   `catalogTools`/`allTools` and served by both the MCP and Deck-E adapters.
+   Required canonical `card_id`; `range ∈ 30d|3m|6m|1y|18m|2y` (default `3m`);
+   `currency ∈ USD|EUR|JPY` (default `USD`). Delegates to the existing
+   `GET /cards/:cardId/prices` via `ctx.api.get` — no schema change, no new
+   credential. Returns per-printing OHLC points (start/end, exact `highOn`/
+   `lowOn`, mean/median/n, currency-major-unit values) in model-readable text;
+   empty series = no observations, not zero/price/fabricated trend. The full
+   MAY/MAY NOT interpretation contract from `cards.ts`'s price-route JSDoc ships
+   verbatim in the description. `get_card` retains current prices. The shared
+   tool count moves from 23 (12 read / 11 write) to **24 (13 read / 11 write)**.
+
+2. **Upcoming Sets** — announced, not-yet-published sets render as
+   non-clickable "Coming Soon" rows on a series detail page, outside DB/canonical
+   ids, without progress, excluded from the real set count; name-match or expiry
+   suppresses the placeholder. The 30th Celebration announcement keeps its
+   unchanged logo via a narrow `.gitignore` exception, with a minimal mobile
+   layout fix. Official release date (September 16, 2026) source-verified by the
+   supervisor; no additional sets/markets speculated on.
+
+3. **B10 bug-report doc correction** — `AGENTS.md` B10 now states the precise
+   condition: `bugs.ts` derives `isCloudMode = !!(GITHUB_TOKEN && GITHUB_REPO)`
+   (both required, not merely `SUPABASE_MODE`). Cloud mode inserts a
+   `bug_report` row (user id from JWT, under RLS), optionally uploads the
+   screenshot to Supabase Storage when configured, and attempts the GitHub
+   issue; the DB row survives a downstream GitHub failure. The self-host /
+   no-GitHub path writes the filesystem. Blank line before B11 restored.
+
+**Why.** The tool closes the gap the docs themselves flagged ("No agent tool
+exposes price history today") without a new endpoint or interpretation surface.
+Upcoming Sets makes announced product visible without polluting canonical ids.
+The B10 correction stops a maintainer reading only `SUPABASE_MODE` from
+misreading the bug-report cloud condition.
+
+**Implications.** Repo and wiki current counts move to 24 tools (13 read / 11
+write); historical benchmark counts and migration-history mentions of "23" are
+preserved. `PLAN.md`'s earlier "out of scope — per-card price history tool" is
+preserved with a dated delivered-on-branch note. The wiki MCP-Setup page is
+corrected: tools live in shared `packages/agent-tools` with two adapters, not
+"inside `apps/mcp`". The integrated branch is verified and ready for GitHub CI
+and merge; GitHub CI and deployment have not yet run.
+
+**Verification.** The integrated branch passes 38 check commands (all pass),
+3,270 tests across 19 suites (all pass), and 15 browser gates under a mocked
+local API at desktop 1280 and mobile 390. One check command is a deliberate
+negative control that returns 1: removing `card_price_history` registration
+from the ignored compiled catalog triggers the independent missing-tool
+assertion; the file is restored in `finally`. Five-zone date unit checks (UTC, America/Denver, and
+three more) reject invalid calendar dates. The browser gates exercise the
+actual integrated build against a mocked local API, not production; GitHub CI
+and production deployment have not yet run.
+
 _Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_
