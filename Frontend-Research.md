@@ -1578,8 +1578,16 @@ this section records the *stack* choices, which is what this page is for.
 
 ## F.1 three.js, and vanilla over react-three-fiber
 
-`three@0.185.1`, pinned exactly, matching this repo's convention for
+`three@0.186.0`, pinned exactly, matching this repo's convention for
 frontend-critical packages.
+
+> **2026-09-12 — visual validation note.** The 0.185.1→0.186.0 bump was
+> reviewed with the real DeckE WebGL pipeline: 10 still cases covering both
+> desktop 1280×900 DPR 1 and mobile 390×844 DPR 2, plus 7 motion frames from a
+> desktop happy-animation sequence, two fresh baseline scenes exact RGB-equal,
+> largest still MAE 0.00413 on a 0–255 scale, max channel delta 2/255. No
+> visible regression; Chromium SwiftShader only, not physical-phone GPU or
+> Safari. Approved for integration after owner PR CI.
 
 react-three-fiber was rejected for this use, not in general. The character is
 driven **imperatively** by an external agent — an LLM emits "fly to this element,
@@ -1611,6 +1619,16 @@ way or the two will never agree. ACES is *not* a substitute here: this character
 symbol palette was deliberately authored deeper and more saturated *because* AgX
 desaturates, so swapping the operator does not merely shift the look, it
 invalidates the palette.
+
+> **2026-09-12 — current implementation clarification.** The recipe above is
+> the stock three AgX research reference. DeckE's actual `stage.ts` does not
+> use stock `AgXToneMapping`: it installs a custom Blender AgX through
+> `CustomToneMapping` by replacing the `CustomToneMapping` stub in
+> `ShaderChunk.tonemapping_pars_fragment` with a 7th-order AgX GLSL fit. If
+> three ever renames or removes that stub, `installBlenderAgX()` returns false
+> and the renderer falls back to stock `AgXToneMapping` rather than silently
+> rendering untone-mapped. The historical research above predates and
+> motivates this implementation and is unchanged.
 
 ## F.3 PMREM is not optional
 
