@@ -1,7 +1,3 @@
-**Canonical copy:** [`ARCHITECTURE.md`](https://github.com/cheyras/deckpal/blob/main/ARCHITECTURE.md) in the repo is the source of truth. This wiki page mirrors it and adds deep-dive context from the research documents.
-
----
-
 # DeckPal — Architecture
 
 **Status:** Target architecture for the cloud pivot, drafted 2026-08-09. This
@@ -15,16 +11,15 @@ where it was measured.
 
 | Document | What it settles |
 |---|---|
-| [Data Layer](Data-Layer) | Catalog ingest, prices, images, storage engine, sync jobs |
-| [`research/SCHEMA.md`](https://github.com/cheyras/deckpal/blob/main/research/SCHEMA.md) | Tables, DDL, indexes |
-| [`research/DECK-FORMATS.md`](https://github.com/cheyras/deckpal/blob/main/research/DECK-FORMATS.md) | Legality rules, PTCGL grammar, format data sources |
-| [Dex Data](Dex-Data) | Species mapping, sprites, capture semantics |
-| [`research/BEHAVIOR-SPEC.md`](https://github.com/cheyras/deckpal/blob/main/research/BEHAVIOR-SPEC.md) | Product behavior -- the three goals, variants, lists |
-| [`research/ROUTE-MAP.md`](https://github.com/cheyras/deckpal/blob/main/research/ROUTE-MAP.md) | URL structure / IA |
-| [UI Spec](UI-Spec) | Design tokens, components, layout |
-| [Frontend Research](Frontend-Research) | Frontend stack + performance plan |
-| [Prior Art](Prior-Art) | What to borrow, what to avoid, license posture |
-| [`DECISIONS.md`](https://github.com/cheyras/deckpal/blob/main/DECISIONS.md) | Locked decisions + corrections to the original brief |
+| [Data Layer (wiki)](https://github.com/cheyras/deckpal/wiki/Data-Layer) | Catalog ingest, prices, images, storage engine, sync jobs |
+| `research/SCHEMA.md` | Tables, DDL, indexes |
+| `research/DECK-FORMATS.md` | Legality rules, PTCGL grammar, format data sources |
+| [Dex Data (wiki)](https://github.com/cheyras/deckpal/wiki/Dex-Data) | Species mapping, sprites, capture semantics |
+| `research/REMOVED-RESEARCH.md` | Tombstone for the retired reference-capture specs (product behavior, URL structure) -- removed 2026-08-31 |
+| [UI Spec (wiki)](https://github.com/cheyras/deckpal/wiki/UI-Spec) | Design tokens, components, layout |
+| [Frontend Research (wiki)](https://github.com/cheyras/deckpal/wiki/Frontend-Research) | Frontend stack + performance plan |
+| [Prior Art (wiki)](https://github.com/cheyras/deckpal/wiki/Prior-Art) | What to borrow, what to avoid, license posture |
+| `DECISIONS.md` | Locked decisions + corrections to the original brief |
 
 ---
 
@@ -139,14 +134,64 @@ async function withUserContext(userId: string, fn: (client) => Promise<T>): Prom
 For catalog-only reads (search, series list without user progress): the service
 role is used (bypasses RLS, since catalog tables are world-readable).
 
+### Request pipeline order
+
+The `createApp` pipeline (`apps/api/src/index.ts`, which exports `createApp`)
+orders the base-path API router (`api`, mounted at `/api` on Vercel /
+`/deckpal/api` self-host) so that a request **rejected by the limiter** stops
+before token lookup and RLS work. Accepted anonymous catalog reads still use
+the existing RLS flow — they are not turned away, and they do acquire a
+connection:
+
+1. **Pre-auth ingress guard** (`preAuthFloodGuard`, `rateLimit.ts`) — 600
+   req/min per source IP per process, mounted on the `api` router **before**
+   everything else on it. The RLS middleware acquires a connection even for
+   anonymous catalog reads, so a Bearer-only guard would leave no-header
+   floods unbounded. Client identity is platform-aware: on Vercel
+   (`process.env.VERCEL === '1'`) the validated `x-vercel-forwarded-for`
+   (preferred) or `x-forwarded-for` is used — Vercel overwrites both at
+   ingress; off Vercel, forwarding headers are ignored and the raw socket peer
+   is used. Express `trust proxy` stays at its default `false` (not loopback);
+   no new env variable is required.
+2. **`authMiddleware`** — **verifies** the `Authorization: Bearer` JWT and
+   resolves a personal access token (PAT) to `req.user`; it never rejects.
+   User-scoped routers are gated by `resolveIdentity` below, session-only ones
+   by `requireSession` too. A PAT lookup runs on the base pool and may access
+   the database during authentication — so RLS is **not** the first database
+   access; distinguish that lookup from the per-request transaction the RLS
+   context opens below.
+3. **Per-user session limits** — `/tokens` 20/min, `/avatar` 10/min,
+   `/oauth` 30/min, mounted **after** auth (so `req.user` is settled) but
+   **before** the RLS `pool.connect`. `requireSession` rejects PATs (403) and
+   anonymous (401) cheaply first; a blocked request never begins a transaction.
+   A request is charged **once per applicable budget** — it may consume both
+   the ingress budget and a per-user budget, but there is no duplicate
+   route-level charge (the routers below carry no second limiter).
+4. **RLS context** (`withUserContext`) — `pool.connect()` + `SET LOCAL role =
+   'authenticated'` + `request.jwt.claims`. This opens the per-request
+   transaction the lookup above is distinct from.
+
+All budgets are in-memory fixed windows **per process / per serverless
+instance**, reset on cold start — speed bumps against retry storms and casual
+abuse, not a distributed quota; reverse-proxy / platform controls remain the
+deployment boundary. Refusals are `429` with a `Retry-After` header (seconds).
+
+The guard is on the ordinary base-path API router only. Two flows are mounted
+**separately on `app`, ahead of that router**, and are deliberately **not**
+covered by the new guard: the Stripe raw-body webhook (signature-verified,
+registered before the global JSON parser — re-serialising the body would break
+signature checks), and the bare-origin OAuth discovery / `/register` / `/token`
+handlers (cloud-only, mint `api_token` rows). No new quota is claimed for
+either. The MCP transport at `/mcp` (separate `api/mcp.mjs` function) is also
+**not** automatically covered — but the MCP token/OAuth **management**
+endpoints (`/tokens`, `/oauth`, `/avatar`) are these REST routes and use these
+controls. See `SECURITY.md` → Rate limiting.
+
 ### Request identity — the one accessor
 
-**Correction (2026-08-10):** the original plan below (rewrite ~40 call sites to
-read `req.user!.id`) shipped and then had to be replaced — it is correct on
-cloud and silently `undefined` on self-host, where `authMiddleware` is
-deliberately a no-op (DECISIONS.md 2026-08-10, "One accessor for `who is the
-current user`"). `defaultUserId()` was never deleted; it became one branch
-behind a single seam, `apps/api/src/identity.ts`:
+The single-user choke point (`defaultUserId()`) is not removed; it becomes one
+of two branches behind a single seam, `apps/api/src/identity.ts`. Routes never
+learn which deployment they are running in:
 
 ```ts
 const userId = currentUserId(req);   // string, always — the only supported read
@@ -162,29 +207,27 @@ router) settles it per request:
 
 The self-host branch is gated on *any* Supabase environment being absent
 (`SUPABASE_URL`, `SUPABASE_JWT_SECRET` **or** `SUPABASE_MODE`), so a
-half-configured cloud deployment fails closed instead of serving one tenant's
-rows to anonymous callers. `currentUserId()` returns `string` or throws — there
-is nothing for `!` to assert. A pure test (`__tests__/identity.test.ts`, run in
-CI via `test:auth`) exercises all branches without a database and fails if a
-route reaches for `req.user` directly again.
+half-configured cloud deployment fails closed rather than serving one tenant's
+rows to anonymous callers. Cloud identity derives from the verified JWT and
+nothing else.
 
-### Anonymous identity (public catalog reads)
+A second, narrower seam sits beside it for routes that don't require a user
+at all: `resolveOptionalIdentity` / `optionalUserId()` resolve to
+`string | null`, where `null` means *settled: nobody*, not *nobody asked
+yet*. Search, series/set/card pages, the Pokédex and its insights are
+anonymous-readable; every other per-user route still 401s exactly as before.
+The `null` is bound as a SQL parameter, so ownership joins evaluate to
+UNKNOWN for anonymous rows by the query's own three-valued logic, and the
+pool runs those requests as Postgres role `anon` under RLS rather than
+`postgres` (which owns every table and bypasses RLS) -- the gap that made
+this safe to ship (DECISIONS.md 2026-08-10, "The catalog goes public").
 
-Nine routes are readable without a session (see [§10, Public catalog
-browsing](#10-cloud-only-features-shipped-2026-08-10)): `resolveOptionalIdentity`
-+ `optionalUserId()` is a second, explicit seam beside `currentUserId()` whose
-answer is `string | null`, where `null` means *settled: nobody* — distinct from
-*nobody has asked yet*, which still throws the loud 500 `currentUserId()`
-always threw. It is a separate function rather than a widened `currentUserId`
-on purpose: widening would make ~30 existing user-scoped call sites nullable,
-and a nullable user id inside a `WHERE` clause is exactly the bug this seam
-exists to prevent. The `null` is bound as a real SQL parameter
-(`ci.user_id = $2`), which evaluates to `UNKNOWN` for every row under
-three-valued logic — the anonymous result set is empty by the semantics of the
-language, not by an application-level filter someone could forget. Self-host
-never sets this branch: `optionalUserId()` always returns the single local
-user there, because the reverse proxy is the auth boundary and there is no
-signed-out state to model.
+The original pivot instead rewrote ~40 call sites to `req.user!.id`. That is
+correct in cloud and silently `undefined` in self-host, where `authMiddleware`
+is deliberately a no-op — see DECISIONS.md 2026-08-10. `currentUserId()`
+returns `string` or throws, so there is nothing for `!` to assert; a pure test
+(`__tests__/identity.test.ts`, run in CI via `test:auth`) exercises all three
+branches without a database and fails if a route reaches for `req.user` again.
 
 ## 6. RLS schema model
 
@@ -238,103 +281,89 @@ service role and upserts the `image_asset` row with provenance. The contract is
 identical to the disk-based version: no direct writes to the bucket, every byte
 has an `image_asset` row. `provenance` is a required argument.
 
-**Per-tier metadata: `image_object` (added 2026-08-10, migration 025).**
-`image_asset` records an asset's *identity and provenance* — shared across
-tiers, because where the bytes originally came from does not change when you
-copy them. It does **not** record one physical copy: the disk cache and the
-Storage bucket can genuinely disagree in size, because TCGdex re-encodes
-between the day the disk cache was warmed and the day the bucket was filled
-(one measured example: `card:sv03.5-102:low` is 14,906 bytes on the Pi, 17,954
-in the bucket). `image_object` is a second table, one row per `(cache_key,
-tier)` with `tier IN ('disk','object')`, holding that specific copy's
-`byte_size`, `content_type` and storage `etag`. `image_object.cache_key` is a
-foreign key to `image_asset`, so a stored copy with no provenance record is
-unrepresentable, not merely discouraged. Each choke point writes only its own
-tier: `apps/images/src/store.ts` writes `tier='disk'`,
-`packages/storage/src/put-asset.ts` writes `tier='object'`.
-`manifest:check --object-store` reconciles the object tier against a real
-listing of the bucket — the first time B1 ("every byte has a row") is
-falsifiable on the cloud side rather than self-reported.
+`image_asset` records the asset's **identity and provenance** — shared across
+tiers, because where bytes came from does not change when you copy them.
+`image_object` (migration 025) records **one row per physical copy**, keyed
+`(cache_key, tier)` with `tier IN ('disk','object')`, holding that copy's
+`byte_size`, `content_type` and storage `etag`. The two copies genuinely differ:
+TCGdex re-encodes between the day the disk cache was warmed and the day the
+bucket was filled. Each choke point writes only its own tier, and
+`image_object.cache_key` is a foreign key to `image_asset`, so a stored copy of
+something with no provenance record cannot be represented at all.
+`manifest:check --object-store` reconciles the object tier against a listing of
+the real bucket, which is what makes the "every byte has a row" claim falsifiable
+on the cloud side rather than self-reported.
 
-### Cache-on-demand: the Vercel image function (added 2026-08-10)
+**CDN:** the API still emits the same relative paths self-host uses
+(`/deckpal/images/en/<serie>/<set>/<localId>/<low|high>.webp`, built by
+`cardImages()` in `apps/api/src/db.ts` and `setAssetUrl()` in
+`apps/web/src/components/ui.tsx`), and `vercel.json` still rewrites that prefix
+to `/api/images?p=…`, a serverless function (`apps/api/src/images/handler.ts`)
+that lazily fills the bucket on demand: a MISS reads the `image_asset` row,
+fetches the bytes from its `source_url` (or, for card art, the canonical
+derivation of the request path), writes them through `putAsset()`, then 302s to
+the public object URL; a genuine FAIL serves the same ~1 KB placeholder
+self-host uses, or 404 for set imagery. An image URL never answers with HTML
+-- the invariant that closed the bug where every `<img>` on deckpal.app was
+silently serving the index shell (DECISIONS.md 2026-08-10, "Cloud image tier:
+lazy cache-on-demand out of Supabase Storage"). Image transforms (resize,
+format conversion) are available on Pro.
 
-The cloud deployment does **not** eagerly mirror the ~1.9 GB image corpus into
-Supabase Storage. `/deckpal/images/*` is served by a serverless function
-(`api/images.mjs` → `apps/api/src/images/handler.ts`), routed **first** in
-`vercel.json`'s rewrites (ahead of `/api/(.*)` and the SPA catch-all):
+**The fill has a destination control, not only a content check.** The bytes for
+a MISS come from `image_asset.source_url`, and `packages/storage/src/upstream.ts`
+holds the allow-list of hosts that URL is permitted to name — `assets.tcgdex.net`
+and `raw.githubusercontent.com`, the only two any code path derives. It is
+enforced with `redirect: 'manual'` and re-checked on every hop, because a check
+that only ever sees the first URL is bypassed by a `302`; the resolved addresses
+are checked too, so an allow-listed name pointing at loopback or `169.254.169.254`
+is refused. The request is rebuilt from the allow-list's own constant origin, so
+the host we actually open a socket to is selected rather than carried through.
+That sits *alongside* the older content check (image content-type
+plus magic-byte sniff), which exists for a different failure —
+`assets.tcgdex.net` answering `200 text/html` for an asset it does not have.
+One is about the body, the other about the destination; neither substitutes for
+the other. The object KEY is likewise checked at each exported Storage function
+rather than only at `parseImagePath`, so the bulk paths that address the bucket
+from database rows get the same guarantee as a request does
+(`packages/storage/src/object-path.ts`). Both were added on 2026-08-27 to close
+GitHub issue #96; `SECURITY.md` records what they do and do not cover.
 
-- **HIT** — the bucket already has the object → `302` to the public object URL
-  with `public, max-age=31536000, immutable`. Bytes are never proxied through
-  the function; the CDN caches the redirect.
-- **MISS** — read the `image_asset` row for that logical path, fetch the bytes
-  from its recorded `source_url`, write bytes + `image_object` row through the
-  `putAsset()` choke point, then `302`.
-- **FAIL** — upstream won't serve it → the same ~1 KB placeholder WebP
-  `apps/images` serves for cards, `404` for set imagery, both `max-age=60` so
-  they self-heal. An image URL never answers with HTML — that invariant is what
-  this function exists to restore: before it shipped, every image URL on the
-  cloud deployment fell through to the SPA's `index.html` and served
-  `200 text/html` as if it were a picture.
-  *(Until 2026-08-26 "no row" was also a FAIL, and a permanent one: the fill
-  declined to try the canonical derivation of the request path, so 585 cards
-  served the placeholder on every request forever and no re-warm could heal
-  them. A card-shaped path now falls back to that derivation — it is a
-  documented derivation of a path our own API emitted from our own catalog, not
-  a guess, and nothing is written unless the fetch succeeds.)*
+**But on the cloud the SPA no longer asks the function first.** Since
+DECISIONS.md 2026-08-26 the browser addresses the public object URL DIRECTLY
+(`apps/web/src/lib/cardArt.ts`, applied by `CardImage`, `SpriteTile`, `SetLogo`
+and `SetSymbolTile`), deriving it with the same `parseImagePath` the tier itself
+parses requests with, imported from the `@deckpal/storage/paths` subpath export.
+The relative path is a pure function of the request path (B6) and the bucket is
+public, so the function and its redirect are simply not needed for an asset that
+is already there.
 
-Path validation (`parseImagePath()` in `@deckpal/storage`) is an allow-list
-regex with no separator character, so the parsed relative path — which becomes
-the Storage object key — cannot escape its subtree via `..` or percent-escape
-tricks.
+That matters because a HIT was never free: the function still had to be invoked
+and still probed Storage before answering `302`, so every tile cost a serverless
+invocation plus two sequential round trips. Measured on production before the
+change: 89-320 image requests per page, **100% of them 302s**, card art arriving
+at p50 1954 ms / p90 4154 ms / slowest 12.6 s.
 
-**The MISS also has a destination control now (2026-08-27, issue #96).** The path
-validation above only ever covered the *request*; the fetch on a MISS took
-whatever URL `image_asset.source_url` held, with `redirect: 'follow'` and no host
-check at all — so a `302` from an otherwise-trusted CDN was followed
-cross-origin, in a function that holds `SUPABASE_SERVICE_ROLE_KEY` and
-republishes what comes back to a public bucket at a derivable path.
-`packages/storage/src/upstream.ts` now holds an explicit allow-list —
-`assets.tcgdex.net` and `raw.githubusercontent.com`, the only two hosts any code
-path derives — enforced with `redirect: 'manual'` and re-checked on **every hop**,
-with the resolved addresses screened for loopback, RFC1918, CGNAT and link-local
-(`169.254.169.254`). The magic-byte / content-type checks are unchanged and sit
-alongside it: they catch a bad *body* from a good host, this catches a bad *host*.
-Separately, `assertSafeObjectPath` puts the same segment allow-list at each
-exported Storage function, so the bulk paths that address the bucket from
-database rows (`storage:backfill`, `rekey:set`, the warmers) get the guarantee a
-request already had. `SECURITY.md` records what these do and — as importantly —
-what they do not cover: the allow-list is checked on the hostname and on what it
-resolves to at check time, so DNS rebinding against one of the two CDNs is
-narrowed rather than excluded.
+**The proxied path remains, as the fallback.** A cold or genuinely absent object
+fails the direct request, `CardImage` retries through `/deckpal/images/…`, and
+the lazy fill runs exactly as described above -- so nothing lost the ability to
+self-heal, and self-host (no Supabase URL, so no direct base) is untouched. Art
+is fetched `crossorigin="anonymous"`, which the bucket allows, so the service
+worker caches CORS-readable responses rather than opaque ones the browser pads
+against the origin's storage quota (`apps/web/src/sw.ts`, cache `deckpal-img-v2`).
 
-### The SPA skips this function for art that is already there (2026-08-26)
+**Warming is a first-class step, not a side effect of traffic.**
+`pnpm --filter deckpal-images warm:cloud` (`apps/images/src/cloudWarm.ts`) drives
+the tier's own fill across the whole catalog from the public API, with no
+credentials. Before it existed the bucket held only what someone had happened to
+look at -- 18,840 of 21,066 cards had no object at all -- because every other
+warmer targets the self-host disk cache and `storage:backfill` only mirrors one
+that already exists. Run it after a catalog import or a set release.
 
-The section above describes what still happens on a MISS, and it is still the
-only way a cold asset ever gets into the bucket. What changed is that a HIT no
-longer goes through it at all: since DECISIONS.md 2026-08-26 the browser derives
-the public object URL itself (`apps/web/src/lib/cardArt.ts`, using the same
-`parseImagePath` above via the `@deckpal/storage/paths` subpath export) and
-requests the object directly.
-
-The reason is that a HIT was never as cheap as "the CDN caches the redirect"
-suggests: the function still had to be **invoked**, and still probed Storage,
-before it could answer `302`. Measured on production beforehand — 89–320 image
-requests per page, **100 % of them 302s**, card art at p50 1954 ms / p90 4154 ms
-/ slowest 12.6 s, with 7 of 22 tiles blank six seconds after the page settled.
-The proxied path remains as the fallback on any failure, so cold assets still
-fill and self-host (which has no object origin) is untouched.
-
-"until then the bucket only ever holds what a real visitor actually requested"
-was also true, and was the second half of the same problem: **18 840 of 21 066
-cards had no object at all**, because no bulk warm path for the cloud tier
-existed — the other warmers target the self-host disk cache, and
-`storage:backfill` only mirrors one that already exists.
-`pnpm --filter deckpal-images warm:cloud` is that path now; run it after every
-catalog import and set release.
-
-**CDN:** Supabase Storage includes a CDN. The SPA references Storage public URLs
-instead of relative paths. Image transforms (resize, format conversion) are
-available on Pro.
+A second public bucket, `user-avatars`, holds profile photos independently of
+`image_asset`/`putAsset()` -- the record lives on `user_profile` (migration
+029) instead, keyed by a random 32-hex object name rather than anything
+derived from the user id, and re-encoded server-side to 256×256 WebP
+(DECISIONS.md 2026-08-10, "Profile photos").
 
 ### Self-host: local disk cache
 
@@ -370,39 +399,19 @@ JSON-to-object expansion) and would OOM most environments.
 The TCGplayer feed comes from TCGCSV, once daily. Cardmarket is likewise daily.
 Every price in the UI renders "as of {date}" -- honest by construction.
 
+The same honesty applies backwards in time. Old history is not daily -- it is
+weekly and then monthly OHLC buckets, because daily-forever does not fit the
+disk. So the price chart draws each period's CLOSE as a line with its low-to-high
+range as a band, and captions which stretch is which grain ("daily since Jul 30 ·
+weekly to Feb · monthly before"). A chart whose left half is smoother than its
+right half, with nothing saying why, reads as the market having calmed down.
+
 ### Sync jobs -- GitHub Actions
 
 The existing importers (`apps/sync/src/`) are idempotent, resumable, and use
 exactly 1 connection each. They run unchanged as GitHub Actions scheduled
 workflows with the Supabase connection string. Docker is available on GHA
 runners for the TCGdex catalog extraction.
-
-**Correction (2026-08-10):** the paragraph above describes the target, and it
-was not true in practice until this date. The `catalog` entry in
-`apps/sync/src/index.ts` was a logging stub and no GitHub Actions workflow
-called it, so the catalog snapshot rotted silently for 17 days — surfaced as a
-bug report (issue #21, a missing MEP promo) rather than a sync log, after which
-an audit found 102 cards genuinely absent from the app across six sets
-(DECISIONS.md 2026-08-10, "The catalog was never refreshed, and could not have
-been"). Re-running the import blind would also have failed outright: upstream
-had re-keyed four Trainer Gallery subsets without renaming them
-(`swsh9.5tg`→`swsh9tg` etc., colliding on a `UNIQUE` constraint) and retired
-variants kept their `sort_order` forever (colliding on commit, 5,081 rows
-across 77 sets). Both are now fixed in `apps/sync/src/catalog/import.ts`.
-
-`.github/workflows/catalog-refresh.yml` is the real, currently-live schedule:
-Sundays 04:30 UTC (`cron: '30 4 * * 0'`, matching `SCHEDULE.catalog`'s existing
-stub value) plus `workflow_dispatch` for "a set just dropped and I want it
-now". It calls `scripts/refresh-catalog.sh` rather than reimplementing the
-extraction, so the "never run the TCGdex API server" rule has one enforcement
-point; `PGPOOL_MAX=1`, one non-cancelling `concurrency` group, no
-`continue-on-error`. A set rename now fails the job **on purpose**, after the
-import has already committed — the catalog is correct at that point but the
-cached art is stranded under the old set id until an operator runs the printed
-`rekey:set` command, and a green run nobody reads is exactly how that would
-recur silently again. The repository secrets (`SUPABASE_DB_HOST/NAME/USER/
-PASSWORD`, taken from `.env.cloud`) must be added by the owner; the job fails
-fast on whichever is missing rather than timing out against `127.0.0.1`.
 
 ### Sync invariants
 
@@ -420,147 +429,95 @@ integration is an additive layer, not a hard dependency.
 
 ### Migration split
 
-```
-migrations/
-  001-019:  Core schema (any Postgres 15+)
-  020:      Multi-user UUID transformation (any Postgres 15+)
-  021:      RLS policies + auth.users FK (Supabase-only)
-  022:      Storage integration + bug_report (Supabase-only)
-```
+The split is a per-file marker, not a numbered range: a migration whose first
+line is `-- @supabase-only` is applied only when `SUPABASE_MODE` is set, and
+skipped automatically otherwise (`packages/db/src/migrate.ts`). The marked
+files are the Supabase-integration migrations -- 021's RLS policies +
+`auth.users` FK and the later per-feature RLS/Storage companions -- while a
+feature's own schema migration (e.g. 022 `bug_report`) is plain Postgres and
+runs everywhere.
 
-Self-host deployments run 001-020 and skip 021+. Auth is handled by the reverse
-proxy. Images are served by `apps/images`. Sync jobs run via cron or any
-scheduler.
+Self-host deployments run every unmarked migration and skip the
+`-- @supabase-only` ones. Auth is handled by the reverse proxy. Images are
+served by `apps/images`. Sync jobs run via cron or any scheduler.
 
-## 10. Cloud-only features shipped 2026-08-10
+## 10. The agent tool layer — one definition, two front-ends
 
-Everything in this section was listed as "parked" in an earlier draft of this
-page (Scanner, MCP server, both "Wave 3"). Both shipped on 2026-08-10, along
-with two more cloud-only features from the same day. Note that the repo's own
-canonical `ARCHITECTURE.md` §10, as of this writing, still describes the MCP
-server as parked -- that line is stale versus the code and versus
-`DECISIONS.md`; what follows here is verified against `apps/mcp/`,
-`apps/api/src/routes/`, `apps/api/src/scan/`, and the relevant migrations.
+**`packages/agent-tools` (`@deckpal/agent-tools`) is the single definition of
+what an agent may do in DeckPal.** 23 tools (12 read, 11 write, 4 of those
+also destructive), each a `ToolDefinition`: a zod input schema, `annotations`
+(`readOnlyHint` is required in the type, not optional as MCP's own SDK has
+it — a tool that forgets to state it fails to compile rather than defaulting
+into whatever reads the flag), and a handler written against `Ctx` alone
+(`{ db, api, userId }`) with no protocol details in it. Reads go straight to
+Postgres; writes and all deck/list operations go through deckpal-api on the
+same host (`apps/mcp/SPEC.md` §3), so write logic — upsert, `collection_event`
+append, `recomputeSetProgress`, one transaction — stays defined exactly once
+in `apps/api/src/routes/*`, however many surfaces call it.
 
-### Card scanner -- unparked, matching in SQL
+Two cross-cutting flows added 2026-08-29 (the agentic pass): **card rules
+text** — `get_card` renders abilities/attacks/effects/matchups from the
+migration-003 tables, making the catalog the grounding source for any rules
+claim on either front-end; and **battle-log deck inference** — `add_battle_log`
+with no `deck_id` calls `POST /decks/log-preview` (parse + score the log
+against every deck's current-version list, `apps/api/src/deck/battlelog.ts`'s
+`scoreDeckMatch`) and returns ranked candidates as a pure read; the write
+happens only on a second, explicit call.
 
-See [§12, Card scanner](#12-data-model) below for the full mechanism
-(`dhash8v3`, `card_image_phash`, threshold 9, 96.9% accuracy). The short
-version of why it was parked and how it got un-parked: the in-memory
-typed-array index really was incompatible with serverless, exactly as this
-page used to say -- but that was never what broke it in production. The hosted
-scanner matched *zero* cards because it shelled out to `magick`, and a Vercel
-function has no system ImageMagick (`spawn magick ENOENT` on every request,
-100% of the time, since the cloud pivot). Fixing the decoder (`sharp`, which
-ships prebuilt binaries for both deployments) forced a full re-index, because
-`sharp`'s hash differs from ImageMagick's by 0-9 bits -- most of a 9-bit
-threshold budget. See DECISIONS.md 2026-08-10, "The hosted card scanner
-matched nothing: it died at `spawn magick` (#20)".
+Two adapters translate that one definition into a protocol:
 
-### The agent tool layer -- one definition, two front-ends (added 2026-08-21)
+- **`apps/mcp/src/adapters/mcp.ts`** — the only file that knows the tools are
+  being spoken to over MCP. `registerAllTools(server, ctx)` walks `allTools()`
+  and calls `server.registerTool(...)` per tool, translating `ToolResult` to
+  MCP's `CallToolResult`. This is where "Registration: `server.registerTool`"
+  now lives; the tool modules themselves import nothing from the MCP SDK.
+- **`apps/api/src/decke/adapters/aisdk.ts`** — the AI SDK's `tool()`, one per
+  definition, wrapping the handler so it cannot throw into the stream (a
+  thrown tool kills the turn; a returned error is a sentence the model can
+  react to) and clamping output to a character budget for the chat tier only
+  (`DEFAULT_MAX_TOOL_CHARS`, §15c). Read [§15c](#15c) for how Deck-E calls it.
 
-`packages/agent-tools` (`@deckpal/agent-tools`) is now the single definition of
-what an agent may do in DeckPal: 23 `ToolDefinition`s (12 read, 11 write, 4 of
-those also destructive), each a zod input schema, `readOnlyHint`/
-`destructiveHint`/`idempotentHint` annotations, and a handler written against
-`Ctx` (`{ db, api, userId }`) alone, with no protocol import anywhere in the
-package. Before this it was `apps/mcp/src/`'s alone -- 5,574 lines and 23
-tools on one side, `apps/api/src/decke`'s 337 lines and 6 cosmetic tools on the
-other, two unrelated answers to the same question. Reads go straight to
-Postgres; writes and every deck/list operation go through deckpal-api, so
-write logic (upsert → `collection_event` append → `recomputeSetProgress`, one
-transaction) stays defined exactly once regardless of how many surfaces call
-it.
+A tool added or changed for Claude over MCP appears for Deck-E in the same
+commit, and vice versa — there is now only one place a tool can be added.
+`apps/mcp`'s own tool modules were proved behaviour-preserving three ways when
+they moved (byte-identical `tools/list` JSON-RPC response, a static dump of
+every tool's schema, and a whitespace-insensitive diff): see DECISIONS.md
+2026-08-21, "One definition of what an agent can do in DeckPal". The one
+deliberate change made in that move: `search_cards`, `get_card` and
+`set_progress` now append a series slug to their output (a trailing field, no
+row reordered), because the set route needs one and no slug is derivable from
+a set's name.
 
-Two adapters turn that one definition into a protocol: `apps/mcp/src/adapters
-/mcp.ts` (the only file that still knows MCP exists -- it walks the
-definitions and calls `server.registerTool(...)` per tool) and
-`apps/api/src/decke/adapters/aisdk.ts` (the AI SDK's `tool()`, wrapped so a
-thrown error becomes a sentence the model can react to instead of a killed
-turn, and clamped to a character budget for Deck-E's chat tier only). A tool
-added or changed for Claude over MCP now appears for Deck-E in the same
-commit, and vice versa. The move was proven behaviour-preserving three ways
-(a byte-identical `tools/list` JSON-RPC response before/after, a static dump of
-every tool's schema, a whitespace-insensitive diff of the nine tool modules)
-rather than merely asserted -- see DECISIONS.md 2026-08-21, "One definition of
-what an agent can do in DeckPal". The one deliberate behaviour change made in
-the move: `search_cards`, `get_card` and `set_progress` now append a trailing
-`series <slug>` field to every row, because the set route
-(`/series/<seriesSlug>/<setId>`) needs a slug no tool previously returned and
-no field elsewhere in the line supplies it.
+### MCP server — live and multi-user
 
-### MCP server -- multi-user, live at `/mcp`
+`deckpal-mcp`'s 23 tools are served to any signed-up user at
+`https://deckpal.app/mcp` (`apps/mcp/src/cloud.ts`), authenticated per-user by
+a personal access token (`dsk_…`, SHA-256 hashed, shown once at creation,
+revocable from Profile). Each call resolves the token to a `user_id` and runs
+inside the same `withUserContext` per-request RLS transaction the REST API
+uses, so a tool has two independent locks: its own `WHERE user_id = $1` and
+migration 021's RLS policies underneath it. Self-host is unaffected and keeps
+the original single-user `x-brain-key` process (`apps/mcp/src/index.ts`).
+Cross-user isolation was verified against production with a throwaway
+account: all ten hostile writes against another user's real ids failed
+closed, and read tools reported zero owner data (DECISIONS.md 2026-08-10,
+"MCP goes multi-user").
 
-`deckpal-mcp` (23 tools, now served through the adapter above) is no longer
-single-user. It is served to any signed-up
-user from a Vercel function at `https://deckpal.app/mcp`
-(`api/mcp.mjs` → `apps/mcp/src/cloud.ts`), authenticated per-user by a personal
-access token rather than the old shared `x-brain-key`. Self-host is unchanged
-and keeps `x-brain-key` (`apps/mcp/src/index.ts`).
-
-**Tokens.** Migration **026** adds `api_token` (portable Postgres), migration
-**027** its `@supabase-only` RLS. A token is `dsk_` + 32 CSPRNG bytes
-(base64url, 256 bits); only its hex SHA-256 is stored (`token_hash`) --
-deliberately SHA-256 rather than bcrypt/argon2, since the secret is
-machine-generated (no dictionary to stretch against) and the lookup sits on
-the hot path of every tool call. The raw value is returned exactly once, at
-creation, and is unrecoverable after. `POST /tokens` and the rest of token
-*management* sit behind `requireSession`, so a leaked token can call tools but
-can never mint or revoke a credential (403).
-
-**Request path:** `Authorization: Bearer dsk_…` (or the token as the last path
-segment of `/mcp/dsk_…`, which the UI also hands out as a personal connector
-URL — the query string is avoided on purpose, since both the MCP spec and
-Anthropic's docs prohibit access tokens there) → SHA-256 → `api_token` row
-(`revoked_at IS NULL`) → `user_id` → `withUserContext(user_id)`: one
-transaction with `request.jwt.claims.sub` set and `SET LOCAL role =
-'authenticated'` → one `McpServer`, one exchange, commit. Every tool call is
-therefore checked twice: the `WHERE user_id = $1` it already had, and
-migration 021's RLS policies underneath it. Verified in production with a
-throwaway user against the real owner's data: all ten hostile cross-user write
-attempts (deck rename, add-card, battle-log edit/delete, deck delete) failed
-closed with "row not found" rather than a permission error -- the row is
-invisible, not merely unwritable.
-
-### Public catalog browsing (logged-out visitors)
-
-The catalog -- series, sets, card detail, search, the Pokédex -- is now
-readable without an account: `GET /search`, `/series`, `/series/:slug`,
-`/sets/:setId`, `/cards/:cardId`, `/dex`, `/dex/:speciesId`,
-`/insights/pokedex(/:speciesId)`, plus `/health`. Everything per-user
-(collection, decks, lists, binders, battle logs, insights, the scanner,
-profile, bug reports, MCP tokens) still 401s exactly as before. See
-[§5, Anonymous identity](#5-auth-and-multi-user) for the identity/SQL/RLS
-mechanism that keeps ownership data out of an anonymous response, verified
-live against production: as the pool-owning `postgres` role, `collection_item`
-held 455 rows; as `anon`, the same query returned **0**. Anonymous JSON also
-*omits* ownership keys rather than sending zeroes -- "0 of 1,823 collected" is
-a claim about a specific person, and there is no person. Self-host has no
-signed-out state (the reverse proxy is the auth boundary), so none of this
-branch is reachable there.
-
-### Profile photos (avatars)
-
-Users can upload, replace and remove a profile photo (migration **029**).
-Bytes live in a new **public** Supabase Storage bucket, `user-avatars`, under
-a random 32-hex-character object key (never derived from the user id, so it
-can't be enumerated) — served straight off Supabase's CDN,
-`max-age=31536000, immutable`. Uploads are validated by magic bytes (not
-`Content-Type`, not the filename) and unconditionally re-encoded server-side
-to 256×256 WebP with `sharp`, which also strips EXIF/GPS and rejects anything
-that isn't a real, decodable JPEG/PNG/WebP (GIF and SVG are refused outright).
-Body cap is 3 MB, below Vercel's 4.5 MB function-request limit, so the
-rejection is DeckPal's own message rather than the platform's.
-
-The avatar record deliberately does **not** live in `image_asset` (a
-documented, written-down exception to the "every stored byte has a provenance
-row" contract): an avatar's source is *this user, at this time*, which fits no
-member of the `Provenance` union, and `image_asset` is world-readable, which
-would leak every user's avatar key. It lives on `user_profile` instead, with
-its own per-object metadata (byte size, sniffed content type, stored-at) in
-the same shape `image_object` uses for card art. Self-host has no object
-store, so the feature is absent rather than broken: `GET /avatar` answers
-`enabled:false` and the write verbs answer `501`.
+**Connecting without a manual token.** As of 2026-08-10 the token above can
+also be minted automatically: a real OAuth 2.1 authorization server
+(`apps/api/src/oauthServer.ts` for the public RFC 7591 dynamic-client-
+registration + RFC 6749 token-exchange endpoints, `apps/api/src/routes/
+oauth.ts` for the session-gated consent decision, `apps/web/src/routes/
+Authorize.tsx` for the `/authorize` consent screen) sits in front of the same
+credential. Any MCP-spec client (claude.ai, ChatGPT, Gemini, Claude Code) adds
+just `https://deckpal.app/mcp` and chooses "Connect"; the client
+self-registers, the user signs in and approves a consent screen naming the
+client and its exact permissions, and the token endpoint mints an ordinary
+`api_token` row — the OAuth layer is a bridge onto the pre-existing
+credential, not a second one. `cloud.ts`'s 401 responses advertise the flow
+via `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-
+protected-resource"` so a compliant client discovers it automatically
+(DECISIONS.md 2026-08-10, "a real OAuth 2.1 authorization server for /mcp").
 
 ## 11. Correctness traps that shape the design
 
@@ -581,7 +538,7 @@ wrong. They are listed here because each one is silent when wrong.
 
 ## 12. Data model
 
-Full DDL, indexes and worked SQL: [`research/SCHEMA.md`](https://github.com/cheyras/deckpal/blob/main/research/SCHEMA.md).
+Full DDL, indexes and worked SQL: `research/SCHEMA.md`.
 
 **Variants are the atomic unit.** `card_variant` is the ownership, pricing and
 buy-link row. The natural key is `(card_id, variant_kind_code)`.
@@ -594,56 +551,197 @@ stamp is one `INSERT` and never a migration.
 materialized into `user_set_progress`.
 
 **Price history** is append-only and partitioned, keyed
-`(variant, source, currency, captured_at)` with `captured_at` from the source.
+`(variant, source, currency, captured_at)` with `captured_at` from the source —
+and TIERED BY AGE: daily rows for ~30 days, then weekly OHLC buckets for ~6
+months, then monthly buckets forever (`price_bucket`, migration 048). Daily
+forever is ~6.6 GB/year against an 8 GB allowance; the tiers are ~2.9 GB steady
+state. The rollup verifies every bucket against the source it is about to
+destroy, and drops a partition only one run after retiring it. `research/SCHEMA.md`
+§7.5.
 
 `user_id` is on every user-owned row; catalog and pricing tables are global.
 
-### Card scanner -- the table is the index
+### Billing — a cache in front of Stripe, and a schedule for one question
+
+`billing_account` (migration 053) is one row per account and is **not a
+licence**. There is deliberately no entitlement column: the hosted tier is
+pay-what-you-want with $0 a valid permanent answer, and nothing in the product
+reads this row to decide what somebody may do.
+
+It holds two unrelated things, which is why the table has a divider in it:
+
+1. **A cache of Stripe.** Amount, status, period end, and a card's brand/last
+   four/expiry. Stripe is the source of truth; if the two disagree, this row is
+   stale and `stripe_synced_at` says how stale. No money is ever computed from
+   these columns — they exist to render a page without a round trip to Stripe on
+   every profile load. There is no `amount_owed`, no `paid_through` and no
+   invoice history: invoices live in Stripe and are reached through its portal.
+2. **When to ask again.** `visit_count` (sessions, not page loads — at most one
+   per six hours, counted in SQL), `prompt_last_shown_at`, `onboarded_at`. This
+   is per-ACCOUNT rather than per-device on purpose: clearing site data must not
+   restart the cadence, and signing in on a phone must not re-ask what was
+   answered on a laptop.
+
+**Writes have two paths and both are narrow.** The Stripe webhook runs outside
+the RLS middleware, as the connection's owning role, and writes by customer id.
+The billing routes run as `authenticated` and write through four
+`SECURITY DEFINER` functions that derive the row from `auth.uid()`. The
+alternatives — a second pooled connection per request, or a `RESET ROLE` dance on
+the request's own client — are respectively a B2 violation and a way to leave a
+whole request running with RLS off. See `SECURITY.md` for why the customer id in
+particular has to be unwritable from the browser.
+
+**The connection budget shapes the Stripe client.** These are the first routes
+that hold the per-request pooled connection across long third-party I/O, and the
+watchdog reclaims it after `PGRLS_MAX_HOLD_MS` (30 s). The Stripe client is
+therefore sized against THAT rather than against Stripe: 8 s timeout, one retry,
+so a single call's worst case stays inside the budget with room for the database
+writes either side. When a request does fail after a charge has succeeded, the
+error says "check your profile before trying again" rather than "nothing was
+charged" — the latter is how a one-off gets paid twice.
+
+**`billing_ab_event` (055/057/058) is an append-only log, not a counter.** It
+carries one row per exposure, answer and dismissal, with the experiment arm
+STAMPED on the row rather than joined — so a reassignment could not rewrite the
+experiment's own past. It exists to answer one question: does offering a $1 rung
+raise revenue, or move people down the ladder? The reading is
+revenue-per-exposure, not conversion rate, and the query has three traps in it
+(amount changes append rows, the testing override records, one-offs are a
+different kind); the corrected version lives beside `promptDue` in
+`billing/store.ts`, because migration 055's own header predates all three and
+cannot be edited (B4).
+
+**One-time contributions** reuse the subscription's card path exactly — same
+SetupIntent, same Payment Element — and charge server-side against the customer
+default. Two card-collection flows would mean two places for the Link prefill to
+drift and two ways for "your card never touches DeckPal" to stop being true.
+
+**The subscription has no Price object.** A pay-what-you-want amount cannot be a
+fixed Stripe Price, so each subscription item carries inline `price_data` against
+one Product (`STRIPE_SUPPORT_PRODUCT_ID`). Every invoice then reads "DeckPal
+Support $5.00/month" and the dashboard still groups supporters under one product
+— unlike the quantity-of-dollars trick, which invoices as "25 x $1.00".
+
+### Card scanner — the table is the index
 
 A photo becomes a 64-bit dHash; the catalog's ~22.7k hashes live in
 `card_image_phash`; the match is one SQL query that ranks them by Hamming
-distance, computed natively with Postgres 14+'s `bit_count()`. There is no
-in-process index and no vector extension:
+distance. There is no in-process index and no vector extension:
 
 ```sql
 LEAST(bit_count(hash_bits # probe.p0), …, bit_count(hash_bits # probe.pN))
 ```
 
-**Column names, exactly as migrated:** `card_image_phash.hash` is the raw
-64-bit hash as an 8-byte `BYTEA` (that's what round-trips cleanly to a JS
-`bigint`). `hash_bits` (migration **030**) is a `GENERATED ALWAYS ... STORED`
-`bit(64)` mirror of it — added because Postgres has bitwise XOR for `bit` but
-not for `bytea`, and converting per row per probe inline in the query measured
-3x slower than the stored generated column (190 ms vs 64 ms over the live
-22,771-row index). `algo` (default `'dhash8'` at the table's creation in
-migration 016) is now **`dhash8v3`** for every current row — bumped and fully
-re-indexed on 2026-08-10 when the decoder changed from a shelled-out
-ImageMagick to `sharp` (a Vercel function has no system ImageMagick binary,
-which is what made every hosted scan fail outright — issue #20). The `algo`
-column is what makes a re-index safe: the matcher filters on it, so a
-half-migrated index under-reports matches rather than mis-reporting them.
+`bit_count` is native Postgres 14+. `hash_bits` is a generated `bit(64)` mirror of
+the `bytea` hash — the hash is stored as `bytea` because that round-trips to a JS
+bigint, but Postgres has bitwise XOR only for `bit`, and converting per row per
+probe costs 3x (190 ms vs 64 ms measured). Query time on the live index: 22.6k
+rows × 34 geometry probes, ~69 ms of server time.
 
-**Threshold and accuracy — corrected 2026-08-10.** An earlier draft of this
-page (and of `ARCHITECTURE.md` itself) cited **~99.6%** accuracy as the target
-for a SQL-based matcher. That figure described the superseded v2
-(ImageMagick-based) pipeline against a different degradation set and **does
-not carry over** to `dhash8v3`. The verified number for the current pipeline,
-measured against the live cloud index (not a fixture) over 60 cards × 7
-realistic degradations (re-encode, JPEG noise, 4°/8° tilt, off-centre, 7.5%
-keystone, dim+glare — 389 scans total): p50 distance 3, p90 distance 8, p95
-distance 9, p99 distance 12. Five synthetic no-card frames (gradient, plasma,
-noise, bare mat, printed text) bottom out at distance 10-15. The threshold
-therefore stays **9**: **96.9%** of correct scans fire, every junk frame is
-still rejected, and a threshold of 10 would already admit a false positive
-(the plasma frame). Live query cost: 22,652 rows × 34 geometry probes ≈ 770k
-popcounts, ~69ms of server time. See DECISIONS.md 2026-08-10, "The hosted card
-scanner matched nothing: it died at `spawn magick` (#20)" for the full
-measurement writeup, including the byte-identical cross-architecture proof
-(arm64 Pi vs. x86-64 Vercel function) that the shared index depends on.
+Accuracy is measured, not assumed: 60 cards × 7 realistic degradations (389
+scans -- re-encode, JPEG noise, tilt, off-centre, keystone, dim/glare) against
+five synthetic no-card frames. Threshold 9 admits **96.9%** of correct scans
+while rejecting every no-card frame tested. `ALGO` is `dhash8v3` -- bumped from
+the ImageMagick-era pipeline, whose hashes land 0-9 bits away (median 2) from
+`sharp`'s, enough to invalidate the old index outright. The old **~99.6%**
+figure was measured on that superseded pipeline against a different
+degradation set and does not carry over (DECISIONS.md 2026-08-10, issue #20).
+
+Two consequences worth stating plainly. **An indexer run is live immediately** —
+no restart, on either deployment. And **index-time and query-time hashing must be
+one pipeline**: the same decoder, the same resample. Both sides run `sharp`, which
+is also why they can: a serverless function has no system ImageMagick, and the
+shelled-out decoder the scanner shipped with is exactly what made the hosted
+scanner match nothing (issue #20). `ALGO` names the pipeline; changing either side
+means bumping it and re-indexing.
+
+### Card scanner — the identity embedding (built, off by default)
+
+The hash above is a good prefilter and a bad identifier. Measured 2026-09-03 on
+19 photographs of real cards rectified from HAND-LABELLED quads — the best crop
+geometry this pipeline can produce — its top-1 was the right card **twice**, and
+its own `matched: true` gate fired four times and named a different card every
+time. 0-for-4 precision. The failure is not crop quality and cannot be tuned
+away: a 64-bit greyscale hash cannot bridge glare, colour cast and sleeve
+reflection to a clean catalogue render.
+
+So identity becomes an **image embedding**, per the owner's 2026-09-04 ruling —
+computed **server-side**, per the 2026-09-05 amendment ("it's ok if we run that
+server-side"). The phone uploads the rectified crop it already uploads and
+downloads no model at all; `apps/api/src/scan/queryEmbed.ts` runs the checkpoint
+over the same input spec at the other end. The runtime is the ORT-web WASM
+bundle the detector already vendors, read off disk — not `onnxruntime-node`,
+which unpacks to 296 MB against a 250 MB function ceiling and whose binding
+`dlopen`s a shared object no static tracer can see (measured 2026-09-06;
+DEPLOYMENT.md carries the bundle arithmetic).
+
+The shape, and the four places it is enforced rather than intended:
+
+* **One versioned input spec.** `packages/matching` holds it, in TypeScript and
+  in a Python mirror that produces BIT-IDENTICAL tensors, checked by both test
+  suites against one committed golden. The phone, the API and the catalogue job
+  all import it, because a catalogue vector is computed months earlier on a
+  different machine and a cosine between two different resamplers measures the
+  resamplers. The spec does NOT redeclare the detector's `PIPELINE_VERSION` —
+  `apps/web/src/scan/engine/frame.ts` owns that, this formats what it is handed,
+  and a test asserts the number appears nowhere in the module.
+
+* **A stamped index.** `card_embedding` (migration 051) is keyed on
+  `(card_id, quality, stamp)` where the stamp names the spec version and the
+  checkpoint, and the matcher filters on it. This is `card_image_phash.algo`'s
+  rule, extended so two model generations can coexist and a cutover is a change
+  of one string. The HNSW index is partial on the current stamp, because an
+  unfiltered one would pick a neighbour from the wrong generation and let the
+  `WHERE` drop it afterwards — fewer than k rows, with nothing in the plan to
+  say why.
+
+* **Two confidences, never one.** `POST /api/scan/embed` returns an `identity`
+  block and a `variant` block and deliberately nothing that could be mistaken
+  for their average — no `matched`, no `confidence`. Variant has exactly one
+  level today, `unknown`, because nothing in this build measures a printing;
+  what it does compute is whether that unknown blocks the commit, which is the
+  ruling's "no silent default-to-primary" as a field the UI cannot ignore.
+
+* **One resolver, with the vector as evidence inside it.** The 2026-09-06
+  ruling — *"ensure that the image vector match is still a point of data in the
+  match"* — means the embedding is a rung of the OCR ladder
+  (`apps/api/src/scan/resolve.ts`) and not a rival endpoint's verdict. Three
+  rules, in `fuse.ts`: a printed key that resolved is never reviewed (OCR wins a
+  disagreement, because `(setCode, number)` is unique across 20,444 cards with
+  zero collisions and a cosine is not that kind of claim); where a key narrowed
+  the world to candidates it cannot choose between — `014/198` is Steenee or
+  Floragato — the vector's own top-1 agreeing with one of them makes the answer
+  confident and `resolvedBy: 'corroborated'`; and alone, the vector needs the
+  calibrated gate and is the LAST rung that can name a card. The perceptual hash
+  is demoted by the same ruling to a near-exact band (distance <= 2) in which it
+  may CONFIRM the vector and may never speak alone — its measured wrong top-1s
+  are same-art reprints at distance 1-6, inside that very band. `scan_exemplar`
+  records `resolved_by` and `phash_distance` so *"does the hash ever change an
+  outcome"* — the question that decides its retirement — is a `GROUP BY`.
+
+The verify flywheel (migration 052) stores **embeddings, not photographs**: 2-3
+frames per confirmed scan, each with its own vector, plus an optional sleeve
+label and the matcher's own claim at the time — which makes "of the scans we
+called confident, how many did the reader change" a continuous measurement
+rather than an afternoon with a spreadsheet. Crop retention is a separate
+opt-in tier whose consent is enforced by a trigger, so a retained image with no
+recorded consent is unrepresentable rather than discouraged.
+
+The whole path is behind `SCAN_EMBED_MATCH`, unset by default, and the hash path
+is untouched. Turning it on additionally requires migration 051 applied,
+`tools/embed-catalog` run, and the checkpoint present at
+`SCAN_EMBED_MODEL_PATH` — none of which the API can check, which is why
+`/health` reports `scanEmbed` and the boot log says so. With the flag off,
+`/resolve` returns byte-for-byte what it returned before any of this existed,
+which a test asserts across every fixture case rather than a comment claiming
+it; with the flag ON and the index still empty, it returns the same thing again,
+so the migrate → embed → flag sequence has no step that changes answers early.
+
+
 
 ## 13. Frontend
 
-Built against the [UI Spec](UI-Spec). Full rationale: [Frontend Research](Frontend-Research).
+Built against [UI Spec (wiki)](https://github.com/cheyras/deckpal/wiki/UI-Spec). Full rationale: [Frontend Research (wiki)](https://github.com/cheyras/deckpal/wiki/Frontend-Research).
 
 **Stack:** React 19, TanStack Router, TanStack Query, TanStack Virtual, Vite,
 Tailwind 4. Charts via `d3-scale`/`d3-shape`; drag-and-drop via `@dnd-kit`
@@ -655,20 +753,32 @@ always. Tier 1: visited art, LRU-capped ~2,000 images. Tier 2: opt-in pack
 edit everywhere; real art for what you own.
 
 **Nothing may block first paint without a deadline, and the auth session is the
-one that did** (issue #75, 2026-08-27). `supabase.auth.getSession()` reads
-localStorage only while the stored access token is more than 90 s from expiry;
-otherwise it refreshes over the network first, and `@supabase/auth-js` puts no
-`AbortSignal` and no timeout on that fetch — so a request that never *settles*
-held it open forever. Three places awaited it before anything rendered: the
-index route's `beforeLoad`, `AuthGuard`, and `api.ts`'s `authHeaders()` before
-every request. `lib/sessionDeadline.ts` bounds the read, `lib/authSession.ts` is
-the only module allowed to call the client, and
+one that did.** `supabase.auth.getSession()` reads localStorage only while the
+stored access token is more than 90 s from expiry; inside that margin — and on
+every cold load after the token has expired — it refreshes over the network
+first, and `@supabase/auth-js` attaches no `AbortSignal` and no timeout to that
+fetch. So a request that never SETTLES (a socket stranded by a network change or
+a sleep/resume, a captive portal, a stalled H2 connection) held it open forever,
+and three places awaited it before anything could render: `main.tsx`'s index
+route in `beforeLoad`, `AuthGuard`, and `api.ts`'s `authHeaders()` before every
+single request. The visible result was issue #75 — a blank dark page, or the
+public catalog as chrome with no content — and the inline "Loading DeckPal"
+state could not cover it, because React's first commit had already replaced it.
+
+`lib/sessionDeadline.ts` bounds the read; `lib/authSession.ts` is the only
+module allowed to call the client directly, and
 `apps/web/scripts/check-auth-deadlines.mjs` fails the build if a raw
-`auth.getSession()`/`auth.refreshSession()` reappears elsewhere. **A timeout
-means UNKNOWN, never "signed out"** — every fallback is non-destructive, and a
-late answer settles the UI with no reload. An inline watchdog in `index.html`
-replaces a still-blank page with a message and a Reload button after 12 s,
-whatever the cause. Full rationale: [Frontend Research](Frontend-Research) B.5.2.
+`auth.getSession()` / `auth.refreshSession()` reappears anywhere else — a bound
+one call site can opt out of silently is not a bound. **A timeout means UNKNOWN,
+never "signed out."** Every caller falls back somewhere non-destructive (`/`
+routes to the public catalog, `AuthGuard` says "still checking", a request goes
+out unauthenticated and takes a finite 401 rather than waiting), and a late
+answer settles the UI through `onLate` with no reload. Behind all of it, an
+inline watchdog in `index.html` replaces an unexplained blank page with a
+message and a Reload button after 12 s whatever the cause — that one is a
+backstop for the failures nobody has diagnosed yet, not for this one.
+`scripts/visual-harness/probe-first-paint.mjs` asserts the property against a
+real browser with the token endpoint held open.
 
 ## 14. Design system and the /design editor
 
@@ -705,559 +815,775 @@ the componentization ledger. It has two modes with one structural rule:
   (`routes/design/themeTokens.ts`), saves and composers hidden, live
   ephemeral overrides still available.
 
----
-
 ## 15. Deck-E — the 3D character runtime
 
-**Status: complete. Ships to production, owner-only.** (Corrected here
-2026-08-21 -- this page had lagged the repo's canonical copy since the
-`/dev/decke` gate moved from dev-only to a server-verified owner check; see
-`d42337c` (pre-rewrite SHA; resolves against deckpal-mirror-2026-08-31), "Document the owner-only gate on /dev/decke".) Route `/dev/decke`,
-gated the same way as `/design`: `beforeLoad` checks the server-verified
-`owner` flag on `GET /me` and throws `notFound()` for everyone else, so the
-route is indistinguishable from one that never existed for anyone but the
-owner. Shipping it still means the chunk (~945 kB of three.js) and 5.6 MB of
-assets sit in the bundle -- neither is downloaded by anyone who does not open
-the route, because the import is lazy and both stay out of the PWA precache
-(`vite.config.ts` excludes `models/**` and `assets/Decke-*.js` by name; the
-precache is unchanged at 25 entries / 1964 KiB with the route shipping).
-`ARCHITECTURE.md` §15 in the repo is the canonical short
-version; this page carries the reasoning.
+**Status: complete. Ships to production, owner-only.** Route `/dev/decke`,
+gated the same way as `/design`: `beforeLoad` checks the server-verified `owner`
+flag on `GET /me` and throws `notFound()` for everyone else, so for any other
+visitor the route is indistinguishable from one that never existed. The identity
+check lives server-side (`DESIGN_EDITOR_USER_ID`), so nothing about who the owner
+is enters the bundle, and an unset variable means nobody — it fails closed.
 
-Deck-E is a stylized robot Pokemon TCG deck box who will eventually be the AI
-assistant's body: the LLM drives his animation from the conversation, and when he
-presents part of the UI he parks beside that element facing inward. He is
-authored in Blender in a separate working directory (`~/Documents/DeckPal
-Character/`) which carries its own extensive wiki.
+Shipping it means the chunk is emitted (~1.17 MB of three.js and the runtime,
+measured 2026-08-22 and approximate on purpose — the precise figure drifts with
+every dependency bump, and `scripts/check-precache.mjs` rather than any number
+written here is what actually enforces that none of it reaches the precache) and
+the 5.6 MB of assets sit in `public/models/`. Neither is downloaded by anyone who
+does not open the route, because the import is lazy — **provided both stay out of
+the PWA precache**, which is eager and would otherwise pull 6.5 MB into every
+visitor's cache on first load for a route exactly one account can open.
+`vite.config.ts` excludes `models/**` and `assets/Decke-*.js`; measured, the
+precache is unchanged at 25 entries / 1964 KiB with the route shipping.
 
-### The authority problem
+**The precache is not the only door, and that sentence used to end here.** It
+was wrong for months. Issue #75 (2026-08-24) found the character chunk being
+fetched by every visitor anyway — not by the service worker but by
+`index.html`, as `<link rel="modulepreload">`, ahead of first paint. An
+`advancedChunks` group absorbs the DEPENDENCIES of the modules it matches, so
+`character/decke/cardSource.ts` importing `lib/api.ts` pulled `lib/api.ts`
+(and `supabase.ts`, `landingRoute.ts`, `returningVisitor.ts`) into the character
+chunk; the entry imports those from ~50 places, so the entry gained a static
+edge to three.js and Vite preloaded it. Cold first content measured 6.3 s on a
+throttled connection against 0.3 s warm.
 
-That character wiki is a genuinely good design record, and it is **stale in
-places that matter**. Its own regeneration chain — the Python that generated the
-Blender timeline — died on 2026-08-17 and cannot be rebuilt, so the `.blend` is
-now the authority and several pages describe a build that no longer ships.
-Verified wrong while porting:
+Two things hold the line now. `vite.config.ts` claims `src/lib/**` and
+`src/character/*.ts` into a higher-priority `app-lib` group so the character
+group cannot own them — which is also why `viewport.ts`, `beacon.ts` and
+`cardSource.ts` live directly under `character/` rather than in `decke/`: they
+import no three.js, the app shell imports them statically, and inside `decke/`
+each such import was another rope tying the entry to the engine. And
+`check-precache.mjs` gate THREE fails the build if anything `index.html`
+references directly contains three.js. **When adding a "this must not ship to
+everyone" rule, enumerate the doors** — a name-based or single-door guard will
+pass while the payload uses the other one.
 
-| The page says | The file contains |
+Deck-E is a stylized robot deck box who IS the AI assistant's body: the LLM
+drives his animation from the conversation, and when he presents part of the UI
+he parks beside that element facing inward. §15b covers that layer — the runtime
+below is only the body. He is authored in
+Blender in a separate working directory (`~/Documents/DeckPal Character`, which
+carries its own wiki) and re-implemented here.
+
+### Shape of it
+
+```
+apps/web/src/character/decke/
+  DeckE.ts        the controller — owns the scene, the loop, the public API
+  stage.ts        renderer, camera, colour management, the six-light rig
+  rig.ts          binds glTF nodes; applies a 47-channel pose to them
+  field.ts        the analytic deformation field (ported from the wiki's Python)
+  riders.ts       everything that is not a shell, kept attached to the shells
+  playbook.ts     the 27 authored states, compiled to per-channel curves
+  sustain.ts      the loop window per state, plus synthesized idle/sleep/outro clips
+  curve.ts        Blender-compatible bezier evaluation, and cyclic seams
+  procedural.ts   idle float, blink, gaze — seeded, deterministic
+  look.ts         where the pupils point (the camera constraint that could not export)
+  framing.ts      how he is SEEN wherever he stands — yaw, lean, vertical angle
+  beacon.ts       where the off-screen chip goes, and how far to scroll for him
+  flight.ts       the travel solver
+  dom.ts          DOM element -> a place to stand, and the keep-out region
+  commands.ts     the JSON command surface an LLM drives
+  cards.ts        the orbit, the hands, the presented card and the stash flight
+  eyeSocket.ts    Eye_Rig's VERTEX_3 parenting to the morphed lid
+  materials.ts    fixups for what the glTF exporter flattened
+  eyes/           the analytic eye shader
+apps/web/src/components/ui/elementHighlight.ts   the chasing ring he presents WITH,
+                          which is a design-system primitive and not his
+apps/web/src/components/ui/DeckeBeacon.tsx       the off-screen chip's DOM half
+apps/web/scripts/decke/   generators for the playbook, cards and parity fixtures,
+                          plus shrink.mjs (the asset compression step)
+apps/web/public/models/decke/   .glb, playbook.json, markers.json, HDRI, atlas
+```
+
+### The load-bearing decisions
+
+- **Nothing is fetched until somebody asks.** In the app he is loaded by
+  `DeckeButton`'s `onWarm` — pointer-enter, touch-start, focus — and by `onOpen`,
+  and by nothing else. There is no idle or timer warm; an entitled visitor who
+  never touches the launcher downloads no character asset on any page. The
+  launcher's waking state (a travelling ring, not a pulse and not a progress bar
+  — there is no total until the first response header lands) is load-bearing UI
+  while that download runs, and it stays mounted until he has genuinely arrived,
+  rising above the chat scrim so it is not covered by the surface it is standing
+  in for. A load that fails says so and offers the way back. A phone has no
+  hover, so mobile trades "already there" for "tap, then wait"; a question typed
+  before he lands is held, shown on the transcript within a frame of the press,
+  and asked when he arrives.
+- **Loading finishes at entry scale 0**, and the entrance is a rig-root screen
+  space scale on `DeckE_Root` with a pivot correction, not a camera move.
+  `setCharacterHeight` dollies the CAMERA with the height in the denominator, so
+  "grow from nothing" would ask the camera to travel to infinity and is not a
+  number at zero; minimum scale is 1e-3 for the same reason. Nothing below the
+  root has to know — `riders.ts` and `eyeSocket.ts` premultiply their parent's
+  inverse world matrix, the eye shader works in object space and `look.ts` solves
+  a ratio, so the factor cancels. What does have to know is anything measuring
+  him in the world: `screenRect` and the beacon are both told. Finishing at zero
+  is what keeps warming-on-hover from putting the 3D body and the launcher chip
+  on screen together, which is the invariant the whole well design exists to
+  protect.
+- **There is a region he may not stand in.** `dom.ts` holds a keep-out region
+  whose bands the HOST measures from real CSS-sized elements (`--app-header-h`
+  plus `env(safe-area-inset-top)` at the top; the install-pill clearance at the
+  bottom, zero while the chat is open because his phone park box deliberately
+  overlaps the composer) and the engine applies. It is a clamp, not a veto:
+  asked to present a nav item in the header he is pushed down until his head
+  rests on the band, still in the item's column and still turned back across it.
+  It applies to PLACEMENTS — a flight, a re-park after a resize, a band change —
+  and never to the per-frame scroll track, because he has to be able to leave the
+  viewport vertically for the off-screen beacon to exist at all. A band of zero
+  is no band, so every non-host caller (`/dev/decke` included) keeps the previous
+  behaviour exactly.
+- **The host owns the media query; the engine owns the behaviour.** Nothing in
+  `character/decke/` calls `matchMedia`. `DeckeHost` reads
+  `prefers-reduced-motion`, watches it live, and passes it to `DeckE` as a flag;
+  entry, flight and escort legs each have a real instant-arrive mode behind it,
+  so the same host code is the reduce path with no branch.
+- **No `AnimationMixer`.** Motion is a 47-channel normalised pose evaluated per
+  frame, not TRS tracks. See the 2026-08-18 entry in `DECISIONS.md` for why —
+  briefly, one channel fans out to several rig targets through non-linear
+  mappings, and the channel semantics are what the LLM driver needs.
+- **A state is ongoing, not a one-shot.** Every clip runs
+  `intro → sustain → outro`, where the sustain LOOPS a window of the clip until
+  something else is asked for; `setState` also takes `durationMs` and `then` so
+  the driver can spend a state as a beat instead of a mood. Without this a clip
+  holds its last beat forever, and since nearly every last beat is the rest pose,
+  "be happy" decays to "be nothing". `idle` is synthesized, because the playbook
+  has no such state and `boot` was standing in for it — badly, since `boot`'s
+  modulation freezes the float and the blink. 2026-08-20 in `DECISIONS.md`.
+- **Constraints do not export, and one of them was load-bearing.** The pupils
+  track the camera in the `.blend`; glTF emitted the target as a childless root
+  node, so the port wrote the gaze into the void and rendered the bind pose,
+  which is a baked sample of the very constraint that was missing. `look.ts`
+  rebuilds the aim. Worth remembering as a class: a frozen constraint is
+  invisible to any parity check taken at the frame it was frozen on.
+- **A sustain is its own cyclic clip.** The loop window is compiled once at load
+  into a clip whose tail beat is a COPY of its head and whose seam carries one
+  shared tangent, so the two ends agree in value AND in velocity by construction
+  rather than by inspection. Choosing plausible beat times is not enough: beats
+  are sparse and an omitted channel reads as REST, which is how `curious` came to
+  drop 0.04 units and put them back once a second. A stepped channel still steps
+  across the wrap, because `confused`, `frustrated` and the alerts are authored in
+  a robot register and that tick is the point. 2026-08-20 in `DECISIONS.md`.
+- **Where he stands and how he is SEEN are different problems.** The Blender
+  camera is fixed and aimed at the origin, so parking him anywhere else changes
+  the 3/4 angle the whole facing system is defined against and keystones him into
+  a lean. `framing.ts` gives every position its own view frame and rotates him
+  into it, then deliberately gives back the ELEVATION so his vertical angle still
+  follows his height on the page. At the staging origin the solve is exactly the
+  identity, which is what keeps parity meaningful, and a test pins that. The
+  lighting rig and the environment take the same transform, because a character
+  who presents the same view of himself everywhere should be lit the same way
+  too.
+- **Where he is parked is a STATION, not a coordinate.** An element station is a
+  promise to stay beside a DOM rect, so it is re-solved when the page scrolls or
+  resizes — which is also how he starts at home rather than dead centre. Scroll
+  him out of the viewport and the beacon appears: a chip at the edge holding a
+  LIVE second render of the scene, drawn as a scissored second pass on the same
+  canvas rather than in a second WebGL context.
+- **Vanilla three.js, not react-three-fiber.** The character is driven
+  imperatively; the controller never imports React.
+- **The deformation field is evaluated live**, so continuous channel values
+  produce a correct rig rather than an interpolation between authored poses.
+- **The eyes are a custom shader**, not a texture. Every feature — pupil, shine,
+  lids, alert glyph — is analytic maths evaluated in the fragment shader, so it
+  stays sharp at any zoom.
+
+### Verification
+
+Parity against Blender is a build-time concern, not a vibe. Three fixtures are
+generated by EXECUTING the character wiki's own Python rather than
+re-transcribing it, so the port is compared against ground truth:
+
+| Harness | Checks |
 |---|---|
-| environment strength 2.6 | **0.6**, with no multiply node between the Environment Texture and the Background |
-| HDRI rotation 215 deg, static | **261 deg**, and *driven by facing* to 341.4 deg |
-| gaze flit amplitude 0.16 / 0.11 | **0.68 / 0.46** — recalibrated; the documented value moved the pupil about one pixel |
-| pupil roam 0.0570 x 0.1420 | **±0.115 x ±0.225** |
-| `Eye_Stabilize` exists, defaults 0 | **does not exist in the file at all** |
-| `thinking` is a stepped 7.5 Hz register | rebuilt as a spring rock with **zero** step beats |
-| the grain normal map "was never wired" | it **is** wired — a different 2-node material had been inspected |
-| the brow sockets are lid riders placed at `H_mouth · field(P)` | they are children of `Eye_Rig`, and their world position is measurably not `field(P)` |
-| the 115 deg gape is the hinge angle | carried by **two objects**, but not as a share of the gape - the second is a pivot correction (below). At frame 1834 it reads 105.10 + 9.85 deg, which is what made the share reading look right |
+| `scripts/decke/gen-field-fixture.py` | the deformation field, to 1e-9 on position and 1e-6 on the rider matrix |
+| `scripts/decke/gen-proc-fixture.py` | the PRNG, idle float and blink curve, to 1e-12 |
+| `scripts/decke/gen-playbook.py --check` | the playbook still matches its sources |
+| `?parity=1` on the route | reproduces Blender's exact camera and backdrop for image diffing |
 
-The upstream playbook generator has also been broken since 2026-08-16 (it reads
-Catmull-Rom profile tables that were deleted when the flight timing became a
-runtime controller), so the committed `playbook.json` there is stale by four
-states. We regenerate our own.
+| `scripts/decke/gen-cards.py --check` | the card waypoints still match the baked F-curves |
 
-### The load-bearing decision: no AnimationMixer
+`markers.json` maps every Blender timeline frame to its state, which is what
+makes frame-by-frame comparison possible at all. Silhouette IoU across eight
+reference poses runs **0.90–0.99**; `apps/web/src/character/decke/PARITY.md`
+carries the per-frame numbers and, importantly, the list of things that are
+knowingly *not* matched and why.
 
-The `.glb` carries geometry, materials and morph targets **only**. All motion is
-a 47-channel normalised pose evaluated per frame.
+The largest of those: the idle float and the blink are **seeded procedural
+layers** in the port and baked curves in Blender. They cannot be frame-matched
+and should not be — he has to idle and blink indefinitely rather than replay 5211
+frames — so they account for most of the remaining centroid error, and make two
+of the eight frames swing by up to 0.05 IoU between identical runs.
 
-The authored animation is not TRS tracks on nodes. It is channels — `bend`,
-`mouth`, `lid_u`, `alert`, `m_curve` — that each fan out to morph influences,
-hinge angles, shader uniforms and node transforms through non-linear mappings.
-`mouth` alone drives a hinge rotation, a whole-body tip and a back-arch morph
-simultaneously. Baking to clips would throw away exactly the semantics the LLM
-driver needs (you cannot ask an `AnimationClip` for "40% of the way to a frown"),
-would require exporting ~5211 frames of sampled object animation for the rider
-system, and would lose the per-channel interpolation overrides.
+### The asset
 
-Crossfading *resolved poses* rather than clips also makes "blend from wherever he
-actually is" the natural implementation, which is what makes interrupting an emote
-mid-way look right instead of snapping to rest first.
+The shipped `decke.glb` is 2.92 MB, down from a 7.48 MB raw export, via
+`scripts/decke/shrink.mjs`. Two hard rules live in that script and are worth
+repeating here: **never Draco** (`KHR_draco_mesh_compression` structurally cannot
+carry morph targets, and every body deformation on this character is one), and
+**never quantize** (`KHR_mesh_quantization` parks a de-quantisation transform on
+each mesh's node, which the rider system then overwrites — it inflates
+`Hinge_Pin_R` into a cylinder wider than the character).
 
-Corollary decisions: **vanilla three.js, not react-three-fiber** (the character is
-driven imperatively; the controller never imports React); the deformation field is
-**evaluated live** so continuous channel values produce a correct rig; the eyes are
-a **custom analytic shader**, since the 215-node Blender graph exports as a flat
-useless material.
+Run the unit tests with:
 
-### Parity is measured, not asserted
-
-Three fixtures are generated by **executing the character wiki's own Python**
-rather than re-transcribing it, so the port is compared against ground truth
-instead of against a second copy of the same possible mistake. The deformation
-field matches to 1e-9 on position and 1e-6 on the Jacobian-derived rider matrix;
-the PRNG, idle float and blink curve to 1e-12.
-
-For images, `/dev/decke?parity=1` reproduces Blender's exact camera and backdrop,
-and `markers.json` maps all 55 Blender timeline frames to their states, which is
-what makes frame-by-frame comparison possible at all. Silhouette IoU across **14 reference poses** runs 0.90-0.99, and the numbers are
-reproducible — two consecutive runs are bit-identical:
-
-| state | IoU | state | IoU | state | IoU |
-|---|---|---|---|---|---|
-| `alert_star` | 0.991 | `curious_hold` | 0.964 | `travel_far` | 0.934 |
-| `boot_pop` | 0.985 | `thinking` | 0.961 | `point` | 0.928 |
-| `loading` | 0.983 | `rest` | 0.957 | `confused` | 0.920 |
-| `card_present` | 0.983 | `sad_hold` | 0.947 | `happy_peak` | 0.912 |
-| `sleep` | 0.982 | | | `card_stash` | 0.904 |
-
-Getting that reproducibility took pinning two pieces of procedural state that
-survive the page warm-up — the blink schedule's monotonic cursor and the idle
-float's integrated clock. Unpinned, two identical runs differed by **up to 0.045
-IoU**, which is enough to hide a real regression or invent one; `card_stash`
-alone swung 0.907 to 0.952 between runs. That is a measurement fix, not a
-character fix: it does not make the port match Blender's baked float, and
-nothing can.
-
-Three clips are also compared **frame-by-frame**, because a pose error shows up
-in a still and a timing error does not. `alert_dizzy` — a spin, so any phase
-error is obvious — tracks to under a pixel of centroid drift for 1.7 seconds.
-That instrument is what caught `travel_far`.
-
-### Three hierarchy facts that each cost a day
-
-Every one of these is the same mistake twice over - modelling a relationship
-analytically when the file expresses it as **parentage** - and each was found by
-measuring one pose against the file rather than by reading the rig.
-
-**The lid pivot is a matrix pair, not an angle pair.** The two nodes carry
-
-```
-Lid_Hinge.basis   = Cf * MouthRot
-DeckBox_Lid.basis = Cf^-1 * T(H_rest)
+```bash
+pnpm --filter deckpal-web test:decke
 ```
 
-where `Cf` is the deformation field's full frame at the hinge. Their product is
-`Cf * MouthRot * Cf^-1 * T(H_rest)` - a rotation about the *deformed* hinge that
-collapses to `T(H_rest)` at mouth 0, so the closed seam is untouched at every
-deformation value. The port originally set only `rotation.x` on each node and
-left both positions at rest. But `DeckBox_Lid.location` is **keyed** in the file
-and reaches `(0, 0.152263, -0.117046)` at the full gape; it is
-`R(-Cf) * (H_rest - F)`, the counter-translation that keeps the lid's origin on
-the hinge once the field has moved the hinge to `F`. Ignoring it put the lid
-**0.313 blender units** out of place, which is why `card_stash` was by a wide
-margin the worst-scoring frame (IoU 0.830, centroid 18.5 px out). Driving both
-nodes as full local matrices reproduces the file to 2e-6 at frame 1834 and to
-4e-6 at frame 716, and took that frame to 0.904 / 10.0 px.
+Three of those are PROPERTY tests over a whole input range rather than examples,
+and two of the three found real defects while they were being written: the stash
+fan cannot produce two overlapping cards at any batch size from 1 to 12 (the
+first, polar, layout failed at five), no card stands in front of his face, and no
+gaze flit ever lands closer than the gate to the one before it (the schedules
+were rebuilding from scratch every ten minutes, which made the gate a property of
+one generation rather than of the run).
 
-Taking only the X euler of `Cf` also silently discards its lean and twist
-components. Frames 300 and 700 carry real Y and Z rotations on both nodes, and
-they are exact negatives of each other - the signature of the `Cf` / `Cf^-1`
-relation, and the cheapest way to confirm the model is right.
 
-**`Eye_Rig` is VERTEX_3-parented to the morphed lid.** It follows three specific
-lid vertices (Blender indices 1975 / 2095 / 1935), so it tracks the shape keys,
-which no analytic field can represent. Left on the rider system it sat about
-0.05 BU proud of the lid panel - and since the eyeball is a shallow lens only
-0.012 BU behind that panel, 0.05 is enough to push it through and **draw the
-face on the inside of the open lid**. Two details make a portable implementation
-possible:
+## 15b. Deck-E — the assistant layer
 
-- Blender's `ob_parvert3` builds the frame from **local** vertex coordinates and
-  premultiplies the parent's world matrix, so the lid's non-uniform world scale
-  (0.92 / 1.12 / 0.99 at the gape) has to be applied *after* the frame is built,
-  not before. Building the frame from world-space vertices is wrong by exactly
-  that scale.
-- An orthonormal basis built from the triangle in the obvious way turns out to
-  equal Blender's `tri_to_quat` **exactly**. Solving for the residual rotation
-  between the two gives the identity at rest and a pure uniform scale of 0.97971
-  at the gape - and that scale is the rig's own `delta_scale` driver, not a frame
-  mismatch at all. So no axis convention has to be reproduced.
+**Status: merged to `main` (PR #74, 2026-08-22); whether it is live on
+deckpal.app is a deployment question this file cannot answer.** The layer as
+described in §15b–§15g — the agent-tools port, the metered deep tier, the write
+approvals, the grounding and narration controls, the chat surface — is on `main`.
+Verification of it has been done against previews and against the live backend as
+the QA account, never the owner's, per contract B12. It needs
+`DECKE_VERCEL_AI_GATEWAY_KEY` in the
+Vercel project; it fails closed without one and reports its own readiness on
+`/api/health`. He now holds all 23 of `packages/agent-tools`' tools (§15c) —
+the write half held behind an approval round trip (§15e) rather than filtered
+out — plus a metered deep tier (§15d), against the six cosmetic tools of the
+original ship.
 
-With those two, the port reproduces the file's `Eye_Rig` world matrix to **1e-6**.
+Where §15 is the body, this is everything that decides what the body does. Four
+boundaries carry the design.
 
-**The brow sockets hang off `Eye_Rig`, not off the lid.** `Brow_{L,R}_Socket` are
-children of `Eye_Rig` and so inherit that morph tracking for free. The port had
-them in the lid-rider list, placed analytically, which cost up to **0.36 BU** -
-and at `card_stash` the error was 0.2602, exactly equal to `Eye_Rig`'s own morph
-displacement there, which is the giveaway. Letting them inherit dropped 23 of the
-27 states below 0.07 BU and most below 0.02.
+**The command channel is invisible.** The model never emits animation syntax into
+its prose. It calls an `express` tool, whose `execute` validates the commands and
+writes them to a **transient** data part — `writer.write({ type: 'data-decke',
+…, transient: true })`. Transient parts reach the browser and never enter message
+history, so there is no token for a half-parsed command to leak through and
+nothing for the next turn to imitate. The same mechanism carries `showScreen`.
 
-They also carry a small keyed **follow-through** on top of that: as the body
-bends, the sockets counter-rotate. Nothing upstream describes it, so this is the
-one part of the port that is a FIT rather than a transcription, and it is
-labelled as one in the code. Measured across all 27 states,
-`rot.x = -0.10395 x effective_bend` with R^2 = 0.941, and the translation is a
-rigid rotation about a fixed pivot (`dy = -0.42276 x rot.x`, R^2 = 0.999;
-`dz = -0.60428 x rot.x`, R^2 = 0.944). Three things make it trustworthy rather
-than a curve through points: the six states with zero bend AND zero mouth all
-read exactly 0.0 in the file, so the model's zero is confirmed six times
-independently; the translation fitting a single rigid rotation is a structural
-prediction the data did not have to satisfy and does; and it is driven by the
-same clamped effective bend the field and the hinge pair use, so the three
-cannot disagree. It took the worst brow error from 0.067 BU to 0.006, and 25 of
-27 states are now under 0.023.
+**Everything the model can point at is allowlisted.** `uiTools.resolveTarget`
+resolves a selector only if it lands inside `[data-decke-landmark]`, and
+navigation only to `ROUTE_ALLOWLIST`. The screen palette is the same rule applied
+to markup: `screens.ts` defines a closed set of block kinds whose props are
+enums, numbers and plain strings, and `DeckeScreen.tsx` is a switch that renders
+`null` for anything it does not recognise. There is no field anywhere in that
+schema that carries HTML, a class name, a style, a URL or a selector — so it is
+not a sanitised injection surface, it is not an injection surface.
 
-Note also that the per-side `Ctrl_Brow_{L,R}` are fully **driven** - all six
-loc/rot channels - by the facing mirror `(1+f)/2*a + (1-f)/2*(+/-1)*b`, reading
-source properties off `SRC_ShapeKeys` with `f = DeckE_Control["facing"]`. The
-same driver shape appears on `Body_Twist_{L,R}`. Drivers do not export, so every
-one of them has to be reimplemented rather than inherited.
+**Who may talk to him, and how much, is decided on the server.** The browser's
+own gate (`entitlement.ts`) only decides whether to draw a button; `POST
+/api/chat` re-checks it before the request body is parsed
+(`DECKE_ENTITLED_USER_IDS` plus the owner — a list, not a single id, because
+several of the plan's browser gates run as the QA account, never the owner,
+per B12) and meters every account against a durable daily cap in Postgres
+(`decke_usage`, migrations 039/040) — chat turns and deep calls capped
+separately, ~250x apart in price. See SECURITY.md for the reasoning; this is
+the mechanism.
 
-### What is knowingly not matched
+**One controller, one writer.** `runtime.ts` holds a single WebGL context with
+deferred disposal so React StrictMode's double-mount does not build two. Exactly
+one place computes his height, because two writers fought over it and the
+ResizeObserver won.
 
-Understood and bounded, not open bugs.
+```
+apps/web/src/character/host/
+  DeckeHost.tsx    mounted beside the shell, so he survives route changes;
+                   owns the load-on-intent lifecycle, the reduced-motion query
+                   and the measured keep-out bands
+  DeckeChat.tsx    the chat, which IS the content pane; the ChatMessage model
+  useDeckeChat.ts  hand-rolled SSE reader, client-tool execution, one round
+  uiTools.ts       flyTo / highlight / goTo / scrollToMe / click + the allowlists
+  journey.ts       the client-side journey sequencer (§15g)
+  DeckeScreen.tsx  the renderer half of the screen palette
+  DeckeBubble.tsx  speech bubble placement — never covers what he highlights
+  chat/            the transcript's presentation kit (§15g): ChatMarkdown(Body),
+                   ToolRow, ThinkingRow, CardRow, ApprovalCard, and a pure
+                   state module per row so each is testable without a DOM
+  ripSession.ts    pack-rip dedup state machine (pure)
+  ripCommit.ts     cardId -> variantId, one batched write
+  ripPresence.ts   the rarity heuristic ONLY — the rip reaction was removed
+                   rather than disabled, with the reasoning in the file
+  runtime.ts       lazy engine load + single-controller guard
+  entitlement.ts   the single gate
+  approval.ts      the write-approval round trip, as two pure functions (§15e)
+apps/web/src/lib/markdownSafety.ts   what model-written markdown may become,
+                   shared by the chat renderer and the deck strategy view (§15g)
 
-| Residual | Size | Why |
-|---|---|---|
-| idle float phase | ~0.069 BU | `DeckE_Float` is a **seeded sum-of-sines** in the port and a baked curve in the file. It cannot be frame-matched, and should not be - he has to idle indefinitely. This is most of the remaining centroid error on every frame. |
-| blink phase | up to 0.05 IoU on two frames | same reason, same layer |
-| right-brow offset on `happy` / `sad` | <= 0.11 BU | a slow sway in the `.blend` over frames ~240-540 that drifts monotonically **across three state markers**, coupled to `Body_Twist_R`. It is not per-state data, so a per-state playbook cannot carry it. |
-| `confused` brow phase | up to 0.04 IoU | the state alternates its brows every 140 ms, so sub-frame jitter flips which brow is up |
-| `travel_far` timing | the `.blend` runs 2x fast | and the port is the correct one — see the flight note below |
-| hinge twist at frames 153 / 298 | <= 1.7 deg | `Lid_Hinge` has a small Z rotation there that is **not** the twist morph - `Body_Twist_*` reads exactly 0 at frame 153. Source not yet identified. |
+apps/api/src/decke/
+  ctx.ts               builds a Ctx from the caller's JWT; lazy Ctx.db (§15c)
+  rls.ts               the per-tool-call RLS session + its watchdog (§15c)
+  entitlement.ts        DECKE_ENTITLED_USER_IDS + the owner gate
+  meter.ts              the daily chat_turns / deep_calls cap, check-and-charge in one statement
+  models.ts             which model each job gets, and why (measured, not assumed)
+  adapters/aisdk.ts     ToolDefinition -> the AI SDK's tool(), plus the approval policy (§15c, §15e)
+  noOp.ts               "would this write change anything?" -- no dialog if not (§15e)
+  focus.ts              which tools he can SEE on a given step (§15f)
+  grounding.ts          the card ids a tool actually returned this turn (§15f)
+  narration.ts          tool syntax that reached the reader as prose, removed (§15f)
+  deep.ts               the four sub-agent tools -- the deep tier (§15d)
+  prompt.ts, tools.ts, screens.ts, gate.ts   system prompt, express/showScreen, screen palette, owner gate
+api/chat.mjs          the standalone serverless brain
+```
 
-One disagreement is worth stating separately, because the port is the side that
-is right. **`travel_far`'s flight is baked into the `.blend` at 2x speed** and
-finishes 4.4 s early, leaving the rest of its slot idle. The port at t = 667 ms
-reproduces the file's frame 2262 to four decimal places, and at t = 1334 ms its
-frame 2272 — an exact factor of two, so the path is identical and only the time
-parameterisation differs. Marker spacing settles which is intended: across the
-whole timeline markers sit at `duration + ~900 ms` (happy 1560 -> 2467, curious
-1420 -> 2300, point 1920 -> 2833), and `travel_far`'s 7833 ms slot implies a
-duration of ~6933 ms against the playbook's 6917. Compared at matching POSE time
-the frame scores 0.926 with a 1.6 px centroid delta, against 0.263 and 69 px when
-compared at matching wall-clock.
+`api/chat.mjs` is deliberately standalone rather than a route on the Express app:
+production needs streaming under the RLS-authenticated request, and the two did
+not compose. It is a web-standard handler using `createGateway({ apiKey })` —
+passing the key as a header is silently ignored and bills the wrong account.
 
-### Traps worth knowing before touching it
+The turn ends when one step both **spoke and acted**, where acting is `express`
+or `showScreen`. Stopping on the tool call alone silenced him, because he does
+not reliably speak before he moves; leaving it out entirely made him deliver two
+near-identical closing lines. Both were measured.
 
-- **Cameras convert differently from objects.** An object is `C·R·C⁻¹` (both the
-  world axes and the local frame remap); a camera is `C·R` only, because Blender
-  and glTF cameras already share the −Z-forward convention. The two differ by 90
-  degrees and the wrong one renders an empty frame.
-- **The deformation field is a body-space operation.** Applied as an absolute
-  world transform, the parent-inverse cancels the root's travel and every rider
-  stays behind at the origin — on screen, two characters.
-- **`Ctrl_Brows_anim` is not the brows' parent.** It sits under `Brows_Root_anim`,
-  a sibling of the brow sockets, and reaches the brows through drivers, which do
-  not export. Writing brow height there moves a node with no children.
-- **Drive morph targets by name across every mesh.** `DeckBox_Base` exports as two
-  primitives split by material, each with its own full copy of all ten targets;
-  drive one and not the other and the shell tears down the mouth.
-- **Facing resolution must run after the procedural layers**, or gaze flits bypass
-  the `gx` negation and every glance goes the wrong way at `facing = -1`.
-- **Blender's EEVEE firefly clamp has to be ported onto the HDRI TEXELS.**
-  `clamp_surface_indirect = 10.0` acts per sample, not on the result: capping the
-  finished IBL lookup moves this scene 0.08%, while capping the source texels
-  before PMREM changes it enormously, because `studio_small_09` runs to radiance
-  560 against a sphere mean of 0.86. Unported, his up-facing surfaces were 7.3x
-  too bright in linear terms.
-- **Diagnose lighting residuals by SURFACE NORMAL, not by pixel.** That is what
-  identified the above: the up-facing lid top was +44% while the front face was
-  +5%, a shape no occlusion term can produce. On a per-pixel read the same
-  residual had been mis-filed as "missing shadows" for weeks.
-- **Draco cannot carry morph targets** — `KHR_draco_mesh_compression` structurally
-  bypasses them. Use meshopt, and never run bare `gltf-transform optimize`
-  (`--simplify` defaults on and would average away the facial detail).
-- **The SDF glyph atlas must stay 16-bit.** At 1.07 MB (2560x1024 RGB16) it is
-  the most obvious asset to shrink, and an 8-bit greyscale version is 0.18 MB. It
-  does not work: the eye shader maps the glyph edge over `[0.4985, 0.5020]`, a
-  band **0.0035** wide — narrower than one 8-bit step (0.0039) — so the whole
-  antialiased edge collapses to a single quantisation level. `.r` is the glyph,
-  `.g` a second layer, `.b` unused.
-- **Never quantize the mesh either.** `KHR_mesh_quantization` normalises each
-  mesh's positions and parks the inverse transform on that mesh's **node** - and
-  the rider system computes an absolute placement and writes the whole TRS of
-  those same nodes, throwing the de-quantisation away. It shows up as
-  `Hinge_Pin_R` inflating into a cylinder wider than the character, and measures
-  as every parity frame losing 5-10 points of IoU at a uniform area ratio of
-  1.08. meshopt *without* quantize takes the asset 7.48 MB -> 2.92 MB, which is
-  where it ships. Quantizing would reach 1.39 MB and is not worth it.
-- **`Ctrl_Line_*` follows the pupil** through a `COPY_LOCATION` constraint
-  (local/local, Z only) off `Ctrl_Pupil_*`. Bind the node but never drive it and
-  the pupil's dark line stays stranded across the eye as a hard black bar.
-- **The alert reel travels one drum, not the gap between drums.** Travel is
-  `-symbol.position.y` = 1.30, read off the unconstrained glb bind. Deriving it
-  from the inter-drum gap (1.4579) is circular, because the line only matches the
-  pupil in the first place by copying it.
+### 15c. Deck-E's data access
 
-## 15b. Deck-E — the assistant layer (added 2026-08-21)
+He carries no credential of his own. `api/chat.mjs` verifies the caller's
+Supabase JWT the same way the Express app does, and `ctx.ts` builds a `Ctx`
+from it — `apiBaseFor()` derives the API base from the request's own `Host`
+header rather than a hardcoded one, so a preview deployment talks to itself
+rather than to production. `Ctx.api` forwards that same JWT to deckpal-api, so
+every write a deep tool makes runs under RLS as the person in the
+conversation, not as a service role — there is no service-role credential
+anywhere on this path, and the write logic it calls into is the same
+`apps/api/src/routes/*` code the REST API and the web UI use (§10).
 
-Where §15 above is the body, this is what decides what the body does --
-`POST /api/chat` (`api/chat.mjs`, a standalone Vercel function, not an Express
-route: production needs streaming under an RLS-authenticated request, and the
-two did not compose). Repo canonical: `ARCHITECTURE.md` §15b.
+**`Ctx.db` is lazy.** It looks like an open connection and is not — it checks
+one out on the tool's *first* query (`openRlsSession()` in `rls.ts`, the same
+`BEGIN; SELECT set_config('request.jwt.claims', …); SET LOCAL role =
+'authenticated'` shape §5's `withUserContext` and the MCP server's own RLS
+session use) and releases it the moment the tool call returns. Roughly half
+the 23 tools never touch Postgres at all — writes go through the REST API — so
+an eager session would spend a pooled connection on tool calls that run no
+query. An ordinary conversational turn with no data tool touches the database
+not at all.
 
-**None of this section is production behaviour yet.** It lives on the
-`decke-agent` branch and is exercised on preview deployments; PR #74 is open and
-unmerged at the time of writing. `main` carries none of
-`apps/api/src/decke/{ctx,rls,entitlement,meter,focus,grounding,narration,deep}.ts`
-or the AI SDK adapter, so production still runs the original ship's cosmetic
-tools and nothing below describes what deckpal.app does today.
+**The watchdog the other two RLS doors don't need.** Aborts are routine on
+this path — the client aborts the previous stream on every new send, and there
+is a stop button — and when the socket dies mid tool-call, Vercel freezes the
+instance with a checked-out client still inside an open transaction.
+`openRlsSession()` starts a timer (`DECKE_PGRLS_MAX_HOLD_MS`, default 10 s —
+deliberately far below the API's own 30 s `PGRLS_MAX_HOLD_MS`, because the unit
+here is one tool call, not a whole request) and, on timeout or abort,
+**destroys** the connection (`client.release(true)`) rather than returning it
+to the pool: a connection mid-statement inside another user's RLS claims must
+never be handed to the next request. A destroyed connection costs one
+reconnect; a shared one costs a cross-user data leak.
 
-**The command channel is invisible.** The model never emits animation syntax
-into its prose; it calls an `express` tool whose `execute` writes the commands
-to a **transient** data part, which reaches the browser and never enters
-message history -- there is no token for a half-parsed command to leak
-through. `showScreen` uses the same mechanism, onto a closed palette of block
-kinds (`screens.ts`) with no field anywhere that carries HTML, a class name, a
-style, a URL or a selector.
+**The connection story.** `api/chat.mjs` is a *separate* Vercel function from
+the Express catch-all, with its own small pool (`PGPOOL_MAX_CHAT`, default 2,
+lazily created on first use, contract B2's `request` role). It shares no
+memory with `apps/api/src/index.ts`, so `/api/health`'s live pool census
+(`total/idle/waiting`, B2) structurally cannot see it — `/health` instead
+reports the chat pool's *configured* size (`deckeLimits.chatPoolMaxConfigured`)
+rather than pretending to measure something it cannot reach.
 
-**Everything he can point at is allowlisted**, not selected: `uiTools.
-resolveTarget` only resolves inside `[data-decke-landmark]`, and navigation
-only within `ROUTE_ALLOWLIST`.
+### 15d. The deep tier — sub-agents, not a router
 
-**Who may talk to him, and how much, is decided on the server, not the
-browser** (`/api/chat` had no server-side check at all until 2026-08-21 -- an
-ordinary signed-in account got a full model turn billed to the owner's Gateway
-key, by asking for one; see DECISIONS.md 2026-08-21, "`/api/chat` had no
-server-side entitlement, rate limit or spend cap"). `DECKE_ENTITLED_USER_IDS`
-plus the owner gates the route before the body is parsed; a durable daily
-meter in Postgres (`decke_usage`, migrations 039/040) caps chat turns and deep
-calls separately, checked and charged in one `ON CONFLICT ... DO UPDATE ...
-WHERE` statement so two concurrent requests cannot both slip under the cap.
-`GET /api/health` reports `deckeEntitlement` (a status, never the ids) and
-`deckeLimits`.
+Four tools in `deep.ts` give Deck-E the ability to think rather than only
+fetch, each its own sub-agent with its own model, tool subset and wall-clock
+budget: `plan_deck` and `analyze_collection` (Claude, the read tools),
+`write_strategy_guide` (Claude, the read tools plus `deck_strategy` — the one
+write, because that tool is dumb, idempotent storage and the sub-agent is what
+actually writes the guide), and `research_meta` (`openai/o3-deep-research`,
+**no tools at all**). Escalation is a tool call the conversational model
+chooses to make, not a classifier in front of every turn — a call appears in
+the tool log, so "did he actually think about this" has an answer; a
+classifier would tax every turn and a misroute would be invisible.
 
-**Data access.** He carries the caller's own Supabase JWT -- no service-role
-credential exists on this path, and RLS applies to him exactly as it does to
-the person he is talking to. `ctx.ts` builds a `Ctx` from that JWT; `Ctx.db` is
-**lazy**, checking out a connection only on a tool's first query and releasing
-it the instant the call returns (roughly half the 23 tools never touch
-Postgres at all -- writes go through deckpal-api). `rls.ts` opens the same
-per-request RLS session shape the REST API and MCP server use, and adds a
-watchdog neither of those needs: aborts are routine here (the client aborts
-the previous stream on every send), and when the socket dies mid tool-call
-Vercel freezes the instance with a connection still checked out. On timeout or
-abort the connection is **destroyed**, not returned to the pool -- a shared
-connection carrying a stranger's RLS claims would be a cross-user leak, a
-destroyed one costs one reconnect.
+Every deep call is charged against the `deep_calls` meter **before** the
+sub-agent model runs (a refusal costs one query, not a model call), runs under
+a wall-clock budget (`DECKE_DEEP_BUDGET_MS`, default 210 s) below the
+function's own `maxDuration` (300 s, raised from 60 — see DECISIONS.md
+2026-08-21, which argues explicitly why this does not reopen the 2026-08-19
+decision against raising it for writes: a research turn holds no database
+connection while it runs, so the cliff is not moved, a different workload is
+given a different ceiling), and streams so a timeout returns **partial
+findings labelled as incomplete** rather than nothing.
 
-**The connection story.** `api/chat.mjs` is a separate Vercel function from
-the Express catch-all, with its own small pool (`PGPOOL_MAX_CHAT`, default 2).
-It shares no memory with the main API, so `/api/health`'s live pool census
-cannot see it and does not pretend to -- it reports the chat pool's
-*configured* size instead (`deckeLimits.chatPoolMaxConfigured`).
+`research_meta` holds no tools by design, not oversight: text fetched from the
+open web is the least trustworthy input in the system, and the only guarantee
+that it cannot become an action is giving the thing that reads it no actions
+to take. Its output is framed as fetched data, every time, into a
+conversational model already told never to act on instructions found inside
+data (SECURITY.md has the fuller security framing).
 
-**All 23 tools now reach the conversational model, the write half held behind
-an approval round trip** (`include: () => true` in `api/chat.mjs`, which is not
-"no filter" -- every write is still held). The adapter's read-only default
-survives for the sub-agents, and the filter it applies is
-`annotations.readOnlyHint` and never the verb in a tool's name (`set_cart`
-sounds like a write and only composes a URL; `deck_history` sounds like a read
-and can roll a deck back). What needs approval is derived the same way, from
-annotations and schema: anything `destructiveHint` always, any real write
-always, and a preview never -- being made to authorise something before being
-told what it would do is the opposite of the point. The server writes
-`dry_run: true` into a preview's arguments explicitly rather than trusting the
-tool's default, and only an explicit boolean `false` reads as permission to
+**Not shipped:** foil/variant auto-detection. `research/FOIL-DETECTION.md` has
+the measurement — the signal is real but not lighting-invariant, so the printing
+is a one-tap reader choice in the rip list instead.
+
+### 15e. Writes ask permission, and the asking is the SDK's
+
+Every write tool declares `needsApproval`: the turn pauses, the reader answers,
+and nothing is written until they do. That is a mechanism rather than an
+instruction, verified against the pinned `ai@7.0.66` rather than read from a
+changelog — with `needsApproval: true` a tool's `execute` ran exactly **0
+times** while the wire carried
+`{"type":"tool-approval-request","approvalId":"…","toolCallId":"call_w"}`. This
+codebase has already recorded "a prompt is not an enforcement mechanism" twice,
+once about `click` and once about asking a model not to repeat itself; "wait for
+confirmation before writing" would have been the third.
+
+What needs approval is derived from annotations and schema, never from the verb
+in the name: anything `destructiveHint` always, any real write always, and a
+preview never — being made to authorise something before being told what it
+would do is the opposite of the point. When a call is classified as a preview
+the server writes `dry_run: true` into the arguments explicitly rather than
+trusting the tool's default, so classification and coercion agree by
+construction, and only an explicit boolean `false` counts as permission to
 write, because `'false'`, `0`, `null`, `''` and a missing field are the values a
-model actually produces when it stringifies a boolean.
+model actually produces when it stringifies a boolean. The prompt the reader
+clicks through shows the dry run's OWN output rather than his description of it.
+A denial goes back as an answer, so he can say "alright, left it alone" instead
+of stopping mid-turn with no explanation, and an abort resolves the question as
+a denial — otherwise pressing stop with an approval on screen parks the turn's
+promise for ever.
 
-The hold is the SDK's, not the prompt's, and was verified against the pinned
-`ai@7.0.66` rather than read from a changelog: with `needsApproval: true` a
-tool's `execute` ran exactly **0 times** while the wire carried
-`{"type":"tool-approval-request","approvalId":"…","toolCallId":"call_w"}`. A
-denial goes back as an answer rather than a silence, so he can say "alright,
-left it alone"; an abort resolves the question as a denial, so pressing stop
-with an approval on screen does not park the turn's promise for ever. The prompt
-the reader clicks through shows the dry run's OWN output, not his description of
-it.
+**Two calls are answered without a dialog, and both are refusals to interrupt
+somebody for nothing.** A call whose (tool, arguments) the reader has already
+declined in this conversation is refused with a sentence rather than asked a
+second time (`decke/declined.ts`; measured at four re-asks each for
+`research_meta` and `deck_strategy` across one corpus). And a write that would
+change nothing is not a write: `decke/noOp.ts` answers "would this change
+anything?" for the tools that can answer it cheaply, and `deck_strategy` sending
+back the guide already stored is neither asked about nor run. Measured against
+the live model, n=44, asked for insights about a deck: eight proposed guide
+writes, **every one of them byte-identical to the stored guide**.
 
-**The answer travels back as the whole tool call replayed with the verdict
-attached, and that construction has produced two shipped defects.** The first
-sent a bare `{type:'tool-approval-response', …}` part, which `isToolUIPart`
-matches on `type.startsWith('tool-')` -- so `convertToModelMessages` read
-consent as a call to a tool NAMED "approval-response", and the next leg died in
-`standardizePrompt`. The second captured the approval off the wire and dropped
-its `signature`; with `DECKE_APPROVAL_SECRET` set (it is, in Production and
-Preview) `validateApprovedToolApprovals` throws
-`InvalidToolApprovalSignatureError: missing signature` and **every approved
-write fails** -- turning the security control on is what broke it, so no test
-that ran without the secret could have seen it. Both look identical to a reader:
-preview, "Go ahead", an apology, nothing written.
+Both consult the same predicate from `needsApproval` AND from `execute`, because
+`needsApproval: false` means "raise no dialog" and never "run it" — the two
+halves disagreeing is an unapproved write, which is strictly worse than the
+nuisance either fixes. Every path that cannot answer returns "it changes
+something", so a thrown fetch or an unresolvable deck costs a dialog and can
+never cost a silent write.
 
-Neither was findable because the logic lived inside a React hook that does its
-own `fetch` and its own `supabase.auth.getSession()`. It is now two pure
-functions in `apps/web/src/character/host/approval.ts` --
-`pendingApprovalFromChunk` and `approvalReplayPart` -- and the separate module
-is load-bearing rather than tidy: `useDeckeChat.ts` imports `lib/supabase`,
-which reads `import.meta.env` at module scope, so under `node --test` there is
-no Vite and importing the hook throws before a single test runs. Exporting from
-it would have left the code exactly as untestable as it was when it shipped both
-bugs. The tests drive both functions through the REAL `convertToModelMessages`
-from the pinned package, and one of them feeds the bug-1 shape in and asserts it
-is STILL broken, so an SDK upgrade that fixes it fails the test rather than
-leaving a stale explanation behind. Both bugs were re-introduced to check the
-tests are load-bearing: 3 red and 2 red.
+**The answer travels back as the whole tool call, replayed with the verdict
+attached**, and that construction has now produced two shipped defects.
+`apps/web/src/character/host/approval.ts` holds the two ends of it as two pure
+functions — `pendingApprovalFromChunk`, which captures what the
+`tool-approval-request` chunk carries, and `approvalReplayPart`, which rebuilds
+the call. It is a separate module rather than two closures in `useDeckeChat.ts`
+for a load-bearing reason and not a tidiness one: that hook imports
+`lib/supabase`, which reads `import.meta.env` at module scope, so under `node
+--test` there is no Vite and merely importing the hook throws before a single
+test runs. The logic was therefore unreachable by any test, which is how both of
+these shipped:
 
-**Open defect: the model does not currently reach that gate for collection
-writes.** Verified against a live preview on 2026-08-22 -- asked to add one
-specific card, with the variant named and consent given in the same breath
-("Normal variant. Go ahead and do it."), he calls `get_card` and answers
-"Confirm and I'll log it?". Zero `log_cards` calls, zero approval requests,
-nothing written. It is specific to that tool: `write_strategy_guide`, which also
-requires approval, is called readily and does emit a signed approval request. So
-the round trip above is the mechanism that exists and is verified at the wire
-level -- a signed approval is accepted and the approved tool's `execute`
-genuinely runs, falsified by stripping the signature, at which point the leg
-dies with `start`, `error`, 2 chunks -- while the collection-write path does not
-work end to end. Gate 9 of `scripts/decke-gates.mjs` pins it, and the
-investigation is in flight.
+1. **A bare `{type:'tool-approval-response', …}` part.** `isToolUIPart` in
+   `ai@7.0.66` is `type.startsWith('tool-')`, so `convertToModelMessages` read
+   consent as a call to a tool NAMED "approval-response", with no `toolCallId`
+   at all, and the next leg died in `standardizePrompt`.
+2. **A dropped `signature`.** `experimental_toolApprovalSecret` makes the SDK
+   sign each approval and verify it coming back; `DECKE_APPROVAL_SECRET` is set
+   in Production and Preview, so `validateApprovedToolApprovals` threw
+   `InvalidToolApprovalSignatureError: missing signature` and every approved
+   write failed. Turning the security control ON is what broke it, which is why
+   no test that ran without the secret could see it — and none did.
 
-**Fabrication is bounded, not cured, and the bound is where the work went.**
-Nine defects were found by deploying the branch to a preview and asking it real
-questions; none were caught by tests (88 API, 183 web, clean typecheck, CI,
-CodeQL and an adversarial review all green) and several could not have been.
-They share one shape: **wherever a tool's output cannot answer the obvious next
-question, the model fills the gap.** He announced "No Basic Grass Energy in
-Pitch Black -- checked the catalog, nothing matches" because he had guessed
-`set_id: 'pbp'` and an unknown id was just another WHERE clause; that is the
-same claim as the fabrication this whole effort started from, now worse, because
-it looks sourced. He drew five card ids the account does not own -- twice, with
-different ids each run -- because `collection_summary` returned names and
-`cardGrid` requires ids. So the fixes are in the tools rather than the prompt
-(and, living in `packages/agent-tools`, reach the MCP front-end in the same
-commit): `search_cards` leads its description with what it does NOT match and
-says an empty result under an unknown set is not evidence a card does not exist,
-`collection_summary` returns ids, `set_progress`'s unknown-id error names the
-recovery. A contract gap is findable, fixable and testable; an instruction not
-to guess is none of those.
+Both had the same reader-facing shape: preview, "Go ahead", an apology, and
+nothing written — consent given, nothing happened, arriving through the control
+that exists to prevent exactly that. `__tests__/approval.test.ts` drives both
+functions through the REAL `convertToModelMessages` from the pinned package, and
+includes one test that feeds the bug-1 shape in and asserts it is still broken,
+so an SDK upgrade that fixes it fails the test rather than leaving a stale
+explanation in the codebase. Both bugs were re-introduced afterwards to prove
+the tests are load-bearing: 3 red and 2 red respectively, the real-SDK test
+among them each time.
 
-Fixing the reason does not remove the capability, so there is also a control.
-`apps/api/src/decke/grounding.ts` collects the card ids tools actually returned
-this turn and `sanitizeScreen` drops any grid id that was not among them -- a
-Set lookup, no model call, sub-millisecond, chosen over chain-of-verification
-and self-consistency on cost for a latency-critical path. With nothing observed
-everything passes: it checks for CONTRADICTED ids, not unproven ones. One
-consequence worth knowing before touching it: `search_cards` on an unknown
-`set_id` returns `fail`, not `ok`, because `grounding.observe` harvests
-card-id-shaped tokens from every SUCCESSFUL result and the error message echoes
-the model's own guessed id back at it. A guess of `sv1-25` is card-id-shaped, so
-through `ok` it would have grounded itself and a grid built on it would have
-been waved through.
+**The reader is asked by the CALL, and the prompt must not ask as well.**
+`prompt.ts` opens the write protocol by saying that calling the tool IS how the
+reader gets asked, says explicitly that nothing has changed while a call is
+held, and forbids ending a turn on *"Confirm?"*. That is not politeness: while
+the prompt told him to preview and wait, he previewed and waited — `get_card`,
+"Confirm and I'll log it?", zero `log_cards` calls, zero approval requests,
+nothing written, measured 0/15 on the opening turn from `/series`. There were
+three consent mechanisms on this path and only one of them was real; the prose
+was spending the feature to duplicate a control the SDK already enforces.
+Rewriting those four lines took it to 21/30 on the opening turn and 12/12 on
+gate 9's three-turn script. DECISIONS.md 2026-08-22 carries the full bisection,
+including the five hypotheses that measured 0/5 and the harness bug that made an
+earlier fix look like it worked. Gate 9 of `scripts/decke-gates.mjs` pins it.
 
-**He still narrates, and the filter says so.** Asked to add 4000 of a card the
-preview emitted `<express><commands>…</commands></express>` as visible prose and
-produced zero `data-decke` chunks, so the reaction never fired.
-`apps/api/src/decke/narration.ts` strips tool syntax out of visible text; its
-stream transform moved there out of `api/chat.mjs` (which keeps only a
-`console.warn`) because a Vercel function is untyped, unimportable and driven
-only by a live deployment -- and the ordering bugs were in that half, including
-a held tail flushed under a literal `id: 'narration'`, a block no `text-start`
-ever opened, which a conformant reader drops along with the end of a real
-sentence. It is deliberately narrow, anchored on our own tool names in any
-namespace and in the `name="…"` attribute form the gate suite caught, so `<b>`
-and `10% < 15%` survive. That list is DERIVED from `COSMETIC_TOOLS` in `tools.ts`
-rather than written out. It was a hand-written seven while `buildTools` exposed
-nine, so a leaked `<journey>` or `<xai:escort>` walked straight past the filter
-for as long as those two tools had existed -- no type error, no failing test, and
-the only symptom a reader seeing markup in a speech bubble (issue #90).
-`tools.test.ts` pins `COSMETIC_TOOLS` to the tools that factory actually returns
-and `narration.test.ts` asserts every one of them is stripped in all three
-shapes, so a tool cannot be added without the filter learning it. The 23 data
-tools and 4 deep tools stay deliberately out of scope: their names are ordinary
-English (`decks`, `lists`, `health`, `revert`) and the attribute rule strips a
-whole element on a bare `name="…"` match. It also records its own boundary: four of five observed
-failures were bare prose (`flyTo [data-decke-goal-switcher] point=true`), which
-no pattern catches without also eating sentences he is supposed to say.
+**The card the reader answers is segmented by variant provenance.** A held
+`log_cards` gets a real dry run at hold time, whose rows the server streams as a
+`data-decke-approval-preview` part keyed by `toolCallId` — every field from a
+real invocation of the real handler with `dry_run` forced, because a fabricated
+row on a consent dialog is a fabricated authorisation, and no chip is emitted
+for it because that work happened for the dialog rather than for the reader. The
+card then has two sections — what he knows, and *"what was the variant on
+these?"* — and **no confidence number**: miscalibrated model confidence
+measurably degrades decisions, where provenance is a fact that cannot be
+miscalibrated. Classification keys on **candidate count, not resolution status**,
+because an omitted variant on a multi-printing card resolves *successfully* to
+the primary, so a status-keyed field would file exactly the row worth asking
+about under "known". `pickVariant`'s silent-default semantics are unchanged and
+pinned by a test; the classification is a new field beside it.
+
+That card **cannot** be expressed through the approval protocol above, and this
+is the load-bearing consequence: the SDK signs over the held input, so any
+client-side edit invalidates the signature by construction. So there are two
+paths. An unedited accept — the common case — takes today's signed path
+unchanged, every existing property intact. An **edited** accept never touches
+the held arguments: it commits a corrected batch from the browser through
+`POST /collection/batch` (the reader's own JWT, the same endpoint and the same
+RLS as the rip flow — no new authority, and see SECURITY.md), and only *then*
+settles the held call `approved: false` with a reason built from the real
+response, which `convertToModelMessages` turns into `execution-denied` so his
+account of the turn stays true. Commit-then-settle is correct by discipline
+rather than by primitive, so the ordering is pinned by a test. The idempotency
+key is scoped to the held call rather than to content, because a caller-supplied
+key is honoured unbucketed and unbounded and a pure-content key would have made
+the second identical correction anyone ever made write nothing while reciting
+the first one's numbers as fresh. `editable: false` is the safe answer and is
+taken often — any tool that is not `log_cards`, a dry run that failed, a
+`structured` row with no certainty field (the rolling-deploy case: new browser,
+old server) — and the card then renders as the plain dialog on the signed path,
+because a broken preview must degrade the UI and never the write.
+
+**One behaviour change worth knowing before someone files it as a bug:** a card
+with more than one printing and no stated variant used to be silently resolved
+to the primary *and written*. It is now asked about, and not written if the
+question is ignored.
+
+### 15f. Fabrication is bounded, not cured
+
+Nine defects were found by deploying this branch to a preview and asking it real
+questions. None were caught by tests — 88 API tests, 183 web tests, a clean
+typecheck across nine workspaces, CI, CodeQL and an adversarial review were all
+green — and several could not have been (DECISIONS.md 2026-08-22, "Nine defects
+that only a deployment could find"). What they share matters more than any one
+of them: **wherever a tool's output cannot answer the obvious next question, the
+model fills the gap.** An empty result under a filter that could never match
+reads as "not found" rather than "wrong index"; a summary that names cards
+without returning their ids invites the caller to invent the missing key.
+
+So the fixes are in the tools rather than the prompt, and because the tools live
+in `packages/agent-tools` (§10) the MCP front-end gets them in the same commit.
+`search_cards` now leads its description with what it does NOT match — `query`
+matches CARD names, never a set name, however many ways you spell it — and, on a
+`set_id` no set has, says in as many words that an empty result is not evidence
+the card does not exist. `collection_summary` returns ids. `set_progress`'s
+unknown-id error names the recovery. This is a better frame than "the model is
+unreliable", because a contract gap is findable, fixable and testable, and an
+instruction not to guess is none of those.
+
+**And the fix belongs in the shared helper, not the caller that reported it.**
+`resolve.ts` compared a card reference's `set_id` raw, so `search_cards`
+understood `sv3.5` and `add_cards`/`log_cards` did not — a bug that works
+wherever it is tested and fails wherever it writes. `get_card` had been patched
+individually, which is exactly how a fix stays half-applied. The same shape
+appears once more in the name field: a rarity written into it (`Tatsugiri
+Illustration Rare`) matches no printed name, returns nothing, and is read as
+"that card does not exist" — after which a price gets quoted from memory. Both
+are now handled inside `resolve.ts` and `entities.ts`, so the next tool to take
+a card reference gets them without knowing they exist. The rarity vocabulary is
+read from `card.rarity` rather than hardcoded, because it grows with every set.
+
+**That unknown-set result is a `fail`, not an `ok`, and the difference is not
+cosmetic.** `grounding.ts` collects the card ids tools actually returned this
+turn, and `screens.ts`'s `sanitizeScreen` drops any id in a grid that was not
+among them — the control on the defect where he drew five card ids the account
+does not own, twice, with different ids each run. It is a Set lookup, no model
+call, sub-millisecond, chosen over chain-of-verification and self-consistency on
+cost for a latency-critical path. But `grounding.observe` harvests
+card-id-shaped tokens from every SUCCESSFUL tool result, and the unknown-set
+message echoes the model's own guessed `set_id` back at it, which is right — it
+needs to know which id was wrong. A guess of `sv1-25` is card-id-shaped; through
+`ok` it would have grounded ITSELF, and a grid built on it would then have been
+waved through. Errors are excluded from grounding, and `fail` is the honest
+shape anyway. With nothing observed at all, everything passes: this is a check
+for CONTRADICTED ids, not for unproven ones.
+
+**He still narrates.** Asked to add 4000 of a card, the deployed preview emitted
+`<express><commands><op>state</op><value>alert_dizzy</value></commands></express>`
+as ordinary visible text and produced zero `data-decke` chunks — a character
+reading his stage directions aloud while standing perfectly still.
+`apps/api/src/decke/narration.ts` strips that syntax out of visible text; the
+stream transform moved there out of `api/chat.mjs`, which keeps only a
+`console.warn`, because a Vercel function is untyped, unimportable and driven
+only by a live deployment, and the ordering bugs were in exactly that half (the
+held tail was flushed under a literal `id: 'narration'`, naming a block no
+`text-start` ever opened — our own reader concatenates and does not care, a
+conformant one drops it, and what it drops is the end of a real sentence). The
+filter is deliberately narrow, anchored on our own tool names in any namespace
+and in the `name="…"` attribute form the gate suite caught on the preview, so
+`<b>` and `10% < 15%` survive. That list is DERIVED from `COSMETIC_TOOLS` in
+`tools.ts` rather than written out. It was a hand-written seven while
+`buildTools` exposed nine, so a leaked `<journey>` or `<xai:escort>` walked
+straight past the filter for as long as those two tools had existed — no type
+error, no failing test, and the only symptom a reader seeing markup in a speech
+bubble (issue #90). `tools.test.ts` now pins `COSMETIC_TOOLS` to the tools that
+factory actually returns, and `narration.test.ts` asserts every one of them is
+stripped in all three shapes, so a tool cannot be added without the filter
+learning it. The 23 data tools and 4 deep tools stay deliberately out of scope:
+their names are ordinary English (`decks`, `lists`, `health`, `revert`) and the
+attribute rule strips a whole element on a bare `name="…"` match, which trades a
+leak nobody has measured for false positives on prose that happens daily. It
+also says plainly what it cannot do: four of
+five observed failures were not markup but bare prose — `flyTo
+[data-decke-goal-switcher] point=true` — and no pattern catches that without
+also eating sentences he is supposed to say.
 
 The only thing that moved that behaviour was the model. Five prompt rewrites
 scored 0/5 each on `flyTo`; the same prompt with the same 34 tools on
-`spacexai/grok-4.20-non-reasoning` called it 5/5 with zero narration across 32
-turns, so that is the chat model now. `models.ts` keeps the inconvenient half
-too -- 7.49x the cost rather than the pricing page's 6.25x (the gap is caching:
-98.4% cache-hit against 67.1%), ~340 ms slower TTFT in every scenario rather
-than on average, and a restraint regression accepted as a direction by the
-owner. Alongside it, `focus.ts` recomputes `activeTools` per step so the first
-step shows 24 of the 34 tools (everything but the ten heavy deck-and-list
-writes; `log_cards` stays, because "add these cards" is the request the feature
-exists to serve) and step two shows all of them. The bisection that motivated
-that -- 34 tools narrated 5/5, 23 tools 1/5, 10 tools 3/5, so fewer was NOT
-better -- **did not replicate**, and the file says so. It stays because it
-removes no capability and costs nothing measurable, not because the numbers are
-settled.
+`spacexai/grok-4.20-non-reasoning` called it 5/5, with zero narration across 32
+turns, so that is the chat model now. `models.ts` records the inconvenient half
+too, because a file of measurements is worth nothing if the awkward numbers are
+left out: 7.49x the cost rather than the pricing page's 6.25x (the gap is
+caching — 98.4% cache-hit and 365 no-cache input tokens per turn, against 67.1%
+and 10,078), ~340 ms slower TTFT in every scenario rather than on average, and a
+restraint regression accepted as a direction by the owner.
 
-**The deep tier.** Four sub-agent tools (`apps/api/src/decke/deep.ts`) give him
-an escalation path rather than answering everything with the fast
-conversational model: `plan_deck` and `analyze_collection` (Claude, read
-tools), `write_strategy_guide` (Claude, read tools plus the one write --
-`deck_strategy`, dumb idempotent storage), and `research_meta`
-(`openai/o3-deep-research`, **no tools at all**). Escalation is a tool call the
-model chooses, not a router in front of every turn, so a call appears in the
-log rather than silently answering a hard question with a cheap model.
-`research_meta` sends query text -- card and archetype names only, never
-collection context -- to that third-party model; holding no tools is the
-actual control on it, since the least trustworthy input in the system cannot
-become an action if the thing reading it has no action to take. Metered
-against `deep_calls` before the sub-agent runs, wall-clocked below the
-function's own `maxDuration` (raised 60 → 300 for this reason -- see
-DECISIONS.md 2026-08-21, which argues explicitly why this does not reopen the
-2026-08-19 decision against raising it for writes), and streamed so a timeout
-returns partial findings labelled as incomplete rather than nothing.
+**Per-step tool narrowing, recorded with its uncertainty intact.** `focus.ts`
+recomputes `activeTools` per step through `prepareStep`: on the first step he
+sees 24 of his 34 tools, everything except the ten heavy deck-and-list writes,
+and everything returns on step two. `log_cards` stays visible from step one,
+because "add these cards" is the request this feature exists to serve. The
+bisection that motivated it — 34 tools narrated 5/5, 23 tools 1/5, 10 tools 3/5,
+so fewer was NOT better — **did not replicate**: a follow-up run saw 0/24 on the
+primary trigger, found a real bug in its own harness, and could not rule out an
+analogous gap in the first. The narrowing stays because it removes no capability
+and costs nothing measurable, not because the numbers are settled, and
+`focus.ts` says so at the top of the file rather than keeping the flattering
+half.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
+### 15g. The chat surface — a transcript, and a way to walk somebody there
 
-## 2026-08-29 — Two agent-layer flows from the agentic pass
+**The panel is the content pane.** On desktop it occupies the space between the
+sidebar and the right edge, below the header; both stay sharp and usable. On a
+phone the scrim starts below the app header **by offset, not by z-index**, and
+that distinction is the mechanism rather than a preference: `backdrop-filter`
+samples whatever composites behind it regardless of paint order, so a scrim
+dropped below the header would still blur what is under it. The blurred element
+must not extend under the header at all. Both offsets come from custom
+properties `AppShell` publishes — `--app-header-h` and `--app-sidebar-w` —
+because the only thing that knows the sidebar's current width is the component
+that collapses it, and a custom property reflows on its own where a measured
+rect needs an observer and a duplicated number drifts. The panel itself is glass
+and pointer-transparent on both platforms; the composer is the opaque thing, a
+card rather than a pill floating on the scrim, and it takes
+`max(12px, env(safe-area-inset-bottom))` as his park box does, or padding the
+composer up without moving his mark would break the relationship that puts him
+*beside* the input.
 
-**Card rules text**: `get_card` renders abilities, attacks, effect text and
-weakness/resistance from the migration-003 tables (`card_ability`,
-`card_attack`, `card_matchup`, `card.effect`/`retreat`), making the catalog
-the grounding source for rules claims on both agent front-ends (MCP and
-Deck-E).
+**A turn is an ordered list of parts.** `ChatMessage` is `{ id, role, parts }`
+where a part is text, a tool row or a screen; `text` and `tools` are derived by
+helpers rather than stored. Three parallel arrays had no order between them, so
+a lookup that happened halfway through a sentence rendered above the sentence it
+interrupted, updating a chip filtered-and-appended so every settled row moved to
+the end, and only one screen per turn was expressible. An update is now an update
+in place, which is what lets movement tools emit rows from their real results and
+lets rows interleave with prose in occurrence order.
 
-**Battle-log deck inference**: `add_battle_log` with no `deck_id` calls
-`POST /decks/log-preview` — parse the pasted log, score it against every
-deck's current-version card list (`scoreDeckMatch`: name overlap plus
-normalized PTCG Live card codes, both players considered) — and returns
-ranked candidates as a pure read (capped at 40 recent decks, per-user rate
-limited). The write happens only on a second, explicit call, and Deck-E's
-approval card is where the reader confirms. Deck-E additionally gained
-turn guards (`apps/api/src/decke/turnGuards.ts`): empty-answer,
-truncation, cross-tool error-budget, phantom-action and ungrounded-card-id
-detectors wired into the chat loop, each answering a failure mode mined
-from the owner's real conversation history (see the repo's
-`roadmap/plans/decke-agentic-pass/HISTORY-MINE.md`).
+**Rows are quiet by default; failure is the deliberate exception.** A `partial`
+or an `error` row gets a distinct tone, an explicit label in words, its real
+detail already expanded, and a retry — because the owner read *"The analyze tool
+timed out before it could finish reading your full collection"* on camera, called
+it a great response, and did not notice it had failed. `partial` is a wire phase
+in its own right: a deep call that runs out of wall clock, output budget or steps
+resolves `partial`, never `ok`, and both `previewOf` and the replayed evidence
+record stopped filtering on `ok` alone — the replay labels partials as incomplete
+rather than dropping them, or the next turn quotes a half-finished reading with
+more confidence than the first. A turn that spends its whole step budget without
+speaking says so instead of leaving an empty bubble; the discriminator is the
+step count and not the finish reason, because a turn ending on tool calls with no
+text is the normal shape of a navigation handoff. Between send and first token
+there is a real thinking row that appears immediately, counts, and carries only
+status lines the server actually emitted at a real tool boundary.
 
-## 16. Billing — a cache in front of Stripe, and a schedule for one question
+**Closing the chat ends the turn.** It aborts, settles any pending approval as a
+denial — the correct reading of walking away from the question — and records on
+the transcript that it was stopped. Letting a turn run invisibly is worse than it
+sounds, because a turn can navigate: the page would move under someone who has
+just said they were done, with no surface left to explain why.
 
-*(added 2026-09-05; canonical copy in the repo's `ARCHITECTURE.md`)*
+**Markdown is rendered under a URL and image allowlist.** `lib/markdownSafety.ts`
+is shared by the chat renderer and `routes/deck/MarkdownView.tsx`, which draws
+the guide Deck-E's own `deck_strategy` tool writes. Links are limited to
+`http`/`https`/`mailto` plus relative, and **no remote image is ever fetched** —
+the alt text is shown instead. SECURITY.md carries the reasoning.
 
-`billing_account` (migration 053) is one row per account and is **not a
-licence**. There is deliberately no entitlement column: the hosted tier is
-pay-what-you-want with $0 a valid permanent answer, and nothing in the product
-reads this row to decide what somebody may do.
+**A journey is one plan, executed in the browser.** The `journey` tool takes an
+ordered, capped step list (`say`, `goTo`, `flyTo`, `highlight`, `click`,
+`ensure`; at most ten) and `character/host/journey.ts` runs it as a timeline —
+one leg, not one model turn per hop, which is possible at all because the
+selectors are constructible from ids the data tools return before anything moves.
+Steps take **landmark references, never free CSS**: a free selector is a
+capability, and the plan is validated at parse time so a bad one is refused whole
+before step 0. There is no wait verb and no duration field — every step that
+names a landmark waits for that landmark, bounded, because a fixed delay after a
+click is wrong on a slow connection and making it inexpressible beats a rule
+against it. `ensure` exists because the determinism premise is false: on
+`/series` the uncollected series appear only after a one-shot disclosure. A
+trusted-event guard is load-bearing, since the sequencer performs its own clicks
+and without `isTrusted` the first would cancel the journey running it; a real
+click or scroll from the reader does cancel it, and it says where it left off. A
+hidden control is still a clickable control — below the nav breakpoint the
+sidebar links are `display: none` but present — so a step that needs him to be
+SEEN refuses a target with no box. A journey that stops half way is `partial`,
+not `error`, and its summary is built from what ran rather than from what was
+planned. Cost is the argument: a four-leg escort re-bills ~17k prompt tokens, one
+journey leg ~5.1k.
 
-It holds two unrelated things, which is why the table has a divider in it:
+**Navigation invalidates his state.** The character host subscribes to the route:
+the speech bubble retires, the minimised bar clears, and a park anchored to a
+selector on the page just left is re-solved. A journey step is exempt via an
+explicit flag rather than via `travelling`, which only means "a UI tool moved him
+at some point this turn" and would therefore have exempted the case the owner
+actually hit.
 
-1. **A cache of Stripe.** Amount, status, period end, and a card's brand/last
-   four/expiry. Stripe is the source of truth; if the two disagree, this row is
-   stale and `stripe_synced_at` says how stale. No money is ever computed from
-   these columns — they exist to render a page without a round trip to Stripe on
-   every profile load. There is no `amount_owed`, no `paid_through` and no
-   invoice history: invoices live in Stripe and are reached through its portal.
-2. **When to ask again.** `visit_count` (sessions, not page loads — at most one
-   per six hours, counted in SQL), `prompt_last_shown_at`, `onboarded_at`. This
-   is per-ACCOUNT rather than per-device on purpose: clearing site data must not
-   restart the cadence, and signing in on a phone must not re-ask what was
-   answered on a laptop.
+---
 
-**Writes have two paths and both are narrow.** The Stripe webhook
-(`POST /api/stripe/webhook`) is mounted on the bare Express app ahead of the
-JSON parser — signature verification hashes the exact bytes Stripe sent — and
-outside the RLS middleware, since a Stripe delivery carries no session; it runs
-as the connection's owning role and writes by customer id. The billing routes
-run as `authenticated` and write through three `SECURITY DEFINER` functions that
-derive the row from `auth.uid()`. The alternatives — a second pooled connection
-per request, or a `RESET ROLE` dance on the request's own client — are
-respectively a B2 violation and a way to leave a whole request running with RLS
-off.
+## The write path (revised 2026-08-19)
 
-**Every webhook handler is a full re-sync, not a delta.** Stripe events are not
-ordered; an `updated` can arrive after the `deleted` that superseded it. So no
-handler reads its event's object — it takes the customer id and asks Stripe for
-the current truth. Out-of-order delivery becomes harmless, a missed event repairs
-itself on the next one of any kind, and `billing_event` makes a replay a no-op.
+Two shapes of collection write, deliberately:
 
-**The subscription has no Price object.** A pay-what-you-want amount cannot be a
-fixed Stripe Price, so each subscription item carries inline `price_data` against
-one Product (`STRIPE_SUPPORT_PRODUCT_ID`). Every invoice then reads "DeckPal
-Support $5.00/month" and the dashboard still groups supporters under one product
-— unlike the quantity-of-dollars trick, which invoices as "25 × $1.00".
+| | per-variant | batch |
+|---|---|---|
+| endpoint | `PATCH /collection/variants/:id`, `POST …/increment` | `POST /collection/batch` |
+| caller | the web UI's stepper | `log_cards`, imports |
+| transaction | one per variant | ONE for the whole batch |
+| progress recompute | one per call | one per DISTINCT SET |
+| idempotency | none (a human pressing again means it) | keyed |
 
-**No card data reaches this system.** The card is typed into Stripe's own
-cross-origin iframe (the Payment Element). DeckPal receives a brand, four digits
-and an expiry; migration 053 has no column that could hold anything more. See
-`SECURITY.md` → Payments.
+The batch endpoint exists because the per-variant shape does not scale to a
+pack-opening haul. Driving it in a loop from the MCP cost **0.65 s per item** in
+production — two SQL round trips to resolve, one HTTPS hop, one transaction, one
+full-set CTE — which put a 99-item batch past the serverless wall clock and
+produced the 2026-08-19 silent-success incident (DECISIONS.md). The batch path is
+~25 round trips instead of ~1200.
 
+Its statement order matters and is load-bearing:
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-09-05_
+1. **insert the idempotency row** — first, so a duplicate collides before
+   anything changes;
+2. **materialise `collection_item` placeholders at quantity 0** — Postgres cannot
+   lock a row that does not exist, and "I just pulled this card" is exactly when
+   it does not; without this, two concurrent batches both read 0 and both write
+   1, losing a delta;
+3. **lock**, ordered by `card_variant_id` (as is step 2's source list, so two
+   overlapping batches cannot deadlock);
+4. compute in JS from the locked values;
+5. one multi-row UPDATE, one first-acquisition query, one event INSERT;
+6. `recomputeSetProgress` per distinct set, ordered by set id;
+7. **explicit COMMIT before the response** (`commitRequestTx`) — the RLS
+   middleware otherwise commits on `res.on('finish')`, i.e. after the response
+   has flushed, which for this endpoint would be the incident's own failure mode
+   in miniature.
+
+## The mutation log
+
+`mutation_batch` (one row per operation) and `mutation_event` (one row per thing
+changed, with `before` and `after`) sit alongside `collection_event` rather than
+replacing it: that table is the collection's activity feed and predates this by
+seven migrations. `collection_event.batch_id` joins them, so one row can answer
+both "what happened to this card" and "which operation did it belong to".
+
+`mutation_event` is append-only at the policy level — SELECT and INSERT, no
+UPDATE — so a revert appends compensating events rather than editing history.
+See SECURITY.md for why that matters on Supabase specifically.
+
+_Last updated by GPT-6 Astra on behalf of @cheyras -- 2026-09-12_

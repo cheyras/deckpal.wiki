@@ -155,6 +155,15 @@ user's rows. It cannot change your password, and it cannot create or revoke
 tokens (that needs a real browser session). Treat it like a password, and
 revoke it the moment a client no longer needs it.
 
+The endpoints that **mint or revoke** a token, or approve an OAuth client,
+are REST routes (`POST /tokens`, the OAuth consent decision
+`POST /oauth/authorize/decision`, and `/avatar`) and are rate-limited per
+authenticated user — `/tokens` 20/min, `/oauth` 30/min, `/avatar` 10/min —
+refused with `429` + `Retry-After` (seconds) before any database connection
+is acquired. The MCP **transport** at `/mcp` itself is served by a separate
+function and is not covered by that REST guard; the token's own RLS scoping
+(above) is unchanged.
+
 ## Tools
 
 23 tools: `health`, `collection_summary`, `collection_log`,
@@ -181,8 +190,8 @@ trusting anything written about it here.
 
 ## Self-host
 
-The MCP server is a separate long-lived process (`apps/mcp`), not part of
-the API. It binds `127.0.0.1:3704` and is gated by a single shared secret
+The MCP server is a separate long-lived process (`apps/mcp`), not part of the
+API. It binds `127.0.0.1:3704` and is gated by a single shared secret
 rather than per-user tokens, because a self-host deployment has one user.
 The OAuth "Connect" flow above is cloud-only (it mints `api_token` rows tied
 to a Supabase user, which self-host has no concept of):
@@ -255,4 +264,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-22_
+_Last updated by GPT-6 Astra on behalf of @cheyras -- 2026-09-12_
