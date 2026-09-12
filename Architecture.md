@@ -98,6 +98,20 @@ queries, views, generated columns). Rewriting routes gains nothing -- the SQL
 stays the same. Cold-start cost is acceptable for a collection tracker. Hono
 migration is documented as a follow-up once the port is stable.
 
+### Series calendar dates
+
+The series list and detail routes project `first_release_on`, and detail set
+rows project `released_on`, with `to_char(..., 'YYYY-MM-DD')` in their SELECTs.
+SQL `DATE` values therefore reach the driver, sort comparator, and JSON client
+as nullable calendar strings. This keeps real sets and upcoming placeholders
+in descending release-date order, with unknown dates last and name ordering
+for equal dates, and prevents a release day becoming the previous day in
+America/Denver after timestamp serialization. The change is limited to the
+series endpoints: there is no global PostgreSQL parser override. `fmtDate`
+renders calendar strings as calendar dates and genuine timestamps as local
+instants. Actual-route regression coverage uses an isolated query adapter
+with PostgreSQL OID parser controls, without a live database.
+
 ## 5. Auth and multi-user
 
 **Decision: Supabase Auth (email + OAuth) with JWT-based RLS enforcement.**
@@ -450,10 +464,18 @@ also destructive), each a `ToolDefinition`: a zod input schema, `annotations`
 it — a tool that forgets to state it fails to compile rather than defaulting
 into whatever reads the flag), and a handler written against `Ctx` alone
 (`{ db, api, userId }`) with no protocol details in it. Reads go straight to
-Postgres; writes and all deck/list operations go through deckpal-api on the
-same host (`apps/mcp/SPEC.md` §3), so write logic — upsert, `collection_event`
+Postgres; writes and all deck/list operations go through deckpal-api on
+the same host (`apps/mcp/SPEC.md` §3), so write logic — upsert, `collection_event`
 append, `recomputeSetProgress`, one transaction — stays defined exactly once
 in `apps/api/src/routes/*`, however many surfaces call it.
+
+The 13th read is `card_price_history` (added 2026-09-12): a read-only OHLC
+price-history tool that delegates to the existing `GET /cards/:cardId/prices`
+endpoint through `ctx.api.get` — no schema change, no new credential, no direct
+Postgres touch — and carries the endpoint's verbatim MAY/MAY NOT rollup
+interpretation contract in its description. It is registered through
+`catalogTools`/`allTools`, so both adapters serve it; `get_card` is unchanged
+and still returns current prices.
 
 Two cross-cutting flows added 2026-08-29 (the agentic pass): **card rules
 text** — `get_card` renders abilities/attacks/effects/matchups from the
@@ -463,13 +485,6 @@ with no `deck_id` calls `POST /decks/log-preview` (parse + score the log
 against every deck's current-version list, `apps/api/src/deck/battlelog.ts`'s
 `scoreDeckMatch`) and returns ranked candidates as a pure read; the write
 happens only on a second, explicit call.
-
-The 13th read (added 2026-09-12) is `card_price_history`: a read-only OHLC
-price-history tool that delegates to the existing `GET /cards/:cardId/prices`
-endpoint through `ctx.api.get` — no schema change, no new credential — and
-carries the endpoint's verbatim MAY/MAY NOT rollup interpretation contract in
-its description. It is registered through `catalogTools`/`allTools`, so both
-adapters serve it; `get_card` is unchanged.
 
 Two adapters translate that one definition into a protocol:
 
@@ -1593,4 +1608,4 @@ both "what happened to this card" and "which operation did it belong to".
 UPDATE — so a revert appends compensating events rather than editing history.
 See SECURITY.md for why that matters on Supabase specifically.
 
-_Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_
+_Last updated by Codex in-session worker on behalf of @cheyras -- 2026-09-12_
