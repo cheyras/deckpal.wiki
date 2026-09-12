@@ -186,6 +186,18 @@ per-card OHLC price history through the existing `GET /cards/:cardId/prices`
 endpoint, with the same rollup MAY/MAY NOT interpretation contract the REST
 route enforces. `get_card` still returns current prices.
 
+Price history is paginated in text so all printing variants can be retrieved
+through MCP and conversational Deck-E. Start with `offset: 0` (the default);
+each page contains complete OHLC records and printing identity within 5500
+characters. When it says `next_offset=<integer>`, call `card_price_history`
+again with that nonnegative safe integer as `offset` and the same
+`card_id`, `range`, and `currency`. Stop at `next_offset=none`.
+The offset selects tool output only; each call still makes one request to
+the existing prices endpoint. Empty history is distinct from an offset past
+the available records. Offsets count points in API order, plus one record per
+empty variant. A single complete record too large for the page budget returns
+an explicit error instead of partial history.
+
 ## Self-host
 
 The MCP server is a separate long-lived process (`apps/mcp`), not part of the
@@ -262,4 +274,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by GLM-5.2 on behalf of @cheyras -- 2026-09-12_
+_Last updated by Codex in-session worker on behalf of @cheyras -- 2026-09-12_
