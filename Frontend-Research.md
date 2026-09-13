@@ -1,5 +1,7 @@
 Frontend stack selection, virtualization, image delivery, offline/PWA, and build strategy research. See also: [Architecture](Architecture) for the synthesis, [UI Spec](UI-Spec) for the design contract.
 
+Historical native-fallback research is preserved in [Capacitor iOS Research](Capacitor-iOS-Research): the 2026-09-01 scanner investigation and seven archived GitHub issue reports, with their original snapshot and limits.
+
 # FRONTEND.md — DeckPal front-end stack + performance plan
 
 > **Scope.** Stack selection, virtualization, image delivery, offline/PWA, build strategy,
@@ -1672,4 +1674,4 @@ dev-only binary that has to live under `public/`.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
+_Last updated by Codex in-session worker on behalf of @cheyras -- 2026-09-13_
