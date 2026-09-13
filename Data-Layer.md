@@ -1,5 +1,27 @@
 > Research document covering catalog ingest, prices, images, storage engine, and sync jobs. See also: [Architecture](Architecture) for the synthesis.
 
+## Administration and credit extension — 2026-09-13
+
+The historical sizing report below predates the current administration and
+financial schema. Migrations 064–067 add permission/role membership, account
+state, initialization, defaults and audit records, plus credit-policy revisions,
+packs, orders, wallet debt, reservations and adjustments. Existing integer credit
+balances and ledger deltas remain; new events snapshot prospective pricing.
+These are private application tables, not new PostgreSQL login roles. Web roles
+receive narrow session/permission-aware function grants with independent SQL
+checks; trusted bootstrap and settlement remain private.
+
+Frozen orders have one fulfillment and a reconciliation revision that rejects
+stale Stripe snapshots. Reversals consume balance then record debt; pending
+refunds/disputes impose holds. Governance/finance mutations reauthorize under a
+shared transaction lock. Current UUID self-host is supported, with 065 alone
+Supabase-only and 067's cloud grants conditional. See [Administration](Administration)
+for operations and the canonical
+[Schema](https://github.com/cheyras/deckpal/blob/main/research/SCHEMA.md)
+and [Deployment](https://github.com/cheyras/deckpal/blob/main/DEPLOYMENT.md)
+for table and rollout details. Selected disposable-cluster rehearsals do not
+establish production migration/payment status.
+
 # pokedex — Data Layer Feasibility & Sizing Report
 
 **Author:** research subagent (Opus)
@@ -1282,4 +1304,4 @@ Every command in this document was run from `/tmp/claude-1000/-home-cheyras/9d47
 
 Scratchpad is session-scoped and will be discarded; the shallow clone of `cards-database` was deleted after measurement to free tmpfs.
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-13_

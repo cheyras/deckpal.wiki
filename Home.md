@@ -16,6 +16,7 @@ The repo is AGPL-3.0 and lives at
 
 | Page | What it covers |
 |---|---|
+| [Administration](Administration) | Owner/contributor guide: roles, tools, account access, defaults, credit pricing, checkout and payment operations. |
 | [Architecture](Architecture) | System architecture, RLS model, storage, sync design. **Note:** the canonical copy is [`ARCHITECTURE.md`](https://github.com/cheyras/deckpal/blob/main/ARCHITECTURE.md) in the repo; this wiki page adds deep-dive context. |
 | [Data Layer](Data-Layer) | Catalog ingest, prices, images, storage engine, sync jobs -- the feasibility and sizing research that shaped the architecture. |
 | [Frontend Research](Frontend-Research) | Frontend stack selection, virtualization, image delivery, offline/PWA, build strategy. |
@@ -56,4 +57,4 @@ These documents live in the repo because they are tightly coupled to the code:
 | `research/SCHEMA.md` | research/ | Data model, variant taxonomy, tier/goal derivation |
 | `README.md` | repo root | Project overview |
 
-_Last updated by Codex in-session worker on behalf of @cheyras -- 2026-09-13_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-13_

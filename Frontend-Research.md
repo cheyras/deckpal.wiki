@@ -2,6 +2,33 @@ Frontend stack selection, virtualization, image delivery, offline/PWA, and build
 
 Historical native-fallback research is preserved in [Capacitor iOS Research](Capacitor-iOS-Research): the 2026-09-01 scanner investigation and seven archived GitHub issue reports, with their original snapshot and limits.
 
+## Current administration and privacy pattern — 2026-09-13
+
+[Administration](Administration) is part of the ordinary desktop/mobile shell,
+with real lazy routes, server permission-filtered sections and eight discoverable
+contributor tools. Account switches clear query state and remount sensitive
+surfaces; late responses cannot cross account generations. Permissions refresh
+on focus/session changes and bounded staleness, with 403 invalidation. Background
+refresh for the same account preserves dirty forms, while optimistic conflicts
+offer an explicit discard/reload. Skin/topbar defaults affect only unset personal
+preferences.
+
+The actual service worker supersedes the broad API-caching plan in this dated
+research: private and Authorization-bearing APIs are network-only with HTTP
+no-store. Old deckpal-api-v1/v2 caches are deleted on activation; cache admission
+refuses private/no-store responses. Only eligible anonymous cloud catalog GETs
+use deckpal-public-api-v3. Self-host API requests are all network-only because
+reverse-proxy identity cannot be detected by the worker. Card art, character
+assets and shell caching remain. Admin actions are excluded from assistant
+automation.
+
+Local browser coverage exercises real cloud/self-host SPA builds and enabled
+service workers at desktop/390px, including roles, defaults, credit pricing,
+wallet/checkout return and cross-tab identity boundaries. API sessions and
+payment responses are synthetic loopback fixtures; these checks do not prove
+live authorization or payment readiness. The earlier research remains a dated
+record, not the current production release status.
+
 # FRONTEND.md — DeckPal front-end stack + performance plan
 
 > **Scope.** Stack selection, virtualization, image delivery, offline/PWA, build strategy,
@@ -1674,4 +1701,4 @@ dev-only binary that has to live under `public/`.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
-_Last updated by Codex in-session worker on behalf of @cheyras -- 2026-09-13_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-13_
