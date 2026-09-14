@@ -11,6 +11,30 @@
 > behavioural sections below remain accurate. See Decision Log entries
 > 2026-08-11 → 2026-08-14.
 
+## Administration row table extension — 2026-09-14
+
+The branch's DataTable extends the shipped UI kit. Record lists keep one
+semantic table on desktop and 390px, with horizontal scrolling contained in a
+named region. Overflow enables keyboard scrolling and its hint; records do not
+become individual phone cards. Preserve captions, scoped headings, aria-sort
+buttons, polite result status and explicit links/actions/disclosures.
+
+Use existing surface/border/text tokens, 14px body text, aligned numeric cells
+and wrapping identities. DataTableToolbar composes labelled filters and actions.
+Loading/refreshing/error states withhold old records and expanded details;
+empty/retry and settled page recovery remain distinct. Callers own rows and
+queries: server pages keep supported order, while complete Roles/Packs lists
+can sort before paging. Existing action permissions stay in force.
+
+Find DataTable in the /design component catalog; its fictional gallery covers
+interactive controls plus loading, empty and error/retry. See
+[Architecture](Architecture) for exact props and a typed example. This is branch
+implementation documentation. The complete isolated browser suite passed
+57 groups on 2026-09-14, with direct desktop/390px screenshot review, measured
+keyboard scrolling, visible focus and compact action-row geometry. These local
+fixtures do not establish a production release. The earlier dated design
+research is preserved below.
+
 Design-system contract for the DeckPal frontend, distilled from observation of pkmn.gg. See also: [Frontend Research](Frontend-Research) for the stack rationale, [Architecture](Architecture) for the system design.
 
 
@@ -1506,4 +1530,4 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Claude Fable 5 on behalf of @cheyras -- 2026-08-31_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-14_

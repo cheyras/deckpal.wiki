@@ -16,6 +16,41 @@ access to the existing authorized migration/deployment workflow; deployed
 configuration and Stripe subscriptions remain unverified. See DEPLOYMENT.md
 before serving the new code.
 
+**Release update, 2026-09-14:** see [PR #188](https://github.com/cheyras/deckpal/pull/188)
+for current review and CI status. Migrations 064–067 were applied through the
+existing Vercel preview environment; verification found none pending. The
+trusted bootstrap completed, and the confirmed owner's backend access was
+verified with the protected Super admin role and `admin.access`. The full
+[branch preview](https://deckpal-git-feat-super-admin-deck-pal.vercel.app) is
+available. This preview repair did not promote the frontend to production,
+and the owner's browser session was not directly verified by that repair.
+Live Stripe configuration/subscriptions and actual payments remain unverified.
+See DEPLOYMENT.md before serving this application version in another environment.
+
+## Browse record tables — branch preview, 2026-09-14
+
+Users, Roles, Audit, credit packs/orders and a user's credit ledger now use row
+tables in the branch preview. On a phone, scroll horizontally inside the table
+to reach more columns; records remain rows. Loading, refresh, empty and error
+states are distinct, with Retry for failed requests.
+
+Users search username/email or an exact ID; submit Search to apply text.
+Status and assigned-role filters return matching server pages. Role filtering
+needs roles.read, but users.read can still browse accounts without it. Audit
+matches exact actor/action/target fields; orders match exact user ID and status.
+These lists retain server ordering. Roles and packs search their complete lists
+and offer sortable headers before local paging.
+
+Use Previous/Next and matching totals; most tables offer 25/50/100 rows, while
+the user-detail ledger stays at 25. Applied filter/page-size changes reset to
+the first page, and shrinking totals recover a valid page. Show/Hide exposes
+role permissions or audit before/after details. Existing authorized action
+buttons and user links remain available. This presentation update does not
+change account/credit rules. On 2026-09-14, the complete isolated browser suite
+passed 57 groups including the tables, and desktop/390px screenshots were
+directly reviewed. Those local fixtures do not establish production release
+or live account/payment behavior.
+
 ## First setup and access recovery
 
 Apply migrations **064–067 before deploying this application version**. In cloud
@@ -275,4 +310,4 @@ migrations 064–067, including direct SQL/RLS and concurrency boundaries; it is
 not a full historical migration replay. Browser APIs/sessions and Stripe/model
 responses are isolated fixtures. They do not establish live payment readiness.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-13_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-14_

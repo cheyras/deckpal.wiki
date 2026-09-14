@@ -2,6 +2,27 @@ Frontend stack selection, virtualization, image delivery, offline/PWA, and build
 
 Historical native-fallback research is preserved in [Capacitor iOS Research](Capacitor-iOS-Research): the 2026-09-01 scanner investigation and seven archived GitHub issue reports, with their original snapshot and limits.
 
+## Reusable administration tables — 2026-09-14
+
+DataTable and DataTableToolbar are typed presentation primitives, with no new
+table framework. Callers own supplied rows, getRowId, columns, queries and all
+transforms. Users/audit/orders preserve supported server filters, totals and
+ordering; no header pretends to sort the full result by reordering one page.
+Roles and packs filter/sort their complete loaded lists before local paging.
+The user-detail ledger keeps fixed server pages.
+
+Controlled sort/pagination and pending/error states keep query meaning explicit:
+old rows and expanded details are withheld until the applied query is ready.
+Exact settled totals drive page correction. The same row table scrolls inside
+its container at desktop/390px. Permissions, AbortSignal, identity-scoped queries
+and private caches remain caller responsibilities. No virtualization or backend
+query optimization is added. The /design gallery demonstrates fictional data;
+[Architecture](Architecture) includes the exact API and example. The branch
+preview is available. The complete isolated browser suite passed 57 groups on
+2026-09-14, with real table/gallery interactions and direct desktop/390px visual
+review. This fixture evidence does not establish production auth/DB/payment
+behavior or a production frontend release.
+
 ## Current administration and privacy pattern — 2026-09-13
 
 [Administration](Administration) is part of the ordinary desktop/mobile shell,
@@ -1701,4 +1722,4 @@ dev-only binary that has to live under `public/`.
 
 _Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-13_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-14_
