@@ -1530,4 +1530,31 @@ they are kept here, struck through, so the record of what changed stays legible.
 (owned-status badges, quantity stepper, Pokédex caught/shiny states, trainer-level bar, list/deck
 creation, collection-value-over-time).
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-14_
+
+
+## Current shared controls and administration surfaces — 2026-09-15
+
+Core visual controls, navigation and statuses use the shared SVG Icon component
+(or a deliberately semantic CSS mark), with accessible labels preserved.
+Hardcoded emoji/glyph substitutes are not the application icon system.
+User-authored content, prose and technical notation are outside this chrome
+rule. Add to the established shared components instead of duplicating them.
+
+DataTable sort headers use shared arrow-up, arrow-down and arrow-up-down SVG
+icons alongside semantic aria-sort and an accessible next-direction label.
+The caller owns complete-result filtering/sorting/paging; the table never sorts
+a single server page as though it were the entire result. It preserves explicit
+row actions, meaningful empty/error/loading states, bounded page controls,
+keyboard overflow access and content-column containment at desktop/mobile widths.
+
+Users show exactly one role and server-derived target actions. Definitions
+separate identity protection from editing/deletion. Contributor discovers a
+separate Dev tools table with design/gallery/diagnostic/labeling surfaces and
+keeps ordinary own-account service; product experiments are not listed there.
+Profile exposes feature preferences and a separate default-off sharing control.
+Admin usage lists remain metadata-only, with current-consent detail, unknown
+cost labels and explicit observed-cost estimate drafting rather than automatic
+billing changes. Live authorization and privacy are enforced by SQL/API, never
+by visibility alone.
+
+_Last updated by Codex on behalf of @cheyras -- 2026-09-15_

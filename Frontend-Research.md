@@ -23,11 +23,12 @@ preview is available. The complete isolated browser suite passed 57 groups on
 review. This fixture evidence does not establish production auth/DB/payment
 behavior or a production frontend release.
 
-## Current administration and privacy pattern — 2026-09-13
+## Current administration and privacy pattern — 2026-09-15
 
 [Administration](Administration) is part of the ordinary desktop/mobile shell,
-with real lazy routes, server permission-filtered sections and eight discoverable
-contributor tools. Account switches clear query state and remount sensitive
+with real lazy routes and server permission-filtered sections. Contributor
+development tools are discoverable separately in Dev tools, without administrative
+access or product experiments. Account switches clear query state and remount sensitive
 surfaces; late responses cannot cross account generations. Permissions refresh
 on focus/session changes and bounded staleness, with 403 invalidation. Background
 refresh for the same account preserves dirty forms, while optimistic conflicts
@@ -1720,6 +1721,32 @@ visitor's precache for a route (`/dev/decke`) they cannot reach — the precache
 dropped 3894 KiB to 2850 KiB once excluded. Worth remembering for any future
 dev-only binary that has to live under `public/`.
 
-_Last updated by Claude Opus 5 on behalf of @cheyras -- 2026-08-27_
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-14_
+
+
+## Current shared controls and administration surfaces — 2026-09-15
+
+Core visual controls, navigation and statuses use the shared SVG Icon component
+(or a deliberately semantic CSS mark), with accessible labels preserved.
+Hardcoded emoji/glyph substitutes are not the application icon system.
+User-authored content, prose and technical notation are outside this chrome
+rule. Add to the established shared components instead of duplicating them.
+
+DataTable sort headers use shared arrow-up, arrow-down and arrow-up-down SVG
+icons alongside semantic aria-sort and an accessible next-direction label.
+The caller owns complete-result filtering/sorting/paging; the table never sorts
+a single server page as though it were the entire result. It preserves explicit
+row actions, meaningful empty/error/loading states, bounded page controls,
+keyboard overflow access and content-column containment at desktop/mobile widths.
+
+Users show exactly one role and server-derived target actions. Definitions
+separate identity protection from editing/deletion. Contributor discovers a
+separate Dev tools table with design/gallery/diagnostic/labeling surfaces and
+keeps ordinary own-account service; product experiments are not listed there.
+Profile exposes feature preferences and a separate default-off sharing control.
+Admin usage lists remain metadata-only, with current-consent detail, unknown
+cost labels and explicit observed-cost estimate drafting rather than automatic
+billing changes. Live authorization and privacy are enforced by SQL/API, never
+by visibility alone.
+
+_Last updated by Codex on behalf of @cheyras -- 2026-09-15_

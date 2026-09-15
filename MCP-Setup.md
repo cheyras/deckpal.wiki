@@ -13,28 +13,38 @@ in the repo for the canonical copy.
 
 ---
 
-## Account administration boundary — 2026-09-13
+## Administration, features and personal-account boundary (2026-09-15)
 
-An administrator's connector still accesses that account's normal collection
-tools; it cannot manage roles/users, read the credit wallet or purchase credits.
-Personal and OAuth connector tokens are rejected by administrative/wallet APIs,
-and no administrative MCP or Deck-E automation tools are added. The shared tool
-inventory remains 24 tools (13 read, 11 write).
+The shared MCP catalog remains 24 tools (13 read/11 write); no administrative tools
+were added. Owner and Superadmin are distinct browser-session authorities, and
+neither expands a connector token's scope. PAT/OAuth tokens cannot call admin,
+wallet/purchase, feature-preference or conversation-sharing APIs. Connector
+collection/deck access remains scoped to its account and current suspension.
 
-[Administration](Administration) is a separate signed-in browser surface. Its
-roles control privileged product tools in every cloud deployment, including
-preview. Suspension blocks new private access through the API, token resolver,
-standalone MCP context and restrictive owned-table policies. **Revoke connectors**
-also consumes outstanding OAuth codes; revocation coordinates with token minting
-and exchange through commit, so an in-flight mint cannot survive revoke-all.
-Reactivation does not revive revoked credentials. Already-running work,
-downloaded data and issued signed URLs cannot be recalled.
+Every account has one canonical role. Contributor has development-tool
+capabilities without Administration, while retaining ordinary own profile,
+subscription and credit-wallet self-service in an active browser session.
+Product Scanner/Deck-E access comes from lifecycle and opt-in, not editable role
+grants or preview hostnames. Disabled stops new provider starts, including Owner.
 
-Deck-E use requires current decke.use permission and its own credit policy or
-daily limits. Buying AI credits is separate from voluntary support subscriptions
-and gifts. The browser clears identity-sensitive state; private APIs and all
-self-host APIs bypass service-worker and HTTP caches. These implementation
-boundaries do not claim a production deployment or real payment test.
+Deck-E independently logs server request/provider-attempt metadata and honors
+its flat credit/daily policy. Owner-only unlimited/markup overrides do not grant
+MCP administration or bypass feature, suspension, debt, holds or budgets.
+Support subscriptions and gifts do not purchase AI credits.
+
+Conversation sharing is a separate default-off browser preference. Current
+exchange-start and present consent must match before an administrator reads
+optional current-message/assistant content. Withdrawal hides prior shared text;
+off-on never restores it. Own history and metadata are distinct, and no prompt/
+tool context is added to general telemetry or connector tools. Private APIs
+remain no-store and outside anonymous service-worker caching.
+
+Suspension/token revoke-all still cover API, token resolver, standalone MCP
+context and restrictive data policies; OAuth codes are consumed as well.
+Mint/exchange and revoke-all coordinate through commit. Reactivation does not
+revive credentials. Already-running work and previously downloaded content
+cannot be recalled. Administrative UI routes/actions remain outside Deck-E's
+navigation/click allowlists.
 
 ## 1. Connect
 
@@ -297,4 +307,4 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-13_
+_Last updated by Codex on behalf of @cheyras -- 2026-09-15_
