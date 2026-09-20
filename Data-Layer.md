@@ -1334,4 +1334,105 @@ legacy bigint access; the economy/history fixtures cover current UUID self-host
 and cloud shapes. This is selected real migration/ACL/concurrency coverage, not
 a full historical replay or evidence that production has applied 068–071.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-15_
+## Release data-layer guidance — 2026-09-19
+
+This section records the verified release data-layer boundary only; it does not
+rewrite the dated catalog research or schema history above.
+
+**Single pnpm authority across workflows.** PR #189 removed `with: version: 10`
+from `pnpm/action-setup@v6` in `price-refresh.yml`, `catalog-refresh.yml`,
+`price-backfill.yml` and `price-rollup.yml`, so all four scheduled price/catalog
+workflows read pnpm exclusively from `package.json`'s `packageManager`
+(`pnpm@10.34.5`) — the same single source of truth already used by `ci.yml`,
+`browser.yml` and `db-integration.yml`. The duplicate-authority conflict that
+blocked every price/catalog job at the Setup-pnpm step is resolved. Earlier EUR
+recovery run [35479047205](https://github.com/cheyras/deckpal/actions/runs/35479047205)
+passed; the final rollout receipts are recorded below.
+
+**Cloud snapshot tracking authority.** The PR #190 ad-hoc `psql -c INSERT INTO
+sync_run …` step in `price-refresh.yml` is removed; `runCloudSnapshot` in
+`apps/sync/src/jobs/cloudSnapshot.ts` is the sole `sync_run` authority for the
+cloud snapshot path. It acquires the `snapshot-collection` advisory lock, opens a
+`sync_run` row via `INSERT … ON CONFLICT DO NOTHING` (respecting
+`sync_run_one_active`), runs `snapshotAllUsers`, and closes the run `ok` with the
+actual inserted `collection_value_point` rowcount or `failed` (re-throwing) on
+error — the same lifecycle every other sync job uses. A same-day run that
+completes with zero rows written is a valid success; a run skipped because the
+advisory lock is held or an active run exists records no completion. The removed
+PR #190 success-only SQL could duplicate a successful wrapper completion and
+overwrite its actual count with zero, or falsely record a lock/active-run skip as
+`ok`. It could not record `ok` after a CLI failure: the wrapper rethrows, the CLI
+exits nonzero, and GitHub skips that success-only step.
+
+**Bounded release price-link overlay.** `apps/sync/src/catalog/releasePriceLinks.ts`
+exposes a single public boundary, `resolveReleasePriceLink({language, setId,
+groupId, card, variant, variantCount})`, which pins TCGplayer group/product ids
+for exactly two English sets — `30th` (group `24722`, 158 catalog cards, 158
+linked) and `30th-c` (group `24837`, 30 cards, 30 linked). The resolver returns a
+verified `(groupId, productId, printing)` triple or `null` (refuse); on refusal
+the importer keeps the original upstream fields untouched. Existing upstream ids
+win: `variant.tcgplayerProductId != null` and a conflicting upstream `groupId`
+both cause refusal, so the overlay only fills a genuinely NULL upstream slot.
+Identity is checked exactly — `language==='en'`, `setId` is one of the two
+covered sets, `card.set.id===setId`, `variantCount===1`, `card.id` in the
+overlay, `card.localId` equals the pinned collector number, and the normalized
+`card.name` (NFKD + drop combining marks + curly-apostrophe fold + ♀→F/♂→M +
+lowercase + whitespace collapse, with the explicit Nidoran♀ ↔ "Nidoran F"
+allowance) equals the pinned canonical name. The accepted variant is the
+supported canonical singleton only — either the singleton synthesized by
+`planCardVariants` for a zero-variant card or a real upstream variant carrying
+the explicit `generated` variant marker, never an arbitrary holo/reverse
+printing. Unsupported or multiple variants, non-English languages, other sets,
+and conflicting group/set/name/collector identity are refused. There is no broad
+SQL `COALESCE(EXCLUDED.x, table.x)` anywhere in `import.ts` for
+`tcgplayer_group_id`/`tcgplayer_product_id`/`tcgplayer_printing`; all three
+write `EXCLUDED` only, with the scoped static group fallback computed in
+TypeScript before the INSERT and applied only when upstream is NULL. The importer
+performs **no** network fetch for this resolution — the registry is static and
+source-verified (8 source files captured into the task `evidence/` directory,
+2026-09-19: TCGCSV products+prices for groups 24722/24837, TCGdex sets 30th and
+30th-c, per-card TCGdex endpoints for 30th-c-019 and 30th-c-020). 158 main +
+30 classic = 188 matches are recorded in `mapping.json` with real cardName,
+productId, groupId, printing, sourceUrl and per-row evidence; 60 unmatched
+entries (3 Mew RGB alpha-numbered + 57 sealed products) are recorded with
+explicit reasons.
+
+**Merged rollout and live price state.** PR
+[#191](https://github.com/cheyras/deckpal/pull/191) merged at
+`a981c539944458eeb3f9fb23b77b60410e87d561`. At that SHA, the existing workflows
+completed successfully in dependency order: catalog refresh
+[35484723147](https://github.com/cheyras/deckpal/actions/runs/35484723147), forced
+USD TCGCSV refresh
+[35484937386](https://github.com/cheyras/deckpal/actions/runs/35484937386), and
+collection snapshot
+[35485038789](https://github.com/cheyras/deckpal/actions/runs/35485038789).
+Production API reads returned exactly 158 `30th` cards and 30 `30th-c` cards.
+The catalog mappings were followed by forced ingest, and all 188 mapped cards
+have a non-null USD market price (158 main + 30 Classic). The price run wrote
+189 observations; `/api/health` reported `prices-tcgcsv` `ok`. The snapshot
+wrapper reported `snapshot-collection` `ok`, `rows_written=0`, for 2026-09-20:
+the expected valid result of a same-day rerun, not a missing completion.
+
+**Verified production catalog, browser, and image state.**
+Production catalog contains the 158 main + 30 classic 30th Celebration cards,
+released September 16. All 316 main low/high WebP images are present with
+matching `image_asset` provenance/object rows and actual WebP byte checks. The
+60 Classic asset paths are still upstream 404 at both TCGdex and the approved
+pokemontcg.io fallback — no images were invented, substituted, or fetched from a
+new source, and the image-source allowlist was not changed. A preexisting global
+manifest drift of 10,532 unrecorded objects is **not** a clean global audit; only
+the scoped new main assets are clean. Cloud phash scanner readiness is **not**
+verified: there are no 30th/30th-c phash rows and the disk-index CLI needs a disk
+cache; the catalog workflow fingerprint index did run. Do not conflate image
+presence with scanner support — image provenance is verified, scanner support is
+not. Real Chrome verification against `deckpal.app` covered the series and set
+pages at both 1440 px and 390 px. All four observations showed the bundled logo
+at natural width 448 and the calendar date `Sep 16, 2026`; the series views had
+one released row and no Upcoming duplicate, while the set views showed populated
+prices and decoded main-set art. No watchdog or JavaScript errors occurred.
+These checks verify the logo fallback, release-date display, mapped prices, and
+main-set art; they do not imply that the 60 Classic art paths or cloud phash
+scanner gap is solved. The unrelated preexisting global drift of 10,532 objects
+also remains untouched.
+
+_Last updated by Codex on behalf of @cheyras -- 2026-09-19_
