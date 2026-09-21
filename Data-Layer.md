@@ -1417,22 +1417,37 @@ the expected valid result of a same-day rerun, not a missing completion.
 Production catalog contains the 158 main + 30 classic 30th Celebration cards,
 released September 16. All 316 main low/high WebP images are present with
 matching `image_asset` provenance/object rows and actual WebP byte checks. The
-60 Classic asset paths are still upstream 404 at both TCGdex and the approved
-pokemontcg.io fallback — no images were invented, substituted, or fetched from a
-new source, and the image-source allowlist was not changed. A preexisting global
-manifest drift of 10,532 unrecorded objects is **not** a clean global audit; only
-the scoped new main assets are clean. Cloud phash scanner readiness is **not**
-verified: there are no 30th/30th-c phash rows and the disk-index CLI needs a disk
-cache; the catalog workflow fingerprint index did run. Do not conflate image
-presence with scanner support — image provenance is verified, scanner support is
-not. Real Chrome verification against `deckpal.app` covered the series and set
-pages at both 1440 px and 390 px. All four observations showed the bundled logo
-at natural width 448 and the calendar date `Sep 16, 2026`; the series views had
-one released row and no Upcoming duplicate, while the set views showed populated
-prices and decoded main-set art. No watchdog or JavaScript errors occurred.
-These checks verify the logo fallback, release-date display, mapped prices, and
-main-set art; they do not imply that the 60 Classic art paths or cloud phash
-scanner gap is solved. The unrelated preexisting global drift of 10,532 objects
-also remains untouched.
+**2026-09-21 set-logo update:** Set-fill operator filled three TCGdex set
+objects from `https://assets.tcgdex.net/en/me/30th/`: `sets/30th/logo.webp`
+(735×401), `sets/30th/symbol.webp` (40×40 parent 30th symbol),
+`sets/30th-c/logo.webp` (735×401, same source as parent — no Classic-specific
+symbol verified at any source). Zero scoped drift; source URLs persisted. The
+60 Classic card-art asset paths were upstream 404 at both TCGdex and the prior
+approved pokemontcg.io CDN domain (`images.pokemontcg.io`). **2026-09-21
+card-art source update:** All 30 Classic images are now located at
+`images.scrydex.com` — the official Scrydex CDN successor to pokemontcg.io
+(same project, same ownership, CDN domain migrated). Research downloaded all 30
+to isolated evidence; none published. Adoption is **pending-permission**: the
+Scrydex ToS at `https://scrydex.com/terms` prohibits redistribution/mirroring
+without written authorization; whether DeckPal's August 2026 pokemontcg.io
+caching posture extends to `images.scrydex.com` is unconfirmed. Finding the
+images at a new host is not the same as authorization to cache them. The
+crosswalk and source details are in `research/30TH-CLASSIC-ARTWORK.md` and
+`research/30th-classic-image-crosswalk.json` in the art-repo. No allowlist
+change has been made; no bytes published. The image-source allowlist was not
+changed. A preexisting global manifest drift of 10,532 unrecorded objects is
+**not** a clean global audit; only the scoped new main assets are clean. Cloud
+phash scanner readiness is **not** verified: there are no 30th/30th-c phash rows
+and the disk-index CLI needs a disk cache; the catalog workflow fingerprint index
+did run. Do not conflate image presence with scanner support — image provenance
+is verified, scanner support is not. Real Chrome verification against
+`deckpal.app` covered the series and set pages at both 1440 px and 390 px. All
+four observations showed the bundled logo at natural width 448 and the calendar
+date `Sep 16, 2026`; the series views had one released row and no Upcoming
+duplicate, while the set views showed populated prices and decoded main-set art.
+No watchdog or JavaScript errors occurred. These checks verify the logo fallback,
+release-date display, mapped prices, and main-set art; they do not imply that the
+30 Classic art paths or cloud phash scanner gap is solved. The unrelated
+preexisting global drift of 10,532 objects also remains untouched.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-19_
+_Last updated by art-doc worker (Claude Sonnet 4.6) on behalf of @cheyras — 2026-09-21_
