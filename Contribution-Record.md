@@ -221,4 +221,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-09-22 | Codex / Ringer | @cheyras | Completed task 6hRJPXG5RwwppMpP: [PR #197](https://github.com/cheyras/deckpal/pull/197) merged at `592fbc5ed6f853cbd7f26c66d0fcf71f4fa50c3c` and deployed to production as `6602729938` at [deckpal.app](https://deckpal.app). Current-account payment history for support and credits, including one-time contributions, returned 200; anonymous access returned 401 and invalid cursors 400. Local 8 API + 4 formatting tests, 14 independent adversarial assertions, and real-component desktop 1280/mobile 390 proof passed; full GitHub CI, browser, database, and security gates passed. Production QA reads and anonymous/cursor rejection passed. No payments were made. Coverage excludes older replaced/deleted billing accounts; this does not claim a permanent complete payment ledger. |
 
+| 2026-09-22 | Codex research worker | @cheyras | Task 6hJWPgW22rrhCx9P: published source-backed, conditional Vercel AI Gateway rip-session voice/transcription research. Research only: no application/infrastructure change, no paid provider call, and no physical iPhone validation. |
+
 _Last updated by Codex / Ringer on behalf of @cheyras -- 2026-09-22_
