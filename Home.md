@@ -23,6 +23,7 @@ The repo is AGPL-3.0 and lives at
 | [Capacitor iOS Research](Capacitor-iOS-Research) | Archived 2026-09-01 scanner-platform investigation: seven iOS issue reports, context and original search snapshot. |
 | [Rip Voice Gateway Research](Rip-Voice-Gateway-Research) | 2026-09-22 conditional research recommendation on streaming transcription, later sound, and required iPhone validation; not an adoption decision. |
 | [Variant Image Source Research](Variant-Image-Source-Research) | 2026-09-22 source-discovery result: one manually inspected Caterpie normal/reference and reverse-holo pair (n=1); classifier and licensing work remain open. |
+| [Ink-Tell Era Survey](Ink-Tell-Era-Survey) | 2026-09-22 partial all-era ink research: two exploratory manual comparisons (EX and SV); classifier validation remains open. |
 | [Dex Data](Dex-Data) | Species mapping, sprites, capture semantics -- how TCG cards link to the National Pokedex. |
 | [UI Spec](UI-Spec) | Design tokens, component inventory, layout measurements -- the visual contract the frontend is built against. |
 | [MCP Setup](MCP-Setup) | Connecting an AI assistant to your collection -- OAuth 2.1 "Connect" flow (works with any MCP client), personal access tokens as a fallback, verification, and revocation. |
@@ -59,4 +60,4 @@ These documents live in the repo because they are tightly coupled to the code:
 | `research/SCHEMA.md` | research/ | Data model, variant taxonomy, tier/goal derivation |
 | `README.md` | repo root | Project overview |
 
-_Last updated by GPT-5.6 Terra / Codex on behalf of @cheyras -- 2026-09-22_
+_Last updated by Codex / Ringer on behalf of @cheyras -- 2026-09-22_

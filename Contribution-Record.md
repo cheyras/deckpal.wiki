@@ -225,4 +225,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-09-22 | Codex / Ringer | @cheyras | Completed source-discovery documentation for Todoist task 6hJWCm3QjVGWCJxw: recorded one manually inspected English MEW 151 Caterpie 010/165 normal catalog reference and eBay reverse-holo photo (n=1), with receipt, URLs, hashes and limitations. This is a manual reference pair only: no pixels published, no rights inferred, and classifier/capture/community pipeline work remains open. |
 
+| 2026-09-22 | Codex / Ringer research worker | @cheyras | Partial research session for task 6hJWCj2xqJ7X9vxw: documented all 11 eras with two exploratory manual comparisons total (SV normal/reverse and EX Dark Crobat holo/reverse), six inspected public images, and unresolved e-Card/HGSS candidates. Recorded source URLs, metadata bindings, observation limits, and next controlled-capture requirements. No pixels published, no classifier claim, no task completion claim. |
+
 _Last updated by Codex / Ringer on behalf of @cheyras -- 2026-09-22_
