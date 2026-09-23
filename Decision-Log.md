@@ -20352,7 +20352,6 @@ these changes do not establish production deployment or live payment readiness.
 **What was NOT done:** No Scrydex card scans published. No new image source approved. No allowlist changes and no new accounts or purchases. The three separately approved TCGdex set branding assets (sets/30th/logo.webp, sets/30th/symbol.webp, sets/30th-c/logo.webp) were published and verified as recorded above.
 
 **Root actions needed:** (1) Permission required — confirm or obtain Scrydex written permission for caching 30 Classic WebPs. (2) Implement a bounded 30-card mapping from DeckPal `30th-c` IDs to actual `me55c` image URLs, flowing through the existing provenance choke point; permit `images.scrydex.com` in both `IMAGE_SOURCE_HOSTS` and `originFor`, preserving SSRF checks unchanged. Verify all 60 WebP outputs and confirm in real browser before marking complete. The existing `storage:backfill` mirrors a disk cache and will NOT source this crosswalk on its own. Root already reviewed all four contact-sheet samples; do not ask again.
-
 ## 2026-09-22 — Mixed browser-and-approval legs replay browser results before consent
 
 **Decided by:** DeckPal Todoist implementation worker on behalf of @cheyras
@@ -20362,7 +20361,6 @@ these changes do not establish production deployment or live payment readiness.
 **Safety:** Navigation does not imply consent: each held call keeps its own signed allow/deny verdict, and a denied write remains denied even when browser work on the same leg succeeds. An abort returns no replay message, stops later pending browser calls, and cannot carry an approval into a subsequent request. Leg-budget, approval-preview, UI-chip, decline, and read-versus-write consent behavior are otherwise unchanged.
 
 **Verification:** The production hook uses `approvalReplay.ts` for leg ordering, with entry and post-await abort guards. The focused approval replay suite and the real AI SDK regression coverage exercise mixed allow/deny ordering, exactly-once execution, signatures, pre-abort, and mid-browser abort. The requested `test:decke` and web typecheck commands were executed, along with the independent SDK regression script; this record does not claim a full browser aggregate pass.
-
 
 ## 2026-09-22 — A metered deep refusal is terminal for the turn, not a retry invitation
 
@@ -20399,4 +20397,67 @@ these changes do not establish production deployment or live payment readiness.
 **Why:** Stripe’s customer-scoped charge list includes standalone contributions plus current refund, dispute, capture, and receipt state. The support pointer is now a parameterized SELECT under actor RLS, so an absent row returns null without `ensureRow`. Exact customer ownership/mode checks and actor/kind/customer-generation-bound cursors keep the provider view scoped.
 
 **Boundary and coverage:** B2 retains one middleware-owned pooled connection for each in-flight request; this feature does not release it early or alter global transaction lifecycle. Instead, customer retrieval and charge listing each set `timeout: 4000` and `maxNetworkRetries: 0`, bounding provider work to 8 seconds inside the 30-second watchdog. Responses remain private/no-store and allowlisted, receipts require credential-free HTTPS on exactly `pay.stripe.com`, and coverage states that older replaced/deleted accounts may be missing. The UI resets pagination on each last-request-wins kind selection, supplies native radio keyboard semantics, and identity unmount/cache-clear prevents stale-account rows from returning.
-_Last updated by Codex / Ringer on behalf of @cheyras -- 2026-09-22_
+
+## 2026-09-23 — Split conversational card logging into APPLY and PREVIEW intents
+
+**Decided by:** GPT-5.6 Sol on behalf of @cheyras
+
+**Decision:** Only the conversation route opts into a split contract. Its
+`log_cards` is explicitly APPLY intent and exposes no model-facing `dry_run`;
+the server normalizes `dry_run:false` behind the existing signed approval gate.
+`preview_card_changes` is a read-only alias over the same handler with
+`dry_run:true` forced. The default `buildDataTools` behavior, shared tool
+definition and MCP schema remain preview-first and unchanged.
+
+For deployment-boundary compatibility, the APPLY tool's advertised JSON schema
+still contains no `dry_run`, while its SDK runtime validator also accepts the
+exact legacy signed representation with `dry_run:false`. It rejects
+`dry_run:true` and unrelated keys. Validation preserves the input covered by
+the existing HMAC; normalization happens only inside the already-approved tool
+callbacks, with no signature-format change.
+
+**Safety:** APPLY runs a request-local forced preview before approval issuance.
+Only a successful, non-empty, fully actionable plan may ask; invalid,
+unresolvable, errored and skipped-only plans return evidence without approval or
+mutation. The cache is keyed by tool-call id plus canonical exposed arguments,
+so the SDK's racing callbacks share work without cross-call/user reuse. The HMAC
+continues to bind the SDK's actual exposed input; server normalization neither
+changes signed wire arguments nor creates an unsigned write path. A
+candidate-bearing ambiguous printing row remains approval-eligible solely to
+preserve the existing picker: an edited choice denies the signed original and
+uses the reader-authenticated corrected-batch path.
+
+**Evidence and status:** The pre-fix production baseline is 17/20 overall:
+explicit “Go ahead” dialogs were 10/10, while otherwise identical short prompts
+were 7/10 with three prose-confirmation stalls after `log_cards` previews. That
+baseline cost $0.24692235 and made zero writes. Local mocked tests cover schema,
+normalization, preflight failures/cache isolation, alias read-only behavior, and
+the installed SDK's signed approve/decline/tamper/replay path. This is not a
+post-fix success claim; paid/live verification remains to be run after review
+and deployment.
+
+## 2026-09-23 — Preserve relative quantities in conversational card changes
+
+**Decided by:** GPT-5.6 Terra on behalf of @cheyras
+
+**Decision:** Conversational APPLY and PREVIEW tool metadata must preserve the
+shared `log_cards` quantity distinction: adding N copies uses `delta:+N` and
+removing N uses `delta:-N`; `quantity` is only for an explicit request to set a
+total. In the observed negative control, `quantity:1` incorrectly held an owned
+card at 1, while `delta:1` correctly planned 1→2. Thus “add one” remains
+`delta:1` even when the reader already owns one.
+
+**Scope and status:** This correction changes tool metadata only. The held APPLY
+plan was already correct; approvals, schemas, validators, normalization,
+preflight, cache, and runtime behavior are unchanged. No collection writes were
+made. Live post-fix semantic verification remains pending; the historical
+evidence does not claim every model output is perfect.
+
+## 2026-09-23 — Call first to request collection approval
+
+**Decided by:** GPT-5.6 Luna on behalf of @cheyras
+
+**Decision:** A measured 9/10 signed approvals, with one prose-confirmation miss, suggests a plausible CALL-vs-EXECUTION ambiguity in the APPLY metadata. Correct the metadata only to request approval by calling first. Existing runtime consent remains unchanged: nothing applies until reader approval. Relative quantity controls remain correct: adding N uses `delta:+N`, removing N uses `delta:-N`, and explicit set-total requests use `quantity`.
+
+**Evidence and status:** The observed live result was 9/10 signed approvals, with one residual prose-confirmation miss after `get_card`; the finite sample does not prove causation or universal liveness. This is a metadata-only correction with zero writes. Existing preview descriptor, schemas, normalization, preflight, approval eligibility/HMAC/replay, system prompt, tool routing, API transport and MCP behavior remain unchanged. Live follow-up remains pending.
+_Last updated by GPT-5.6 Luna / Ringer on behalf of @cheyras -- 2026-09-23_

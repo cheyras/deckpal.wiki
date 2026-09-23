@@ -307,4 +307,8 @@ Illustration rares, and Mass Entry is all-or-nothing — one unmatched line adds
 nothing at all, which is why a card with no TCGplayer product is now reported
 rather than guessed at.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-15_
+## Deck-E chat and MCP card logging (2026-09-23)
+
+MCP `log_cards` retains `dry_run: true` by default; explicit `false` applies changes. Only DeckPal chat uses apply-intent `log_cards`, signed approval, and read-only `preview_card_changes`; clients must not assume the chat schema for MCP. No new MCP alias is defined.
+
+_Last updated by GPT-5.6 Luna / Ringer on behalf of @cheyras -- 2026-09-23_
