@@ -227,4 +227,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-09-22 | Codex / Ringer research worker | @cheyras | Partial research session for task 6hJWCj2xqJ7X9vxw: documented all 11 eras with two exploratory manual comparisons total (SV normal/reverse and EX Dark Crobat holo/reverse), six inspected public images, and unresolved e-Card/HGSS candidates. Recorded source URLs, metadata bindings, observation limits, and next controlled-capture requirements. No pixels published, no classifier claim, no task completion claim. |
 
+| 2026-09-22 | Codex / Ringer | @cheyras | Deck-E opening-write benchmark preparation under approved USD2; offline signed-approval/cost/readiness checks passed; live read-only QA preflight found Deck-E permission disabled with 1835 credits and no hold; zero model requests/USD0 spent; empirical stall rate remains unmeasured/task open awaiting QA access. |
+
 _Last updated by Codex / Ringer on behalf of @cheyras -- 2026-09-22_
