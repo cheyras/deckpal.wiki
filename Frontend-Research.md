@@ -618,6 +618,18 @@ const rv = useWindowVirtualizer({
 5. **Sticky filter bar.** [UI Spec](UI-Spec) §4.5 records the filter/chip row as *not* sticky in any
    capture, and window virtualization + `position: sticky` inside the scroll container is a
    classic bug pairing. Keep it non-sticky — which happens to match the reference.
+   **Root cause confirmed, PERF-03 (2026-09-26):** it isn't specific to the virtualizer at all.
+   `apps/web/src/theme.css:315-324` sets `overflow-x: hidden` on `html, body` without setting
+   `overflow-y` — per the CSS Overflow spec, pairing a non-`visible` x with an unset y computes
+   that y as `auto` too, so `<body>` registers as a CSS scroll container even though real page
+   scroll happens on `<html>` (`document.scrollingElement`). Any `position: sticky` element
+   whose nearest scrolling ancestor resolves to `<body>` pins to body's own (always-0)
+   `scrollTop` and never engages — confirmed with real `page.mouse.wheel()` scroll +
+   `getComputedStyle`, not guessed. This almost certainly also defeats `DeckBuilder.tsx`'s
+   `lg:sticky lg:top-[92px]` sidebar and `CardDetail.tsx`'s `nav:sticky nav:top-0` image column,
+   which were built after this caveat was written and apparently didn't catch it either. Fix is
+   `overflow-x: clip` instead of `hidden` on that rule (verify it still stops the sideways-drift
+   issue the rule exists for) — flagged as a follow-up, not fixed in PERF-03 itself.
 6. **`content-visibility: auto` is not a substitute.** **[verified: MDN]** it reached Baseline
    only in **September 2024** and Safari support is partial. Our floor is Safari 16.4
    (March 2023). It is a legitimate *belt-and-braces* addition on the overscan band
@@ -1571,7 +1583,7 @@ point at.
 |---|---|---|
 | Test-hand / sample draw (brief §2) | Nothing. `Array` shuffle + CSS transforms | 7-card fan; a spring library is not warranted |
 | PTCG Live import/export | Nothing. Hand-rolled parser | Line-oriented text format |
-| Virtualized **table** view ([UI Spec](UI-Spec) §3.8 records Table view as **U**) | Same TanStack Virtual row virtualizer + plain `<table>` with `table-layout: fixed` | Don't reach for TanStack Table until we know what columns Table view actually has |
+| Virtualized **table** view — **shipped, PERF-03, 2026-09-26** | `TableView.tsx` was ultimately built (before this line was last true) as a flex-row list, not a literal `<table>` — see its own top comment. Virtualized with the same `useWindowVirtualizer` row-virtualizer pattern as Grid; rows use `role="list"`/`"listitem"` + `aria-setsize`/`aria-posinset` (WAI-ARIA §5.9/§5.11 — the pair for "not all set members are in the DOM"), not `aria-rowcount`/`aria-rowindex`, since a `role="table"`/`"row"`/`"cell"` shape would invent per-cell structure the single-link rows don't have | The plain-`<table>` recommendation below was written speculatively before Table view existed and never got reconciled with the shipped flex-row implementation — corrected here rather than left stale |
 | CSV / PDF export (brief §2) | CSV: hand-rolled. **PDF: server-side** | A client-side PDF lib (`pdf-lib`, `jspdf`) is 100–300 KB gzip. The Pi already has ImageMagick and headless Chromium **[measured]**. Generate PDFs on the backend. |
 | Card scanner (brief §2, optional) | Deferred; lazy route | `@zxing/library` or WASM; must never touch the entry bundle |
 | Toast / popover / modal primitives | Hand-rolled on `<dialog>` + Popover API where baseline allows, else React Aria | [UI Spec](UI-Spec) §3.13 records **no modal was ever captured** — we're designing it. Don't import a 40 KB headless-UI kit for three components. |
@@ -1749,4 +1761,4 @@ cost labels and explicit observed-cost estimate drafting rather than automatic
 billing changes. Live authorization and privacy are enforced by SQL/API, never
 by visibility alone.
 
-_Last updated by Codex on behalf of @cheyras -- 2026-09-15_
+_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-09-26_

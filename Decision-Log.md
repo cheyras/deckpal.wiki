@@ -20460,4 +20460,38 @@ evidence does not claim every model output is perfect.
 **Decision:** A measured 9/10 signed approvals, with one prose-confirmation miss, suggests a plausible CALL-vs-EXECUTION ambiguity in the APPLY metadata. Correct the metadata only to request approval by calling first. Existing runtime consent remains unchanged: nothing applies until reader approval. Relative quantity controls remain correct: adding N uses `delta:+N`, removing N uses `delta:-N`, and explicit set-total requests use `quantity`.
 
 **Evidence and status:** The observed live result was 9/10 signed approvals, with one residual prose-confirmation miss after `get_card`; the finite sample does not prove causation or universal liveness. This is a metadata-only correction with zero writes. Existing preview descriptor, schemas, normalization, preflight, approval eligibility/HMAC/replay, system prompt, tool routing, API transport and MCP behavior remain unchanged. Live follow-up remains pending.
-_Last updated by GPT-5.6 Luna / Ringer on behalf of @cheyras -- 2026-09-23_
+
+## 2026-09-26 — Virtualize ListDetail's Table view (PERF-03)
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `TableView.tsx` now renders through the same `useWindowVirtualizer` row
+virtualizer `GridView.tsx` already uses, instead of `cards.map()` over the whole array — only
+rows near the viewport (plus overscan) are ever mounted. Added `role="list"`/`"listitem"` +
+`aria-setsize`/`aria-posinset` (the ARIA pair for "not all set members are in the DOM") and a
+static column-header legend. `DataTable.tsx` (the shared admin-panel table) was checked and
+isn't the right fix point — it's a different component whose whole contract is
+already-paged-by-the-caller data, so it never faces an unbounded row count.
+
+**Why:** Measured with this repo's `.sim/` scale-profiling fixture (3,200 synthetic list items,
+headless Chromium, CDP TaskDuration + DOM node count, before/after back to back): DOM nodes
+29,077 → 485 and script/render time 3,538 ms → 88 ms at 390×844; 29,077 → 485 and 3,041 ms → 120
+ms at 1440×900. Grid and Binder were unaffected (re-measured, already virtualized / already
+paged).
+
+**Implications:** Sort keeps working with no changes here (`ListDetail.tsx` sorts before handing
+rows to `TableView`). Keyboard Tab/Enter reaches and opens the exact focused row, verified under
+virtualization; Tab past the last mounted row skips ahead rather than revealing more, the same
+already-shipped tradeoff `GridView.tsx` has. "Print checklist" is unaffected — it's a fully
+server-rendered PDF, never the client DOM (checked in `apps/api/src/export/router.ts`). Tried to
+make the new header `position: sticky`; confirmed it silently does nothing, root-caused to
+`theme.css:315-324` (`overflow-x: hidden` on `html, body` with no `overflow-y` set computes
+`overflow-y: auto` too, per the CSS Overflow spec, so `<body>` shadows `<html>` as the nearest
+scroll container for sticky purposes) — this is the exact "classic bug pairing" Frontend-Research
+§B.2 caveat 5 already warned about, now with a concrete cause, and it likely also silently
+defeats `DeckBuilder`'s sticky sidebar and `CardDetail`'s sticky image column. Shipped the header
+non-sticky; the site-wide fix (`overflow-x: clip`) is a flagged follow-up, not part of this
+change. Added `tests/browser/listTableVirtualization.mjs` (`pnpm test:browser:list-table`) as a
+standalone regression check, deliberately not folded into the shared `scripts/test-browser.mjs`
+allowlist while several other PRs are concurrently touching that file.
+_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-09-26_
