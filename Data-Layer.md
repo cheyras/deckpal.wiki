@@ -646,6 +646,19 @@ Cardmarket is likewise daily (`last-modified` above; provider is rate-limited to
 
 ### 4.5 ✅ TCGdex card → TCGplayer product ID: already solved, with measured coverage
 
+> **Update 2026-10-01 ([PR #272](https://github.com/cheyras/deckpal/pull/272)) — "already solved" was
+> only true where TCGdex carries the id.** Cards TCGdex has no `thirdParty.tcgplayer` for (the whole SVP
+> promo set, Jungle, others) stayed unpriced although TCGplayer prices them. A link pass now derives
+> `card_set.tcgplayer_group_id` and `card_variant.(tcgplayer_product_id, tcgplayer_printing)` from TCGCSV
+> on collector number **and** name, runs once per TCGCSV stamp as its own `sync_run` job
+> (`products-tcgcsv`) inside the `prices-tcgcsv` workflow, only fills NULLs, and refuses every
+> ambiguity (stamped/event products, duplicates, special variants). `id_source` `number_match` rows
+> carry confidence 100/85/80 and `name_match` 70 (see `research/SCHEMA.md` §4.6). A catalog refresh
+> resets these columns to TCGdex's values and the next stamp re-derives them. Code:
+> `apps/sync/src/prices/linkMatch.ts`, `linkTcgcsv.ts`; run it by hand with
+> `prices link-tcgcsv [--dry-run]`. Decision: `2026-10-01` "TCGplayer ids TCGdex lacks are now derived
+> from TCGCSV".
+
 The brief calls this "a known hard problem". **It isn't, for this data source** — `cards-database` carries the IDs verbatim. Repo file `data/Scarlet & Violet/151/001.ts`:
 
 ```ts
@@ -1450,4 +1463,4 @@ release-date display, mapped prices, and main-set art; they do not imply that th
 30 Classic art paths or cloud phash scanner gap is solved. The unrelated
 preexisting global drift of 10,532 objects also remains untouched.
 
-_Last updated by art-doc worker (Claude Sonnet 4.6) on behalf of @cheyras — 2026-09-21_
+_Last updated by Claude Sonnet 5.5 on behalf of @cheyras -- 2026-10-01_

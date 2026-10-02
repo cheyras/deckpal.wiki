@@ -20459,39 +20459,3515 @@ evidence does not claim every model output is perfect.
 
 **Decision:** A measured 9/10 signed approvals, with one prose-confirmation miss, suggests a plausible CALL-vs-EXECUTION ambiguity in the APPLY metadata. Correct the metadata only to request approval by calling first. Existing runtime consent remains unchanged: nothing applies until reader approval. Relative quantity controls remain correct: adding N uses `delta:+N`, removing N uses `delta:-N`, and explicit set-total requests use `quantity`.
 
+## 2026-09-23 — Guard against case-insensitive filename collisions in CI
+
+**Decided by:** Claude (Sonnet 5), on behalf of @cheyras
+
+**Decision:** Rename `apps/web/src/components/ui/dataTable.ts` (the pagination
+and sort helpers added in commit 270665b0, PR #188) to `dataTableHelpers.ts`,
+and add `scripts/check-case-collisions.mjs` as a new, early CI step
+(`.github/workflows/ci.yml`) that scans `git ls-files` for (1) tracked paths
+that become identical when lowercased and (2) same-directory source files
+whose basename matches case-insensitively once one resolvable extension is
+stripped.
+
+**Why:** `apps/web/src/components/ui/DataTable.tsx` (the component) and the
+former `dataTable.ts` (the helper) differed only by case and extension.
+`apps/web/src/components/ui.tsx` imports the extensionless `./ui/DataTable`;
+Vite/Rolldown's resolver tries candidate extensions against that path with a
+plain `fs.stat`, and on a standard Mac's case-insensitive (but
+case-preserving) APFS volume, the `.ts` candidate matched `dataTable.ts` — a
+different file — before the `.tsx` candidate was tried. The build failed with
+`"DataTable" is not exported by ".../DataTable.ts"`. CI runs on Linux, which
+is case-sensitive, so it built the same commit clean every time; the bug was
+invisible to CI and only reproduced on a contributor's own machine. A repo-wide
+scan (`git ls-files`, no build needed) found no other such pair after the
+rename.
+
+**Implications:** Every future PR gets a free, near-instant check (runs before
+`pnpm install`, needs nothing but `git ls-files`) that fails loudly on a new
+same-directory case/extension collision or a same-directory
+case-insensitive full-path collision, instead of building clean on Linux CI
+and failing only on a contributor's Mac. `dataTableHelpers.ts` exports the
+same `DATA_TABLE_PAGE_SIZES`, `nextDataTableSort`, `getDataTablePage` and
+`DataTableSort` type; its only consumers (`DataTable.tsx` and
+`__tests__/DataTable.test.ts`) were updated to import from the new path.
+
 **Evidence and status:** The observed live result was 9/10 signed approvals, with one residual prose-confirmation miss after `get_card`; the finite sample does not prove causation or universal liveness. This is a metadata-only correction with zero writes. Existing preview descriptor, schemas, normalization, preflight, approval eligibility/HMAC/replay, system prompt, tool routing, API transport and MCP behavior remain unchanged. Live follow-up remains pending.
 
-## 2026-09-26 — Virtualize ListDetail's Table view (PERF-03)
+## 2026-09-26 — Every gated entry point carries a return path; `next` is validated by one strict parse
 
 **Decided by:** Chey (via Claude)
 
-**Decision:** `TableView.tsx` now renders through the same `useWindowVirtualizer` row
-virtualizer `GridView.tsx` already uses, instead of `cards.map()` over the whole array — only
-rows near the viewport (plus overscan) are ever mounted. Added `role="list"`/`"listitem"` +
-`aria-setsize`/`aria-posinset` (the ARIA pair for "not all set members are in the DOM") and a
-static column-header legend. `DataTable.tsx` (the shared admin-panel table) was checked and
-isn't the right fix point — it's a different component whose whole contract is
-already-paged-by-the-caller data, so it never faces an unbounded row count.
+**Decision:** Fix UXC-06 (sign-in walls lose the user's intent) and SEC-05 (the
+`?next=` open redirect) together, since both live in the same handful of call
+sites.
 
-**Why:** Measured with this repo's `.sim/` scale-profiling fixture (3,200 synthetic list items,
-headless Chromium, CDP TaskDuration + DOM node count, before/after back to back): DOM nodes
-29,077 → 485 and script/render time 3,538 ms → 88 ms at 390×844; 29,077 → 485 and 3,041 ms → 120
-ms at 1440×900. Grid and Binder were unaffected (re-measured, already virtualized / already
-paged).
+- `apps/web/src/lib/landingRoute.ts`'s `isSafeNextPath` (a hand-written
+  blocklist — `startsWith('/')`, not `//`, not `/\`) is replaced by
+  `safeNextPath`, which parses with `new URL(value, origin)` and compares
+  origins — the same algorithm the eventual navigation runs, so the check and
+  the navigation can never disagree. A pre-parse reject-list closes every
+  control and whitespace character (tab, newline, CR, NUL, …) and `\`, which
+  is what let `/\t/evil.example/phish` become `//evil.example/phish` once the
+  WHATWG parser's own tab-stripping ran. It returns the parsed
+  `pathname + search + hash`, never the raw string, and accepts an optional
+  `origin` parameter (defaulting to `window.location.origin`) purely so the
+  bypass-corpus unit tests can run under Node's plain `--test` runner with no
+  DOM. `isSafeNextPath` is now a thin type-guard wrapper over it, so there is
+  exactly one predicate.
+- Every place that used to bounce to `/auth` without a destination now sets
+  `next`: `AuthGuard.tsx`'s redirect for a page that required sign-in,
+  `api.ts`'s `handle401` (a session that expired mid-page), the rail's locked
+  nav rows (`AppShell.tsx`), the header's `SignInChip` and the mobile drawer's
+  "Sign up free", `SignInPrompt.tsx`, and the card sheet's per-variant "Sign in
+  to track" link. `Auth.tsx`'s `goTo()` (the sign-in/sign-up tab toggle) now
+  preserves `next` across the switch, where it used to drop it.
+- The rail's locked rows and the card sheet's "Sign in to track" link were
+  both labelled "Sign in" but linked to `?mode=signup` — the visible tab and
+  the actual destination disagreed. Both now open sign in, with the toggle at
+  the top of `/auth` as the one-tap switch to sign up.
+- The `/auth` heading names the destination when it's one of a short known
+  list (lists, decks, insights, profile) — "Sign in to see your lists" instead
+  of a generic "Welcome back" — the same courtesy `/authorize` already paid
+  for OAuth.
+- Sign-up confirmation and password reset also return to `next`.
+  `signUpBounded`'s `emailRedirectTo` now points at `next` (or `/series`)
+  directly, so confirming the email — which GoTrue treats as a sign-in, minting
+  a session and redirecting here with it — lands on the same page sign-in
+  would have; a dead or already-used link degrades to `AuthGuard`'s own
+  `next`-preserving bounce back to `/auth`, never a silent drop. Password
+  reset carries `next` as `/auth/reset`'s own search param (added a
+  `validateSearch` for it, mirroring `/auth`'s), and its "Password updated"
+  panel's primary action becomes a real navigation to `next` when one is
+  present. Both ride on Supabase's existing redirect allow-list —
+  `uri_allow_list = https://deckpal.app/**` (read via the Management API and
+  logged 2026-08-10) — which already covers an appended query string, so no
+  Supabase setting changed (AGENTS.md B9). If that allow-list is ever narrowed
+  to exact-match URLs instead of a wildcard, both redirects need revisiting;
+  flagging it here rather than guessing at infrastructure I did not touch.
+- `tests/browser/authReturn.mjs` is a new browser-suite check. Every existing
+  check in this suite signs a context in with a `localStorage` shortcut
+  (`admin.mjs`'s `signIn()`), which cannot exercise this fix: the redirect to
+  `next` lives in `Auth.tsx`'s submit handler, which only runs after a real
+  `supabase.auth.signInWithPassword()` call resolves. The new check's fixture
+  server answers `POST /auth/v1/token?grant_type=password` with a fake session
+  shaped from the installed `@supabase/auth-js` 2.116.0 package's own
+  `hasSession`/`_sessionResponsePassword` contract (read from the installed
+  source, not assumed), still with no real account and no network egress
+  (`VITE_SUPABASE_URL` points at the same loopback fixture). It drives the
+  rail's locked "My Lists" row from signed out, at 1440 and 390px, and asserts
+  the row opens the Sign In tab and lands on `/lists` after signing in. Wired
+  into `scripts/test-browser.mjs`; `tests/browser/README.md` documents it.
 
-**Implications:** Sort keeps working with no changes here (`ListDetail.tsx` sorts before handing
-rows to `TableView`). Keyboard Tab/Enter reaches and opens the exact focused row, verified under
-virtualization; Tab past the last mounted row skips ahead rather than revealing more, the same
-already-shipped tradeoff `GridView.tsx` has. "Print checklist" is unaffected — it's a fully
-server-rendered PDF, never the client DOM (checked in `apps/api/src/export/router.ts`). Tried to
-make the new header `position: sticky`; confirmed it silently does nothing, root-caused to
-`theme.css:315-324` (`overflow-x: hidden` on `html, body` with no `overflow-y` set computes
-`overflow-y: auto` too, per the CSS Overflow spec, so `<body>` shadows `<html>` as the nearest
-scroll container for sticky purposes) — this is the exact "classic bug pairing" Frontend-Research
-§B.2 caveat 5 already warned about, now with a concrete cause, and it likely also silently
-defeats `DeckBuilder`'s sticky sidebar and `CardDetail`'s sticky image column. Shipped the header
-non-sticky; the site-wide fix (`overflow-x: clip`) is a flagged follow-up, not part of this
-change. Added `tests/browser/listTableVirtualization.mjs` (`pnpm test:browser:list-table`) as a
-standalone regression check, deliberately not folded into the shared `scripts/test-browser.mjs`
-allowlist while several other PRs are concurrently touching that file.
-_Last updated by Claude Sonnet 5 on behalf of @cheyras -- 2026-09-26_
+**Why:** A visitor who tapped "My Lists" or a deep list link, signed out, was
+shown the create-account form (the pill said "Sign in") and, after signing in,
+was dropped on `/series` regardless of what they were trying to reach —
+UXC-06's own evidence measured this exact path on production. Separately, the
+`next` validator's blocklist and the eventual `window.location.assign(next)`
+navigation used two different parsers, which is exactly the shape of bug a
+blocklist produces: SEC-05 found the gap a tab character opens, and
+`DECISIONS 2026-08-10` had already had to close the same family once for a
+backslash. Fixing the validator without also wiring `next` through the actual
+gated entry points would have left the open-redirect fixed but the UX bug
+(and the audit's now-passing `next` never reaching `/auth` in most real
+requests) exactly where it was.
+
+**Implications:** `safeNextPath`/`isSafeNextPath` is the one place a `next=`
+value may be judged safe; a new gated entry point should call it (or, for a
+value read from the current address bar rather than user input,
+`currentPathAsNext()`) rather than re-deriving a check. Deliberately left out
+of this pass: consolidating the card sheet's repeated "Sign in to track" rows
+into one `SignInPrompt` above the variant table (UXC-06's fuller design
+proposal — a UI consolidation, not a return-path bug, and out of this PR's
+scope), and threading `next` through `/signed-out`'s "Sign back in" link
+(that page serves both a deliberate sign-out and an expired session, and
+carrying a stale destination through a confirmation screen felt like a
+separate design call rather than a mechanical fix). Landing.tsx's sign-in/
+sign-up links are unchanged: a first-time marketing visitor has no specific
+page they were trying to reach, so the existing default (`/series`) is
+already correct there.
+## 2026-09-26 — Collection, list and deck writes go through per-document lanes and always end visibly
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Collection counters, list edits and deck edits stop using one
+`useMutation` per write. They go through `lib/writeLane.ts`: one request in
+flight per document (`collection:<setId>`, `list:<id>`, `deck:<id>`); a write
+still waiting its turn is replaced by a newer write for the same item (the last
+intent wins); and the control shows the pending intent until the item's last
+write settles. Every such write states an absolute target — the counters use
+`PATCH /collection/variants/:id` instead of `…/increment`, and a deck row's ×
+is `PATCH …/cards/:cardId {quantity: 0}` — which is what makes coalescing and
+Retry safe. Outcomes are reported one way (`lib/writes.ts`): a final failure
+rolls back and raises a `Toast` naming what did not save ("Couldn't remove
+Pikachu from “Trade binder”."), adds why only when it is actionable (offline,
+timed out, deleted, a 4xx's own message), and offers Retry when repeating the
+request is harmless. A form that stays open (Edit list, the delete
+confirmations) reports inline through `FormAlert` instead. Deleting a list or a
+deck, and removing a card from a deck, offer Undo through the existing restore
+and absolute-set endpoints. The server's answer to a collection write is folded
+into the cached card and set responses (after cancelling any older read still in
+flight, which would otherwise land last and undo it on screen); the set itself is
+re-read once, two seconds after the taps stop, for the goal-specific have/need
+flags the answer cannot supply, and the grid is no longer dimmed for a
+background read. `Toast` is a new `components/ui` primitive: one at a time, in
+PwaUi's bottom-right stack with the offline banner, errors announced
+assertively.
+
+**Why:** Quality audit QUAL-02: fifteen collection/list/deck mutations failed
+with no message (restore, edit, delete, pin, add card, update deck among them);
+Restore in Recently deleted — the undo for every delete — did nothing visible
+on a 500. QUAL-06: the deck stepper fired unordered requests, and a stale
+answer landing last replaced the whole deck with an older count. UX audit
+UXC-02: the grid counters disabled themselves during a write, so the 2nd and
+3rd tap of a three-copy pull were dropped, and each tap re-downloaded the whole
+set (0.8–6.5 s on production) while dimming the grid. UXC-08: no undo in the UI,
+although the server has one. TanStack Query does not order concurrent
+`mutate()` calls, and its `scope` option serialises without coalescing or
+saying which answer is an item's last word; those three properties are the
+whole fix, so they live in one small module unit-tested on its own
+(`lib/__tests__/writeLane.test.ts`) and in a browser check that injects 500s,
+reordered latency and offline (`tests/browser/writes.mjs`).
+
+**Implications:**
+- Offline is unchanged where it was defined: the service worker still never
+  queues a write, and the collection counters stay disabled offline. Other
+  writes are attempted and fail with "You're offline." — they are no longer
+  held by TanStack's paused-mutation queue and replayed later.
+- A write that has not answered in 20 s is aborted and reported, so one stalled
+  request cannot freeze the document's other writes. Aborting a fetch does not
+  stop the server, though, so when a write got no answer (the deadline, a
+  dropped connection) its outcome is UNKNOWN: the newer write already queued
+  for that item fails with it (reported once, as the item's final word, so
+  Retry targets the latest intent), and nothing more is sent for that item
+  until 75 s after the unanswered one left — longer than the API function's
+  60 s `maxDuration`, so it can no longer land after its replacement. A unit
+  test holds that margin against `vercel.json`. Failures the server answered
+  (a 500), and requests that never left an offline device, fence nothing.
+  After an unanswered failure the surface re-reads what the write touched,
+  at once and again when the window closes, in case the change landed late.
+- Offline, a write is refused when it is asked for, not queued: one waiting
+  behind another would otherwise go out by itself on reconnecting.
+- `applyAnswer` cancels every read of the data a write touched that is in
+  flight when its answer arrives, applies the answer, then asks those reads
+  again, so a slow GET can neither undo the edit on screen nor be lost (an
+  add's list refresh, a first load).
+- The write-feedback toast sits outside every sheet, so the topmost `Sheet`'s
+  Tab loop now runs through it: a keyboard can reach Retry for a save that
+  failed inside a sheet. Only the topmost dialog handles Tab.
+- Writes belong to the account that asked for them. On IDENTITY_CHANGED every
+  lane is cancelled (queue dropped, in-flight request aborted, its answer
+  ignored) and any Retry/Undo toast is dismissed; each write also re-checks the
+  session just before it is sent, because another tab signing in changes
+  storage before this tab hears about it.
+- The set progress bars move when the server confirms (one round trip) rather
+  than instantly from CardDetail's client-side copy of the progress maths,
+  which is removed. Have/Need/Dupes counts and the "Need" filter catch up with
+  the one re-read after the taps stop, so a card no longer vanishes from under
+  the finger logging it.
+- Additive writes — adding N copies from the deck search picker, adding to a
+  static list — get no Retry, and their tile stays disabled while saving.
+- Not done here: an exact Undo for removing a card from a list needs the list
+  item DELETE to return its mutation `batchId` for `POST /mutations/revert`.
+  Scanner and Deck-E batch commits have their own flows and are unchanged.
+- New writes to these documents should use `save()` / `laneFor()` from
+  `lib/writes.ts`, not a bare `useMutation`.
+## 2026-09-26 — Deck-E stands clear of what the reader has to press, and every card and notice says what it will do
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Six findings from the `ux-decks` audit (UXD-02, 03, 04, 07, 08, 15), fixed by extending mechanisms that already existed rather than adding cases.
+
+1. **The mark watch reads the mark he is flown to** (`DeckeHost.tsx`). On a phone `park()` aims at the park box, whose floor `parkFloor.ts` already lifts over an approval card; the 10 Hz watch read only `[data-decke-composer]`, which does not move when a card mounts above it. So the layout was right and the flight never happened. The watch now reads `[data-decke-park]` on a phone and the composer on desktop, which are the two elements `park()` targets.
+2. **The out-of-credits card is registered as the floor** (`DeckeChat.tsx`, `spentRef`). It replaced the composer and took neither of the composer's registrations with it: no floor measurement, so the park box fell back to the old corner at hero size, and no `COMPOSER_LANDMARK`, so desktop found nothing to stand beside and used a viewport fraction that lands on the card. It now carries both. It also becomes the size ruler when no composer has been seen this visit. `composerRuler.ts` keeps the shortest card, so a reader who runs out mid-conversation keeps the composer's size. A reader who opens the panel already spent gets the viewport ceiling, which on a phone is exactly the conversation size and on a 1440×900 desktop is 216 px against the conversation's ~162.
+3. **While a card is up, he is waiting, not working** (`WaitingRow`). The row shows "Waiting for your OK", static, with no ring and no clock. Stop is hidden because "Leave it" is the answer, and the turn clock restarts when the card is answered.
+4. **A dry run reaches the card as its operations.** `buildApprovalPreview` took the chip's first-line summary, which for `save_deck` is `DRY RUN — nothing executed. Would:`. `previewSummary` (`apps/api/src/decke/adapters/aisdk.ts`) keeps every operation line and drops the model-facing preamble and `Re-run with dry_run` instruction. It caps at 12 lines with a counted tail. Any text that is not a dry run keeps the old summary. The card (`DryRunList`, `dryRun.ts`) parses `describeOp`'s fixed grammar into rows with the catalogue's name and art and a green/red change chip. It shows any unrecognised line verbatim, never drops one, and never shows the bare header. The rows scroll in a bounded region, so a twelve-line create cannot push the card's buttons off a phone in a panel that clips.
+5. **A paid deep call names its price** (`deepCost`, `deepCostLine`). The price comes from the wallet's own per-operation prices, mapped exactly as the server's `operationFor` charges them (a test reads that function's source). It is quoted as price + one chat turn, because answering the card sends a continuation request that is metered as a turn before the deep call is charged. Review found the edge: a 75-credit guide is refused at a balance of exactly 75. The balance is a wallet read taken after the card goes up. The wallet is otherwise refetched only when a turn ends, and a leg's `x-decke-credits` header predates any deep call that ran in the same leg. The price line shows no number until that read lands. If the balance is short, the primary action becomes "Top up credits". Like every other top-up, it ends the turn (`chat.close()`) on its way to the wallet, so the held call is settled by the abort instead of being answered with another metered request. There is no number when credits are off, the account is unlimited, or the balance is unknown. The strategy-guide headline now says "write", not "save … I just wrote", and the cost line no longer says "research" under a "no research" line.
+6. **Refusals carry their way forward** (`httpNotice.ts`). A notice part carries an intent (`retry`, `top-up`, `wallet`), and the panel owns the handlers. The chat 429 body gains `held` (`api/chat.mjs`) because a held wallet can have a short balance too. A meter-refused tool row offers Top up or the wallet instead of a "Try again" that walks back into the same refusal.
+7. **On a deck page the first two openers are about that deck** (`openersFor`). The same least-seen rotation applies, and the last chip comes from any other kind. Because the chips now depend on the page, the pick is made on the panel's rising edge instead of on close. Otherwise a pick made on the page it was closed on would follow the reader to the next page. Deck-page sightings are kept in the stored log like every other opener's.
+
+**Why:** Each of these was photographed failing on the real app with the fixture backend: covering "Leave it" at 390 in both engines, covering "Top up credits" at 390 and 1440 in both engines, a consent card with no facts on it, a 75-credit approval with 40 in the wallet, and notices that name an action they do not offer. The placement mechanism was already correct (the park box, `parkFloor`, the composer landmark). Two elements were never registered with it and one trigger read the wrong element, so the fix is registration, not a new rule.
+
+**Implications:**
+- Measured on the real app (Chromium and WebKit, via a pixel diff of the canvas on and off), overlap of his drawn silhouette in px², before → after: "Leave it" 2,880 → 0 (390, both engines); save_deck card 12,546 → 0; deep card 14,352 → 0; "Top up credits" 4,608 → 0 (390) and 4,572 → 0 (1440).
+- `tests/browser/chat.mjs` `checkDeckeStates` asserts the geometry precondition for each state (park box ∩ card actions = ∅ at 390; at 1440 the landmark exists and everything to be read sits in its column), the dry-run rows, the price line, the held-wallet copy, and every notice action. It runs in Chromium and WebKit at 390 and 1440. The browser workflow now installs WebKit.
+- `CardArt.name` is now rendered, by the dry-run rows only.
+- Not done: the reading-a-record exit bar is still not a floor, so on a phone he stands in the corner beside it. The greeting on an out-of-credits empty state still reads as an invitation. That is a copy call for the owner.
+
+## 2026-09-26 — Deck-E hardening: a bounded conversation, a normalised route, a guide write bound to its deck
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Three findings from the 2026-09-26 security audit are closed in
+code. **SEC-04:** `/api/chat` reads at most 256 KB, streamed, and validates the
+conversation with zod before any ledger, credit accounting or model call: at
+most 200 messages of 80 parts, `user`/`assistant` roles only, text and
+`tool-<name>` parts only (so no `file`, `reasoning`, `source-*` or `system`
+message from the browser), and no single part over 60,000 characters (a pasted
+battle log plus words). A request past a size limit is a 413 the reader sees as
+"That's more than I can read in one go"; a wrong shape is a 400. The model is
+shown the reader's current turn whole, approvals included, plus the newest
+prior history that fits 24 messages and 64,000 characters, cut at a message
+boundary and started on a reader message. Every ledger derived from history
+(declines, failing tools, what he already said, the paste, research
+provenance, the charge hash) still reads the whole validated array. The
+browser trims to the same window before sending (`chat/wireWindow.ts`), drops
+a message the server already refused, and tells the reader once per
+conversation when the start of the chat falls out of the window. Replies that
+leave the window still send what the two conversation-wide ledgers need (the
+failing-tool breaker and the already-told record) in a separate `evidence`
+field the server never shows the model: the breaker's STATE compacted into at
+most 4 messages, one per turn depth, each carrying every tool still failing at
+that depth since it last worked — plus the newest lookup records in the
+remaining room, at most 24 messages. So a tool that failed in two turns stays
+switched off however long the chat gets and however many tools are failing
+(found by Astra across three review passes: trimming dropped the evidence, a
+last-24 slice evicted old failures, and one message per failure could still
+cut a tool). A question queued while Deck-E loads is set aside as the current
+turn before the window is applied, so an oversized one still reaches the
+server and comes back as the 413 it is. And because a bounded window can be
+byte-identical across two genuinely new exchanges, the replay-protection key
+(`chatChargeReference`) now includes the browser's `exchangeId` and `seq`; a
+retried leg of the same exchange still collides and is still refused. `route` is
+clipped to 200 characters and each landmark string to 200. **SEC-12:** both
+route allowlists (`isAllowedRoute`, `routeAllowed`) accept a path only if URL
+resolution leaves it unchanged, and refuse `%2e`/`%2f`/`%5c`/`%00` and control
+characters, so `/decks/../profile` no longer reaches `/profile`. **SEC-13:**
+`write_strategy_guide`'s sub-agent holds `deck_strategy` through
+`bindGuideWrite`: a write must resolve to the same deck as the approved `deck`
+argument, and one write is all an approval buys. Reads are unchanged.
+
+**Why:** The charge is flat per request while each of up to twelve steps
+re-bills the whole context, so an unbounded client-built history let any
+`decke.use` account buy large turns on the owner's key (the audit's proof
+carried a 4 MB text part and a PDF `file` URL through the pinned SDK). The
+window is 64,000 characters rather than smaller because the paste channel's
+ordinary shape is "paste, then say yes on the next turn", and the paste must
+still be in the prior window on that turn. The route and guide fixes each turn
+a prompt-text promise into a check in code.
+
+**Implications:** A very long conversation now loses its oldest turns from
+the model's view; the reader is told, and a new chat is the remedy. Declines
+and the other ledgers are unaffected by trimming. `WINDOW_MESSAGES`,
+`WINDOW_PRIOR_CHARS`, `PART_MAX_CHARS` and `EVIDENCE_MAX` are mirrored between
+`apps/api/src/decke/wireBounds.ts` and `apps/web/src/character/host/chat/wireWindow.ts`
+and pinned by `wireBounds.test.ts`; `isNormalPath` is mirrored between
+`tools.ts` and `uiTools.ts` and pinned by `tools.test.ts`. A guide sub-agent
+that fails its one write cannot retry within the same approval. No schema,
+environment variable or deployment change.
+
+## 2026-09-26 — A claimed deletion gets an admission, never a forced edit
+**Decided by:** Chey (via Codex)
+**Decision:** Separate claimed deletion of a list, deck or battle log from other changes in Deck-E's after-turn audit. When Jev detects an unperformed deletion, Deck-E admits that nothing changed; it does not force `edit_list`, `save_deck` or `add_battle_log`, because those tools cannot delete. Collection card removals still use `log_cards`, which can change quantities and raises the signed approval card.
+**Why:** The original action labels grouped deletion with creation and edits. A phantom "your deck is gone" could therefore pin `save_deck` and ask for an unrelated change. The revised 43-item synthetic eval includes unperformed deletion of each object and one completed deck deletion. In one paid Jev pass, it caught 17/17 phantom claims, flagged 0/26 clean turns, identified all 17 kinds correctly, and chose the deletion labels for all three new/relabeled phantom examples. The pass cost $0.00353; it does not establish live accuracy.
+**Implications:** Only collection, non-deletion list, deck and battle-log claims may start a corrective step. Deleted-object claims follow the existing first-person admission. Jev remains off by default, and any slow or uncertain judgment still falls back to the previous guard chain.
+
+
+## 2026-09-26 — A scripted iOS Simulator test kit, permanent under `tools/ios-sim/`
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `tools/ios-sim/` is a reusable kit for testing DeckPal in real Mobile
+Safari on the iOS Simulator: `wir.py` (a from-scratch, Python-3-stdlib-only Safari
+Web Inspector client over the simulator's local `webinspectord_sim` socket --
+`list`/`eval`/`eval @file`), `server.mjs` (a fixture server -- fake signed-in
+session, fake API, built on the existing `tests/browser/support.mjs` +
+`admin.mjs` harness rather than duplicating it), `keyboard_probe.js` +
+`measure_keyboard.py` (on-screen-keyboard layout measurement), and `shot.sh`
+(a `simctl io screenshot` fallback). `pnpm sim:serve` runs the fixture server;
+`pnpm test:ios-sim` runs the kit's own pure tests.
+
+**Why:** On 2026-09-23 an ad hoc investigation session did this same thing by
+hand -- boot, attach, seed a fake session, drive the UI, read layout state --
+and found a real bug (the Bug Report modal's keyboard-scroll issue, reproduced
+again below as this kit's worked example). That session's own record noted no
+scripted recipe existed, so the method had to be reinvented from scratch next
+time. The prototype files that investigation described (a `wir.py`, a keyboard
+probe, a screenshot helper) did not exist on disk when this kit was built --
+the sandbox they were written in did not persist between sessions -- so this
+kit is written fresh from the technical spec that investigation left behind
+(the plist RPC framing, the `Target.sendMessageToTarget` multiplexing, the
+`awaitPromise` unreliability), cross-checked against `pymobiledevice3` and
+`ios-webkit-debug-proxy`'s published implementations of the same protocol, and
+independently verified end-to-end against a real booted simulator (iPhone 16
+Pro, iOS 18.6) rather than assumed correct from the spec alone.
+
+**What it found, verified today:** the Bug Report modal's keyboard bug still
+reproduces on `main` -- tapping its textarea for real raises the keyboard, and
+`document.scrollY` goes from `0` to `137` with the dialog's own title and the
+app header scrolled to negative `y` (off-screen above the fold), while the
+focused field itself stays visible. See `tools/ios-sim/README.md`'s worked
+example for the full probe output. Also verified: the Home Screen (standalone)
+install flow works end-to-end (`window.navigator.standalone === true` reads
+back through `wir.py --app standalone`), and `webinspectord_sim` has an
+undocumented connection-rate limit (a third fresh connection within roughly
+ten seconds gets no reply at all) -- `wir.py` retries through this itself
+rather than surfacing it as "nothing is open."
+
+**A mistake made and corrected during this work:** the simulator MCP tool's
+`text` action was used once by accident while re-verifying the Home Screen
+flow, despite the task's explicit instruction never to use it. Per the
+documented trap, this switches iOS into hardware-keyboard mode and hides the
+on-screen keyboard; the device was rebooted (`simctl shutdown` + `boot`)
+immediately to clear it before any further keyboard verification continued.
+Recorded here, not just fixed silently, because the same trap is now the
+kit's own README's first line under "Traps" -- it should not recur.
+
+**Implications:** `tools/ios-sim/dist/` (the built SPA) is gitignored (caught
+by the existing repo-wide `dist/` rule) and rebuilds are decoupled from
+`--port` (the auth storage key only depends on the `127.0.0.1` host, not the
+port, so one cached build serves any port). The deckpal-simfixture prototype's
+`hdiutil` case-sensitive-volume workaround was dropped entirely -- PR #201
+already fixed the underlying case-insensitive build collision on `main`, and
+building straight from a normal checkout was reverified clean before removing
+the workaround. Fixed alongside this kit (found by an independent a11y pass
+while this PR was in flight): `tests/browser/admin.mjs`'s
+`/api/insights/overview` fixture stub had drifted from the real
+`apps/api/src/routes/insights.ts` response shape (missing `trainer.intoLevel`/
+`toNext`/`fraction`, four fictitious keys -- `collection`, `tcg`, `completion`,
+`value` -- that were never real fields of that endpoint) and
+`/api/insights/value` had no stub at all; both are now pinned to the real
+shape, and a new `checkInsights` browser check (wired into `test:browser`)
+proves `/insights` actually renders on the fixture rather than trusting the
+stub by inspection. Unrelated and pre-existing: `pnpm test:browser`'s
+`checkAdminTables` "ArrowRight must actually scroll overflowing columns"
+assertion fails deterministically in this sandbox's headless Chromium, on a
+clean `origin/main` checkout with none of this PR's changes applied -- not a
+regression introduced here; left for a separate investigation.
+
+## 2026-09-26 — Accessibility pass: 11 WCAG 2.2 AA fixes from the a11y audit
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Implemented A11Y-01 through A11Y-11 from the a11y audit
+(scratchpad audits/a11y.md), on branch fix/accessibility-pass. In order: the
+Card Detail copy-link button now actually copies the canonical card URL and is
+named; a skip link now renders app-wide (was landing-page-only); inactive
+nav-rail icons and FilterControls' sort-chip chevrons moved off tokens that
+measured 2.15:1 and 1.26:1 against their real backgrounds; Set Detail's title
+is wrapped in a real h1 regardless of whether a set has a logo image; the
+mobile nav drawer gained aria-modal, a Tab trap, and initial/return focus;
+Deck-E's chat panel gained aria-expanded on its launcher (see below for what
+was deliberately left alone); the disabled binder-view select became plain
+text; the danger-button fill and text-muted tokens were retuned for contrast;
+the New List/New Deck forms keep Submit enabled and explain an empty-name
+refusal instead of silently disabling it; Auth's sign-in/sign-up tablist
+gained arrow-key navigation and aria-controls/role=tabpanel wiring; and SPA
+route changes are now announced to screen readers via a visually-hidden live
+region.
+
+**Why:** Each is argued in the audit doc; three judgment calls are worth
+recording because they depart from the audit's literal suggested fix:
+
+1. Deck-E's chat panel keeps NO aria-modal, on purpose. DeckeChat.tsx already
+   carries an extensive comment explaining that the header and sidebar are
+   deliberately reachable while the panel is open — a considered rejection of
+   true modality, not an oversight. Adding aria-modal="true" would make the
+   markup lie about that design. What WAS missing (and is now fixed) is
+   aria-expanded on the launcher button. Focus-into-composer (desktop) and
+   focus-return-on-close were already correctly implemented; an initial probe
+   suggesting otherwise turned out to be a fixture gap (the shared admin.mjs
+   fixture defaults state.balance to 0, which renders Deck-E's "Out of
+   credits" notice in place of the composer entirely) rather than a product
+   bug — fixed in this worktree's own .sim/server-a11y.mjs copy, not in the
+   shared fixture.
+
+2. The danger-button fill got a NEW token pair, not a value change to the
+   existing action-danger/action-danger-hover tokens. Those two are also used
+   as a bare foreground/border colour on several dark surfaces (KebabMenu's
+   and BattlesTab's rest-state labels, AgentAccess's hover state); darkening
+   them to fix the flat "remove"/"delete" icon-buttons (3.81:1 → needs 4.5:1)
+   would have dropped an already-passing foreground pairing to 3.67:1. Added
+   action-danger-fill (red-600, reused from the old hover value) and
+   action-danger-fill-hover (red-700, new) instead, and repointed exactly the
+   8 call sites that pair a danger background with white text.
+
+3. FilterControls' inactive sort-chip chevron does not fully clear 3:1.
+   Swapping its token to icon-muted (the nav-rail's fix) only reaches 2.05:1
+   there, because this chevron sits on surface-tertiary rather than
+   surface-primary — a different background than the audit's cited
+   measurement. Moved it to text-secondary instead (3.88:1, a genuine pass),
+   a slightly less "dim" hint than before; flagged rather than silently
+   claiming the audit's literal token swap as a full fix.
+
+**Implications:** text-muted moved from #8b847e to #948d87 (app-wide — every
+existing use gets more contrast, none regresses: 4.75→5.35:1 on
+surface-primary, 4.12→4.64:1 on surface-secondary). New tokens:
+action-danger-fill, action-danger-fill-hover. A small axe-core regression
+gate (tests/browser/a11y.mjs, wired into pnpm test:browser) now runs on 3
+routes at 390px on every CI run — a future button-name/select-name/contrast-
+shaped regression on those routes fails the suite instead of waiting for the
+next manual audit. axe-core is a new devDependency (workspace root). See the
+PR description for axe before/after counts, screenshots, and exact contrast
+ratios.
+
+**Update (same day, post-review):** Astra's independent review (codex review
+--base origin/main) found 3 valid P2 findings, all fixed before merge with
+origin/main's #220: the mobile nav drawer had no in-dialog dismiss control
+(added a labelled "Close navigation" button — `aria-modal="true"` can make
+the header's own toggle unreachable to AT that honors modality); the route
+announcer's text-equality dedup treated a STALE heading — kept mounted by
+TanStack Query's `keepPreviousData` while a new catalog page's data loads —
+as "this navigation is done," so the real heading was never announced once it
+actually arrived (removed the dedup; `aria-live` only fires on a genuine text
+change, so writing unconditionally is safe); and the announcer's 4s fallback
+was checked only inside the `MutationObserver`'s own callback, so a route
+that fails fast with no further DOM mutations never triggered it (replaced
+with an independent `setTimeout`). Full disposition posted on the PR.
+
+**Update 2 (same day, caught by CI, not by review):** The Astra fix above
+introduced a real regression — writing `routeAnnouncer.textContent`
+unconditionally on every call, combined with observing `document.body`'s
+whole subtree (`routeAnnouncer` was a sibling of the React root under
+`body`), meant every write was itself an observed mutation: write → new
+mutation record → callback fires → writes again → forever. `.textContent`
+tears down and recreates its text node on every assignment regardless of
+whether the string changed, so this looped even when the announced text was
+already correct. Effect: the main thread livelocked on an unbounded chain of
+`MutationObserver` microtasks on the FIRST route render of every single page
+load, and never yielded again — reproduced in isolation via
+`tests/browser/upcoming.mjs`'s `checkUpcoming` (`page.goto` completes, then
+every subsequent Playwright call, including a bare `body.innerText()` read,
+times out because the tab is completely unresponsive). This is what broke
+CI's `browser` job twice in a row — not flakiness, as first assumed. Fixed by
+observing the React root (`#root`) instead of `document.body`;
+`routeAnnouncer` is a sibling of it, not a descendant, so writing its text no
+longer feeds back into the observer. Verified by reproducing `checkUpcoming`
+again (clean at both viewports) and re-running the Astra-fix verification
+live (drawer close button and the keepPreviousData announcer case both
+correct, no hang).
+
+
+## 2026-09-26 — App-wide React error boundaries, plus a minimal client-crash beacon
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Fix QUAL-01 (`scratchpad/audits/quality.md`): the app had no
+`ErrorBoundary` anywhere above `<RouterProvider>` and `createRouter()` set no
+`errorComponent`/`defaultErrorComponent`, so an uncaught render exception
+anywhere unmounted the whole app to a blank page with nothing anywhere to
+tell the maintainer it happened. Two boundaries, added in
+`apps/web/src/components/ErrorBoundary.tsx`:
+
+- `RouteErrorFallback` is wired in as `createRouter()`'s single new option,
+  `defaultErrorComponent` (`main.tsx`). `@tanstack/react-router` wraps EVERY
+  matched route (not just the leaf) in its own `CatchBoundary` whenever
+  `errorComponent`/`defaultErrorComponent` is set — with neither set, the
+  wrapper is a no-op `SafeFragment` (confirmed by reading
+  `@tanstack/react-router`'s `Match.js`), which is the bug. Because
+  boundaries nest one per matched route, a leaf route's crash is caught by
+  that route's own boundary before it reaches its parent, so `AppShell`'s
+  header/rail survive untouched. No change to any of the many individual
+  `createRoute()` calls was needed.
+- `RootErrorBoundary` wraps `<RouterProvider>` itself as the last resort for
+  anything outside the router's own reconciliation (a throw from
+  `RootComponent`, `QueryClientProvider`, or a context between them).
+  Deliberately dependency-light — no router hooks, no `BugButton` — since it
+  has to keep working when the thing that broke is the router or a context
+  above it.
+- Both fallbacks recognize `lib/lazyRoute.ts`'s stale-chunk failure message
+  and swap "Retry" for "Reload": `lazyRoute.ts` already retries a failed
+  dynamic import once before an error ever reaches a boundary, so a second
+  failure reaching either fallback means that retry already happened and
+  offering it again would loop.
+- The route-level fallback's "Report this" reuses the existing
+  `BugButton`/`/api/bugs` flow rather than inventing a second reporting UI —
+  `BugButton` gained two props (`initialText`, `trigger`) so the crash
+  message can pre-fill the report. Nothing is auto-sent: the modal still
+  opens for a human to review and click Submit, same as every other report.
+
+**Observability (AGENTS.md B11):** No existing client error-reporting or
+logging endpoint was found (`console.error` only, and only where a component
+happened to add it). A minimal, unauthenticated `POST /client-errors`
+(`apps/api/src/routes/clientErrors.ts`) was added: it truncates route/
+message/stack/buildId and `console.error`s them server-side — no DB row, no
+screenshot, no GitHub issue, no user identity. Reusing `/bugs`' pipeline was
+considered and rejected: that route persists a `bug_report` row and, in
+cloud mode, files a real GitHub issue per call, which is right for a report
+a human chose to send and wrong for an unattended beacon that would
+otherwise open a GitHub issue on every affected page load across every user
+hitting the same bug. Rate-limited at 20/min/IP
+(`rateLimit.ts`'s `clientErrorRateLimit`, on top of the existing
+`preAuthFloodGuard`) purely to bound log volume from a repeating crash loop,
+not because the handler has real cost. The client learns which commit built
+its own bundle via a new `VITE_BUILD_SHA` (`vite.config.ts`, baked from
+Vercel's `VERCEL_GIT_COMMIT_SHA` the same way `VITE_VERCEL_ENV` already is;
+empty outside a Vercel build) — the client-side twin of
+`apps/api/src/decke/build.ts`'s `buildStamp()` — so a report can say which
+build was actually running in the browser, which can legitimately differ
+from whichever build the API happens to be answering from.
+
+**Testing:** `tests/browser/fixture.tsx` gained an `?errorboundary` mode: a
+minimal but REAL `@tanstack/react-router` tree wired exactly like `main.tsx`
+(`defaultErrorComponent` + `RootErrorBoundary`), driven end-to-end by a new
+`tests/browser/errorBoundary.mjs` (wired into `pnpm test:browser`) that
+throws from a route component and asserts the boundary renders, the shell
+(a header outside the routed `Outlet`) survives, Retry re-runs the crashed
+component and recovers once the underlying bug is fixed, and a crash
+outside the router takes the shell down too (the root boundary's strictly
+larger blast radius). Screenshots at 1280px and 390px. Fixing this
+surfaced a latent bug in `tests/browser/support.mjs`'s `serve()`: a bare
+root request (`rel === '/'`) resolves to the dist directory itself, which
+does not start with `dist + path.sep` (a string is never a prefix of
+itself), so it was rejected as "outside the fixture output" — nobody had
+navigated a fixture straight to `/` before. Fixed with an equality
+short-circuit; every actual `..`-escape still fails the `startsWith` check.
+`apps/api/src/routes/clientErrors.ts`'s pure truncation/defaulting logic is
+unit-tested in `apps/api/src/__tests__/clientErrors.test.ts` (added to
+`test:pure`).
+
+**Implications:** Any future route crash is now contained to that route and
+reported automatically; a genuinely unrecoverable crash still shows a calm,
+on-brand screen instead of a blank page. `BugButton`'s new props are
+available to any other future caller that wants a pre-filled report. The
+`/client-errors` beacon is intentionally the smallest thing that satisfies
+B11 — a schema-per-response-validation pass (QUAL-03) and a richer
+maintainer-facing crash dashboard are both explicitly out of scope here.
+
+## 2026-09-26 — Bound crash beacons before the identity-free logging route
+**Decided by:** Chey (via Codex)
+
+**Decision:** Give `POST /client-errors` a 32 KB JSON parser in the per-route
+body-limit block, before the 100 KB default and before its unauthenticated,
+rate-limited handler. Keep the handler before authentication and RLS.
+
+**Why:** The crash beacon sends only route, message, stack and build id. The
+handler logs at most 300, 500, 4,000 and 100 characters respectively; even
+ASCII-escaped at six bytes per character, those fields plus the JSON wrapper
+fit inside 32 KB. Without an earlier parser, the handler returns success but
+logs an empty report because `req.body` is undefined. The limit bounds memory
+spent on a malicious or runaway beacon.
+
+**Implications:** A beacon above 32 KB receives `413 payload_too_large`
+without reaching the logger. The normal browser beacon remains accepted, and
+both the beacon parser and its 20/minute/IP limiter stay ahead of database
+work. New identity-free routes mounted in this area need their own explicit
+body parser before their handler.
+
+## 2026-09-26 — Browser boundaries run as verified parallel shards
+**Decided by:** Chey (via Codex)
+**Decision:** Distribute discovered browser suites by stable names and measured durations across eight GitHub-hosted runners. The first four-shard run showed that cloud feedback alone took 386 seconds, so feedback checks became separate named suites by viewport and lifecycle. Later runs measured cloud admin at 231 seconds, then its controls at 168 seconds; journey, table viewports and access checks are now separate suites. A catalog screenshot failed once while sharing a runner with the heavy 428px cloud feedback suite, so that suite gets a runner to itself. Each shard builds only the app variants its suites exercise and uploads its own evidence. A final job retains the required `browser` check name and verifies all shards succeeded and all 176 current cases ran exactly once, including the offline-banner, write-recovery and error-boundary checks merged from main.
+**Why:** The instrumented single-runner browser job on this PR took 12 minutes 39 seconds; cloud consumed 682.6 seconds, self-host 272.2 seconds, and chat 51.1 seconds while those suites overlapped. Parallel runners shorten the pull-request wait while the case inventory prevents the split from quietly dropping coverage.
+**Implications:** New browser cases must update the checked-in case inventory, and suite-duration weights should be refreshed after material timing changes. A single requested shard still runs all suites. A failed or cancelled shard blocks `browser`; individual shard artifacts preserve debugging evidence. The admin table fixture holds its delayed search long enough to observe loading under runner load and waits past that response before asserting stale data stayed hidden.
+
+## 2026-09-26 — Browser CI job: cache Playwright browsers, run its build+check branches concurrently
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `browser.yml`'s single job was close to timing out (11-13 min against a 15 min
+cap, several open PRs already raising the cap). Two changes, aimed at the two real costs:
+1. Cache `~/.cache/ms-playwright`, keyed on `runner.os` + the pinned Playwright version read
+   from `package.json` at run time. On a cache hit, run `playwright install-deps` (system
+   libraries only) instead of the full `install --with-deps` (which re-downloads the browser
+   binaries every run).
+2. `scripts/test-browser.mjs` ran its three independent build+check branches (self-host,
+   cloud, the rendered-chat fixture) and a standalone typecheck sequentially in a single
+   `for` loop, sharing one process. They do not share mutable state with one another (each
+   builds its own dist into its own scratch dir and drives its own fixture server; only the
+   self-host/cloud admin-fixture state is shared *within* a label, not across labels), so
+   they were only sequential because `support.mjs`'s `run()` used `child_process.spawnSync`
+   for the `vite build`/`tsc` subprocess calls, which blocks Node's single thread for the
+   whole build. Switched `run()` to async `spawn`, and the orchestrator now runs all four
+   branches through a small bounded-concurrency pool (limit 4, matching a GitHub-hosted
+   runner's 4 cores) instead of the sequential loop.
+
+**Why:** Confirmed the three `vite build` invocations are genuinely different builds (distinct
+`VITE_SUPABASE_URL`/base path per self-host vs cloud, a wholly separate Vite config for the
+chat fixture), so there was no redundant "same build twice" to collapse — QUAL-08 already
+flagged this correctly. The actual lever is wall-clock concurrency of otherwise-independent
+work. Verified two concurrent `vite build` invocations against the same `apps/web` root (same
+Rollup/PWA plugin config, different `--outDir` and env) do not collide or corrupt each other's
+output before relying on this for the real fix.
+
+**Implications:**
+- A suite's own try/finally (browser context close, fixture-server close, failure screenshot)
+  is unchanged; only the orchestration around the four branches changed from fail-fast (a
+  failing label stops before the next one starts) to fail-together (every branch runs to
+  completion and every failure is reported in one combined error). No assertion in any test
+  file changed.
+- Follow-up completion below replaces the maintained suite list with module discovery.
+- CI timing before/after and Astra's review are recorded in the PR.
+
+
+## 2026-09-26 — Browser suites register from their own files
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** The browser runner discovers every `tests/browser/*.mjs` module and runs suites
+returned by its optional `browserSuites(context)` export. The existing build and check
+branches live in `core-suites.mjs`; future branches can register from a new file without
+editing the runner. The deployment asset gate also awaits the shared asynchronous process
+helper, including its standalone invocation.
+
+**Why:** Every parallel feature PR that added a browser suite conflicted on the runner's
+maintained list. The first CI run of this PR exposed a missed synchronous call to the process
+helper; it failed before reaching the browser checks.
+
+**Implications:** Suite names must be unique, and each suite must own its temporary build,
+server and browser contexts. The runner checks this registration contract before executing
+the bounded pool. The main-branch write, insights and sign-in-return checks remain in the run. The
+table keyboard-scroll check waits for the observed scroll instead of assuming it completes
+within 120 ms under concurrent CI load.
+The iOS fixture server merged from main also awaits the shared build helper before
+processing its output; otherwise its `--rebuild` path would read a Promise as a string.
+
+
+## 2026-09-26 — Bug-report screenshots stop carrying a public signed URL (SEC-06)
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** The in-app bug reporter (`apps/web/src/components/BugReport.tsx`,
+`apps/api/src/routes/bugs.ts`) now (1) tells the reporter, before Submit, whether
+the description and page path are posted publicly on GitHub, using the API's
+actual `GITHUB_TOKEN` and `GITHUB_REPO` setting exposed as `bugReportsPublic`
+in `/api/public-config` (served with `no-store` so a changed destination cannot
+leave a stale privacy promise); it explains that any screenshot is saved separately,
+never linked in the public issue, and can be excluded with a checkbox;
+(2) never attempts or
+stores a screenshot at all on `/admin`, `/profile` or `/credits` pages, including
+mixed-case and encoded URLs the router accepts,
+(`isSensitiveBugPage`, enforced both client- and server-side); and (3) never
+puts a link to the screenshot's bytes — signed or otherwise — in the public
+GitHub issue body. `formatIssueBody` now takes `screenshotSaved: boolean`
+instead of a URL. The reported page path is stripped of its query string and
+fragment before it is stored or published, and the screenshot's content type
+is sniffed from its bytes (`decodeScreenshot`, using the same
+`sniffContentType` the avatar upload path already used) rather than trusted
+from its declared data-URL prefix.
+
+**Why:** The security audit (`audits/security.md` SEC-06) found that a bug
+report filed from any page posted the reporter's username, avatar and
+whatever else was on screen to the public repo, with no disclosure that it
+would be public at all — and that a report filed from `/admin/users` or
+`/admin/users/:id` published **another signed-in user's email address**,
+since the bug button sits in the top nav on every page and the screenshot
+captured whatever was rendered underneath it. Separately, a saved screenshot
+got a Supabase Storage signed URL with a **one-year expiry**, embedded
+directly in the public issue body — readable by anyone who found the issue,
+for that whole year, no sign-in required. Issue #75's body was the confirming
+example (`iat`/`exp` in the signed token's own payload showed a 365-day
+window). A read-only audit of all 49 `in-app-report` issues (`gh issue list
+--repo cheyras/deckpal --state all --label in-app-report`) found **38** with
+a still-live signed screenshot URL, expiring between 2027-08-09 and
+2027-09-11 — none have expired yet, so every one of them is exposed right
+now. Two (#24, #33) are still open; the other 36 are closed but no less
+public. Full list with per-issue report IDs and expiry dates is in the PR
+description; no issue body or Storage object was edited as part of this
+change, per instruction.
+
+**The owner-accessible-location choice.** The audit offered two shapes for
+"don't put a long-lived signed URL in a public issue": (a) a link to an
+owner-accessible location (the `bug_report` row, or an admin viewer), or (b) a
+short-lived signed URL embedded in the issue. (b) does not actually work for
+this use case: the issue is created once, synchronously, at report time, and
+triage is asynchronous — a URL short-lived enough to be safe in a *public*
+issue would very often have expired before the owner opens the issue. (a) was
+chosen, in its simplest form: the public issue states only that a screenshot
+was saved privately (never a URL, of any lifetime), and the owner reaches the
+bytes through Supabase Storage directly or the private `bug_report` row, by
+Report-ID — both of which the project owner already has standing access to.
+A bespoke authenticated admin viewer page (a new API route plus a new
+`admin_api` SQL dispatch case, per `apps/api/src/admin/access.ts`) was
+considered and rejected as disproportionate to an S-effort fix: it would add a
+new permission surface for a low-stakes internal utility the owner can
+already reach through infrastructure they operate. The AI triage workflow
+(`.github/workflows/issue-triage.yml`, `scripts/triage-issue.sh`) only ever
+reads the issue's text body, never the screenshot, so removing the link from
+the body changes nothing about its behavior.
+
+**Implications:** No screenshot URL of any kind will appear in a future
+public issue. The 38 pre-existing exposures are **not fixed by this change**
+— they are pre-existing public issue bodies, and per this task's instructions
+no issue body or Storage object was edited. The recommendation (rotating or
+revoking the 38 signed URLs, or editing the issue bodies to remove them) is
+in the PR description for the maintainer to act on directly. New tests:
+`apps/api/src/__tests__/bugs.test.ts` covers `isSensitiveBugPage`,
+`sanitizePagePath`, and `decodeScreenshot` (including a PNG-declared data URL
+that actually contains HTML bytes, which must 400). A browser test
+(`tests/browser/bugReport.mjs`) verifies the disclosure copy, the
+include/exclude checkbox, and the sensitive-page skip at 390 and 1440px.
+
+## 2026-09-26 — Cache the public catalog API for anonymous requests (PERF-02)
+
+**Decided by:** Claude (Sonnet 5), on behalf of @cheyras
+
+**Decision:** `GET /series`, `GET /series/:seriesSlug`, `GET /sets/:setId`, and
+`GET /cards/:cardId` now call a new `catalogOrUserCache(res, userId, seconds)`
+helper (`apps/api/src/http.ts`) instead of calling `userCache()`
+unconditionally. When `optionalUserId(req)` resolves to `null` — a genuinely
+anonymous caller, per identity.ts's settled-"nobody" contract, not merely "we
+don't know yet" — the response gets `catalogCache()`'s `public, max-age=300,
+stale-while-revalidate=600` plus `Vary: Authorization`; any other caller keeps
+the existing private, per-caller response, byte-for-byte unchanged.
+`search.ts`'s existing unconditional `catalogCache()` call is untouched: it has
+no personalization branch at all, so varying its cache by `Authorization` would
+only fragment it for nothing.
+
+**Why:** `http.ts`'s own header comment already documented the intended split
+("pure-catalog responses... get a short shared-cache TTL... anything that mixes
+in the user's collection is private") and `search.ts` already followed it, but
+`series.ts`, `sets.ts`, and `cards.ts` called `userCache()` unconditionally,
+including on the exact `userId === null` branch each route already computes for
+its own response shape. Measured live against production with no auth header
+(3x each, repeated): every one of the three returned
+`cache-control: private, no-cache, must-revalidate` and `x-vercel-cache: MISS`
+on every call — a public, user-independent response paying a full Postgres
+round trip and Vercel invocation on every anonymous request to `/series`, a set
+page, or a card page. `Vary: Authorization` is required, not decorative: the
+web client (`apps/web/src/lib/api.ts`'s `authHeaders()`) attaches an
+`Authorization` header only when signed in and reads the identical URL either
+way, so without `Vary` a shared cache could hand a signed-in visitor the
+anonymous body straight from cache instead of ever reaching the handler that
+computes their ownership — the opposite failure from leaking a private response
+into a shared cache, but still a correctness bug. Confirmed empirically (not
+just from the Vercel docs) that Vercel's CDN already honors this shape of
+header with no `s-maxage` needed: `search.ts`'s pre-existing
+`catalogCache(res, 120)` reproducibly served `x-vercel-cache: HIT` on a second
+request within its TTL, both before and after this change.
+
+**Implications:** 300s, layered under `catalogCache()`'s existing 600s
+`stale-while-revalidate`, bounds worst-case staleness at roughly 15 minutes on
+top of `price-refresh.yml`'s own up-to-15-minute poll lag (real price changes
+land ~once/day, at ~20:05 UTC) — matching the order of magnitude of
+`search.ts`'s already-proven 120s TTL on a response that also embeds prices.
+Measured MISS→HIT deltas on `search.ts` (same helper, same CDN, three fresh
+queries): TTFB dropped from a 288–519 ms MISS to a 166–237 ms HIT on identical
+requests — the same reduction this change earns for `series`/`sets`/`cards` once
+their caches warm, on top of removing the Postgres round trip and function
+invocation entirely for the ~5-minute window a HIT covers. As a side effect,
+the service worker's existing `NetworkFirst` route for anonymous catalog GETs
+(`apps/web/src/sw.ts`) can now actually populate its offline cache for these
+three routes: its `jsonOnlyGuard` refuses to persist any response whose
+`Cache-Control` contains `private`, which is exactly what these three
+unconditionally sent before this fix — so the intended offline last-good
+fallback for `/series`, set pages, and card pages was silently inert for
+anonymous visitors until now.
+
+`cards.ts`'s `/legality` and `/prices` sub-routes are untouched: neither calls
+`optionalUserId` at all, so there is no anonymous/authenticated branch to
+select on for either — making those cacheable too is a smaller, separate
+change, not folded in here to keep this one reviewable. A pre-existing,
+harmless duplicate `userCache(res)` call in `series.ts`'s detail route (the
+header was set twice, back to back, immediately before the response — dead but
+not incorrect) was removed as part of this edit; behavior is unchanged.
+
+Tests: `apps/api/src/__tests__/catalog-cache.test.ts` (new; added to
+`test:pure`, which CI runs) — pure unit tests of `catalogOrUserCache()` in
+isolation, plus the real `series`/`sets`/`cards` route handlers driven against
+a mocked RLS query client (no database, no network — the same pattern
+`upcoming-route.test.ts` established) asserting the header split for anonymous
+vs. authenticated callers on all four endpoints, and a source guard confirming
+all three route files actually call the shared helper rather than a bare
+`userCache()`.
+
+**Follow-up (same PR, after Astra's adversarial review):** Astra flagged that
+`index.ts`'s optional CORS middleware (`API_CORS_ORIGINS`, off by default —
+"CORS is off by default: the SPA is served same-origin by this very server")
+reflects the request's `Origin` into `Access-Control-Allow-Origin` with no
+corresponding `Vary: Origin` — pre-existing, and already latent for
+`search.ts`'s cache, but this PR was about to make it materially worse by
+adding two more shared-cacheable routes. A cache that ignored `Origin` could
+serve one allowed origin's `Access-Control-Allow-Origin` value to a different
+allowed origin (or none, if a same-origin request warmed the entry first),
+and the browser on the receiving end rejects an otherwise-valid response.
+Fixed at the source: the CORS middleware now calls `res.append('Vary',
+'Origin')` on every request it's mounted for (not only a matched one — a
+cache needs to know Origin is a factor at all, regardless of this request's
+outcome), and `catalogOrUserCache` now uses `res.append('Vary',
+'Authorization')` instead of `res.setHeader(...)`, so the two compose
+(`Vary: Origin, Authorization`) instead of the second silently discarding the
+first regardless of which one runs first. Added a test asserting exactly that
+composition. `test:pure` now 401/401 (up from 400 — one new test), plus a
+pre-existing minimal `Response` double in `upcoming-route.test.ts` needed an
+`append()` no-op added alongside its `setHeader()` no-op to keep working
+against the changed helper.
+
+## 2026-09-26 — Charge import fixes by measured cost and keep the assistant optional
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** Import fixes remain available when Deck-E's character is hidden; the review panel uses his visual style without the character art. A known gameplay identity favors a printing the reader owns, even when it is rarer; otherwise the closest collector number in the pasted line wins before ordinary legal and rarity preferences. An import fix uses one daily Deck-E turn and, when paid credits are enabled, its provider-reported AI cost as a fraction of a credit. Fractions accumulate until the existing wallet ledger debits a whole credit.
+
+**Why:** Hiding the character is a presentation preference, not a request to lose useful repair tools. An owned card saves a swap; the pasted number is the best clue when ownership is absent. A flat one-credit fee overprices a short repair, while a free call hides real AI use.
+
+**Implications:** Migration 077 adds an account-scoped fractional accumulator, ledger-backed hold and settlement record. The import route records the model call in the existing Deck-E usage tables. It commits admission and releases the request connection before calling the provider; settlement uses one later checkout from the same shared pool, even after a browser disconnect. Paid-wallet admission debits one credit through the shared ledger lock and honors wallet holds. The browser still requires review and a second exact import check before creating a deck. A short fix was estimated at about $0.002, or about 0.2 credit under the default $0.01-per-credit policy; the actual charge follows the provider report.
+
+
+## 2026-09-26 — Corrective approval cards sign apply intent
+**Decided by:** Chey (via Codex)
+**Decision:** A corrective `edit_list`, `save_deck` or `add_battle_log` call uses a correction-only schema whose `dry_run` defaults to `false` and rejects `true`. The parsed `false` is part of the SDK's signed approval input. The ordinary tool schemas retain their safe `dry_run: true` defaults.
+**Why:** Astra found that forcing a tool name alone could produce only a dry run: those three tools default to preview, so the one-step correction would stop without a card. A real-SDK test for each tool now proves that an omitted `dry_run` becomes a signed apply request, raises the card with zero writes, and applies only after signed approval is replayed under the ordinary tool set.
+**Implications:** Corrective tool choice can no longer silently become a preview because the model omitted `dry_run`. Invalid or declined calls still fail closed, and the existing approval gate remains the only route to a write.
+
+## 2026-09-26 — Deck builder data: revert always versions, imports check first, Deck-E writes refresh the page, the legal filter runs in SQL
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Four fixes from the ux-decks audit (UXD-05, 06, 01, 13), plus the deck page's Export PDF button.
+
+- **A revert always creates a new version.** `restoreSnapshot` (`apps/api/src/deck/versions.ts`) calls `recordDeckChange(..., { forceBump: true })`. This is the one exception to the auto-bump rule of 2026-07-30. Card edits to an unplayed version still amend it in place.
+- **Import checks before it creates.** `POST /decks/import` accepts `dryRun: true`, which resolves the list and writes nothing, and it now returns `unresolvedLines` (verbatim) and `totalCards`. The web dialog runs the check first. A clean list imports at once. Otherwise every unmatched line is listed with an Edit button that selects it in the pasted text, and the reader fixes the list or imports "without it/them".
+- **Deck-E writes invalidate page data.** `chat/writeRefresh.ts` maps every tool that can ask approval to the query roots it leaves stale. `useDeckeChat` invalidates them when that tool's chip finishes (`ok`, `partial` or `error`; never `declined`). A test fails when a write tool has no entry or an entry names a root no query uses.
+- **The add-cards "legal only" filter runs on the server.** `GET /search?legal=<format>` applies `formatPoolSql`: the validator's pool rule, built from formats.json and the reprint oracle's fingerprint query. The response echoes the rule sentence (`poolRule`, which the validator now uses too). The modal lost its hard-coded `MARK_POOL`, shows "Showing N of M" and pages with "Show N more".
+- **Export PDF downloads the PDF.** It was a plain link to a Bearer-only route, so every signed-in user got a raw 401 (a public GET of the route answers 401). It now goes through `api.downloadPdf`: fetch with the session's header, save the blob through a temporary `<a download>`, never `window.open`, which iOS Safari blocks after an await. PR #214 adds the same helper for set and list checklists.
+
+**Why:** The amend-in-place revert erased the only copy of an unplayed working list, and the confirm dialog said "nothing is lost". The 2026-07-30 rationale (stepper calls shouldn't spray versions) doesn't apply to one deliberate action, and the 2026-08-10 entry that confirmed the amend as "documented semantics" had missed that it destroyed data. Reproduced on real Postgres against origin/main: v2 held "2x Pikachu, 2x Zamazenta", and after "Reverted to v1" no version held Zamazenta. The import dialog promised unresolved lines were "reported, never dropped", then navigated to a deck that silently lacked them. After Deck-E's "Done", the deck page kept the old list for up to five minutes (`staleTime`), and its absolute-quantity steppers could write that old list back. The legal filter's root cause was a paging bug, not a regulation-mark data mismatch: it ran in the browser over the first 30 name-sorted results. The live catalog has 243 Pikachu, none of the first 30 carries H/I/J, and 50 do.
+
+**Implications:** Repeated reverts now add a version each time, which is the intended trade. Production lists could already have been lost this way from 2026-07-30 until this ships. The database no longer holds them; only a backup or point-in-time restore from before the revert does. Candidates are `deck_version` rows whose note matches `^Reverted to v[0-9]+$` and whose `updated_at` is well after `created_at` (a revert that bumped inserted its row, so its two timestamps match). Deck-E-driven cases are recorded exactly in `decke_turn.tools`: a `deck_history` summary containing "amended v… in place". The legal filter answers the pool question (NOT_IN_FORMAT) only. Expanded bans and GLC's rule-box, ACE SPEC and Classic Collection rules stay with the legality panel. A card with no stored fingerprint qualifies for the filter only by its own mark or set. `POST /decks/import` and `GET /search` gained optional parameters; existing callers are unaffected. A new disposable-Postgres child (`apps/api/src/__integration__/decks.mjs`) proves the revert and checks that the filter matches `validateDeck` card for card.
+
+## 2026-09-26 — Deck-E suggests catalogue-verified fixes during deck import
+**Decided by:** Chey (via Codex)
+**Decision:** The import dialog can ask Deck-E to suggest replacements for lines the normal importer could not match. The server offers only real catalogue candidates, accepts model-selected keys only, and re-resolves every replacement to the chosen card. The reader can undo each suggestion; confirmed text is checked again before a deck is created. Common legacy and handwritten decklist forms are parsed directly, without a model call. The fix request uses one daily Deck-E turn and no credits.
+**Why:** An import should never silently lose cards, and editing every unmatched line by hand requires knowing set codes. A model is useful for ambiguous names but cannot be trusted to invent a card or choose a printing without verification.
+**Implications:** The route requires `decke.use`, the dedicated Deck-E Gateway key, and daily accounting. It writes no deck; Confirm remains the reader's write action. Uncertain suggestions abstain and leave the existing Edit/skip flow. The product preferences for hidden Deck-E and owned versus regular printings remain subject to Chey's review.
+
+## 2026-09-26 — Decouple Supabase API keys from the leaked JWT secret
+**Decided by:** Chey (via Codex)
+
+**Decision:** Keep the existing DeckPal environment variable names during the cutover, but accept Supabase publishable and secret API keys in them. Send opaque `sb_` keys only as `apikey`; retain the legacy `Authorization` header only for JWT-format keys. Sign billing-history cursors with the Stripe secret instead of the Supabase JWT secret.
+
+**Why:** The legacy service-role key and JWT secret leaked. New API keys are not JWTs, and sending them as Bearer tokens breaks Storage and manifest requests. A cursor secret tied to the compromised JWT secret would keep the API dependent on that secret after rotation.
+
+**Implications:** Deploying this code prepares the migration but does not close the incident. The operator must set and verify new keys, rotate signing to an asymmetric key, remove `SUPABASE_JWT_SECRET` from Vercel, deactivate legacy API keys, and revoke the legacy JWT secret. Existing billing-history cursors may need one page refresh after deployment.
+
+## 2026-09-26 — Disclosure: every user's collection was readable with the anon key, from migration 020 until 072
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Treat `collection_dupe_predicate` as a data disclosure, not a
+cleanup. Migration 072 drops the view, makes every remaining view
+`security_invoker`, and closes two neighbouring holes of the same kind found by
+the same audit (SEC-02 and SEC-10). The fastest mitigation, one
+`DROP VIEW IF EXISTS public.collection_dupe_predicate;` in the Supabase SQL
+editor, goes first, before the PR is merged, because the leak is live until
+something removes the view.
+
+**What leaked, to whom, since when.**
+- *What:* for every account that owned a card, one row per card: `user_id`,
+  `card_id`, and whether they owned two or more copies. No quantities beyond
+  that, no variants, no emails. `user_id` joins to the world-readable
+  `user_profile`, so a row maps to a display name and avatar.
+- *To whom:* anyone holding the anon key. That key is public by design (the
+  SPA bundle and `GET /api/public-config`), so in practice: anyone on the
+  internet who looked at `/rest/v1/collection_dupe_predicate`.
+- *Since when:* migration 020 (commit `3f4bb1fc`, 2026-08-09) recreated the
+  view as a plain, owner-rights view over `collection_item`, and 021 put the
+  project on Supabase with RLS and PostgREST in the same commit. The exposure
+  starts when 020/021 were applied to production:
+  `SELECT applied_at FROM schema_migrations WHERE version = '020_multi_user_uuid'`.
+  It ends when the view is dropped.
+- *Measured:* a count-only `HEAD` with the anon key, which returns a row count
+  and never rows, on 2026-09-26 at 19:06 UTC: `collection_item` answered
+  `*/0` (RLS working), `collection_dupe_predicate` answered `206` with
+  `content-range: 0-999/1549`. That is 1,549 (user, card) rows across the 10
+  accounts `user_profile` counted at the same moment.
+- *Not known:* whether anyone read it. The Supabase API logs are the only
+  record: Logs Explorer, the API/edge logs, filtered on a path containing
+  `collection_dupe_predicate`, over the longest retention the plan keeps. A
+  window shorter than the exposure can show that someone read it, never that
+  nobody did.
+
+**Why it happened.** A Postgres view runs with its owner's rights unless it
+says `security_invoker = true`. The owner is the migration role, which owns
+`collection_item` and is never subject to its RLS, and Supabase's default
+privileges granted SELECT on the new view to `anon`. The view dated from the
+single-user schema (009), where that did not matter. Nothing read it, and
+ARCHITECTURE.md stated the opposite of the truth ("reads through the RLS'd
+`collection_item` table and works correctly"), so it went unexamined for seven
+weeks.
+
+**The same question, answered badly twice more** (what can a user do directly
+over PostgREST, around the API):
+- **SEC-02.** `user_profile`'s own-row UPDATE policy had no column list, so a
+  user could point their `avatar_path` at another user's object key and call
+  `DELETE /api/avatar`, which deletes whatever the caller's row names with the
+  service key. Fixed in the database: a partial unique index (a key belongs to
+  one profile), and `authenticated` may write only the four avatar columns the
+  API writes. The API needs no change, and the same grants stop a user
+  rewriting their public stats or display name.
+- **SEC-10.** A user could PATCH `api_token.revoked_at` back to NULL, undoing
+  an administrator's revoke; a trigger now makes revocation final and a token's
+  identity columns immutable for every writer. The independent review found
+  the same result reachable by deleting the revoked row and inserting its hash
+  again, so client roles also lose DELETE on `api_token` (nothing in the app
+  deletes a token as the user; account deletion still cascades as the owner).
+  And `deck_card`, `deck_version`,
+  `battle_log` and `binder_placement` referenced their parent by id alone, and a
+  foreign-key check ignores RLS, so a user who knew another user's deck or list
+  item id could plant rows under it that the owner could neither see nor get
+  past. They now reference `(id, user_id)`, the shape `list_item` has had since
+  020. `binder_placement` was not in the audit; the new reach suite's
+  enumeration found it.
+
+**Why one migration, and not `@supabase-only`.** The runner skips
+`@supabase-only` files when `SUPABASE_MODE` is unset and says only `SKIPPED`,
+which is easy to read past on a production run. 072 is plain SQL plus
+`pg_roles`-guarded grants (the 064/068 shape), so it applies everywhere and
+cannot be passed over. It opens with a preflight that refuses, changing
+nothing, if any row already violates the new constraints: such a row can only
+come from someone using SEC-02 or SEC-10, so it is evidence to keep rather than
+something a migration should clean away.
+
+**How this class stays closed.**
+- `packages/db/src/__tests__/migrationLint.test.ts` (CI, pure): any view created
+  from 072 on must say `security_invoker = true`, no materialized views in
+  `public`, and replaying every migration must leave no owner-rights view.
+- `apps/api/src/__integration__/reach.mjs` (the disposable-cluster database
+  job, B7): applies every migration with the real runner under Supabase's
+  default grants, seeds one row for a user in every per-user table a client
+  role can read (and fails if a new table is missing from the seed), then
+  asserts that `anon` and a second user reach none of those rows in any table
+  or view. A canary definer view proves the enumeration catches the SEC-01
+  shape. It also runs the SEC-02/SEC-10 negative cases and the API's own
+  avatar and token statements, and applies the whole chain on plain Postgres to
+  prove 072 is safe for self-host.
+
+**Implications:**
+- A new view must be created `WITH (security_invoker = true)`; a
+  `CREATE OR REPLACE VIEW` without the option silently resets it, and the lint
+  catches that too.
+- A new per-user table that a client role can read must get a row in
+  `apps/api/src/__integration__/reach-fixture.sql`, or the database job fails.
+- A new write the API makes to `user_profile` as the user needs its column
+  added to 072's grant, in a new migration.
+- Left as they are, deliberately: `mutation_event`, `collection_event` and
+  `mutation_batch` also reference a parent by id alone, but no unique key there
+  can be squatted and every reader filters on the caller's own rows, so a
+  planted row can only point, not block. Price partitions have no RLS (catalog
+  data, and PostgREST does not expose partitions).
+
+## 2026-09-26 — Dock Deck-E beside unmatched decklist lines
+**Decided by:** Chey (via Claude)
+**Decision:** Keep one unmatched-lines group throughout deck import. Deck-E offers help from a small dock at that group's edge; his suggestions replace the original text within each affected row, with the original struck through, a reason and Undo. Unfixed rows retain Edit. When the character is hidden, a quiet header action offers the same fix request. The primary action says "Import without them" while lines remain unresolved and "Import deck" when all are fixed.
+**Why:** Chey found the separate review card and prominent Ask Deck-E button detached from the lines needing attention. Keeping the offer and each result beside its source makes the change easier to scan and judge.
+**Implications:** A partial set of accepted fixes is dry-run checked before the explicit skip action imports it. If that check finds any newly unmatched line, the dialog shows it instead of skipping it without consent. The Deck-E request remains read-only; Undo, manual Edit, entitlement and hidden-character behavior remain available.
+
+## 2026-09-26 — Every page is its own chunk; first paint carries only the shell (PERF-01)
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `main.tsx` registers every product page with `lazyRoute()` instead
+of importing it statically, and the two features `RootComponent` mounts on every
+page load only for whoever can see them: Deck-E's host for an entitled account
+(fetched alongside the first page on a device that has had him before), the
+support prompt and its Stripe UI for a signed-in cloud visitor, at idle.
+`lazyRoute` grows a `preload()` the router awaits (so a navigation never flashes
+a fallback), renders a loaded page directly, and now recovers a missing chunk
+with one reload in any production build, not only under a service worker. The
+auth pages stay static. React's first commit waits for `router.load()`, so the
+inline boot card stays up until the first page can paint. `lib/billing.ts`
+imports `@stripe/stripe-js/pure`. A new build gate,
+`scripts/check-critical-path.mjs`, fails the build when the scripts
+`index.html` loads before first paint exceed 230 kB gzipped.
+
+**Why:** Measured from real builds (cloud mode, Vite's figures), the entry chunk
+was 1,042.7 kB raw / 296.0 kB gzip and, with `app-lib`, every visitor parsed
+376 kB gzip of JavaScript before the first card — the admin panel, the scanner,
+Stripe's checkout UI and Deck-E's 50 kB chat host among it. Now the entry is
+350.8 kB / 107.8 kB gzip and the whole critical path is 207 kB gzip across six
+files; a catalog page adds its own chunk (series 2.8–4.3 kB, card 10.8 kB, set
+35.9 kB gzip, landing 12.8 kB). Lighthouse mobile, simulated throttling, median
+of 3 against a local production build over HTTP/2 with production's own catalog
+responses replayed from disk, before and after back to back under the shared
+heavy-work lock (load average 3.6 at start, 6.2 at end): landing LCP 5.6 → 3.1 s,
+series 3.5 → 2.9 s, set 6.8 → 3.7 s (bimodal in both builds: one run in three
+lands near 7 s), card 6.2 → 4.0 s; TTI 5.6–6.8 → 2.9–3.7 s; TBT 28–44 → 0 ms;
+bytes transferred per load down 350 kB. A third of that transfer was not the
+bundle at all: `@stripe/stripe-js`'s main entry injects Stripe.js as a side
+effect of being IMPORTED, and `lib/billing.ts` sits in `app-lib`, which every
+page evaluates — so every visitor to every page fetched ~250 kB of Stripe.js and
+opened its `m.stripe.network` fraud frame, while the file's own comment said it
+loaded lazily.
+
+Three findings shaped the details:
+
+- **The first-paint hold.** Without it React commits the shell while the page's
+  chunk is in flight, replacing the boot card with a half-empty page. Held, the
+  card stays up, and the watchdog, which reads `#boot` as unpainted, now covers a
+  page chunk that never arrives.
+- **A latent access race.** Starting the router's load before first render made
+  every gated page (`/admin`, `/scan`, `/devtools`) fail "Cannot verify account
+  access" on a direct load: an in-flight `getAccess()` superseded by auth's
+  INITIAL_SESSION reset returned the blank, unready snapshot. It now answers for
+  the current generation. It was reachable before; only timing hid it.
+- **Navigation.** A set tapped the instant its series page appeared took 1.3 s
+  longer than before while likely-next pages waited for `load`; each page now
+  warms its likely next page as soon as it renders. Throttled (150 ms RTT,
+  1.6 Mbps, 4x CPU), HTTP/2, median of 5: instant tap 833 → 1,212 ms, a tap one
+  second in 789 → 710 ms, a warm tap 251 → 254 ms. The Deck-E launcher: 2,279 →
+  1,934 ms on a device that has had him, 2,279 → 2,580 ms on the first visit from
+  a new device, which is the one round trip the hint cannot know about.
+
+**Rejected:** keeping the catalog pages in the entry (every catalog visitor would
+still parse the other catalog pages); an inline script that modulepreloads the
+current URL's chunk (a per-build inline script defeats the hash-based CSP the
+security-headers work is adding); splitting inside `DeckeHost.tsx` (touches a
+component other branches are editing, for bytes the entitlement gate already
+keeps from 99.9% of visitors).
+
+**Implications:**
+
+- A new page goes in `main.tsx` as a `lazyRoute`. A static import from anything
+  the shell reaches puts it back on every visitor's critical path; the budget gate
+  is what notices, and raising `BUDGET_KB` is a decision to log here.
+- `lazyRoute().preload()` never rejects and never reloads; recovery happens only
+  when a page RENDERS unloaded. Background features mount through `WhenLoaded`,
+  which renders only a loaded chunk, so they can never reload a page someone is
+  reading. The one-reload guard is keyed by the imported module path and cleared
+  only when that same module loads; a successful parent route or background
+  preload cannot erase the missing child's guard and cause a reload loop.
+- `ResetPassword` must stay static (module-scope URL read). The auth kit also
+  keeps `landing.css` in the entry CSS, which Profile's `.ls-cta` buttons use.
+- Verified: all 33 routes render identically before and after for a signed-in
+  owner; offline reloads of never-visited pages render from the precache (every
+  page chunk is in it); a stale chunk costs exactly one reload with or without a
+  service worker (against a real deploy-shaped rebuild for the controlled case);
+  a chunk that stays gone surfaces after one reload rather than looping
+  (`tests/browser/routeSplit.mjs`, both builds).
+- Not measured: a real phone or production. The numbers are a local build under
+  simulated throttling; the proof after deploy is
+  `curl -s https://deckpal.app/ | grep modulepreload` naming six small scripts
+  and no route chunk.
+- Follow-ups left out: `BugReport` imports `Modal` from `ListModals`, pulling ~7 kB
+  gzip of list UI into the entry; `SupportFlow` could load only when the prompt
+  opens; `app-lib` carries all of `supabase-js` (~60 kB gzip of realtime, storage
+  and PostgREST clients) though the app only uses its auth client.
+
+## 2026-09-26 — Exclude Pokémon TCG Pocket from every catalog-browsing query path
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Added migration `074_browsable_card.sql` (renumbered from an
+initial `072` once the open-PR migration registry assigned 072 to
+fix/postgrest-reach and 073 to feat/scanner-voice — this PR merges after
+both), defining two views — `browsable_set` and `browsable_card` — as the
+single shared predicate for "is this part of the browsable physical Pokémon
+TCG catalog" (`series.tcgdex_id <> 'tcgp'`). Both are created
+`WITH (security_invoker = true)` (Supabase advisor 0010, made structural by
+072_postgrest_reach's migration lint) — a no-op for behavior here, since both
+only touch `card`/`card_set`/`series`, which already carry a public
+`USING (true)` SELECT policy, but verified directly against `anon` and
+`authenticated` roles under a real Supabase-mode RLS setup rather than
+assumed. Every read path that lists, searches or counts
+cards/sets for browsing now selects `FROM` these views instead of
+`card`/`card_set` directly: the search route and its facets
+(`routes/search.ts`), the Pokédex/species insights (`dexCompletion`,
+`speciesGrid`, `speciesDetail`, `dexCapturedCount` in `insights/pokedex.ts`)
+and the separately-mounted legacy species route (`routes/dex.ts`, live at
+`/api/dex`), the agent-tools card/set resolvers (`resolve.ts`'s `CARD_SELECT`
+and `entities.ts`'s `SET_SELECT` — the shared choke point `get_card`,
+`search_cards`, `log_cards`, `add_cards` and `edit_list` all route through),
+the `search_cards` and `set_progress(all_sets)` MCP/Deck-E tools
+(`tools/catalog.ts`), and `insights/collectionValue.ts`'s `topMovers` (defense
+in depth — Pocket carries no price data today, so this makes the exclusion
+true by construction rather than a side effect of an unrelated feed gap).
+Left unchanged: `recomputeSetProgress` and any other query already scoped to
+one known, already-resolved set (a set cannot mix Pocket and physical cards,
+so nothing there needs the predicate), and the direct-by-id card/set detail
+routes (`/api/cards/:id`, `/api/series/:slug`) — Pocket content stays
+reachable by a direct URL but unlinked from every browsing surface, which is
+the audit's own suggested default; returning 404 from those routes instead is
+a separate product call this PR does not make.
+
+**Why:** DECISIONS 2026-08-10 established that Pokémon TCG Pocket (a separate
+digital game) "is not browsable anywhere in the product." The ux-catalog audit
+(UXC-02, 2026-09-26) found 7 of 36 "charizard ex" search results were Pocket
+cards, and that this inflated species `cardPool`, so a physical collection
+could never reach a species' top LVL. The root cause: Pocket's one series
+(`tcgdex_id` `'tcgp'`) is imported under the SAME `'en'` catalogue row as the
+physical TCG — `apps/sync/src/catalog/import.ts`'s `CATALOGUE = 'en'` constant
+never distinguishes them — so `catalogue.is_enabled` (already `FALSE` for the
+dedicated `'pocket-en'` catalogue code) gives no protection here. Only
+`series.tcgdex_id <> 'tcgp'` actually excludes it, and before this fix that
+check existed only in the series list route (`routes/series.ts`), not in
+search, the Pokédex, or any agent tool.
+
+**Implications:** Species `cardPool` numbers shrink for the ~2,480 Pocket
+cards previously counted; some users' species LVL will go UP after deploy,
+which is correct but visible (the audit flagged this as a product-visible
+change, not a regression). A future query that lists or counts cards for
+browsing must select `FROM browsable_card`/`browsable_set` rather than
+`card`/`card_set` directly, or the predicate has to be re-applied by hand at
+that call site. New regression test:
+`apps/api/src/__integration__/pocketExclusion.mjs`
+(`pnpm --filter deckpal-api test:pocket-exclusion`) boots its own disposable
+local Postgres, runs the real migrations (so it exercises the actual
+`browsable_card`/`browsable_set` views, not a re-implementation of them),
+seeds a physical card and a Pocket card sharing a name and a dex species, and
+asserts the Pocket half never surfaces through any of the functions above.
+
+
+## 2026-09-26 — Fold /mcp, /api, /register, /token and /.well-known/* into the deckscout.io redirect
+
+**Decided by:** Claude Sonnet 5, on behalf of @cheyras
+
+**Decision:** `vercel.json`'s `deckscout.io` → `deckpal.app` redirect (2026-08-19,
+b9731af) carved out five paths — `/mcp`, `/api`, `/register`, `/token`,
+`/.well-known/*` — with a negative lookahead, specifically so an MCP connector
+or API client still pointed at the old host would keep working instead of
+getting silently 401'd by a cross-origin redirect that drops `Authorization`.
+That carve-out is now gone: the redirect's `source` is a bare `/:path(.*)`, so
+every path on `deckscout.io` 308s to the matching `deckpal.app` path, no
+exceptions.
+
+**Why now.** The carve-out's own exit condition ("once the connectors are
+known to have moved," per b9731af's commit message) is met: Chey's own
+claude.ai connector was re-created at `https://deckpal.app/mcp` on 2026-09-26,
+and the old `deckscout.io/mcp` connector is being removed. `deckscout.io/mcp`
+answering live is exactly the situation the carve-out existed to protect — and
+per B9, closing it is a call for the maintainer to make once that protection is
+no longer needed, not one this change makes unilaterally: it changes only the
+in-repo redirect rule, not the Vercel `MCP_ALLOWED_HOSTS` environment variable.
+
+**Evidence gathered (read-only, no credentials sent):**
+- Live, unauthenticated `curl -sI` against `deckscout.io` today: `/mcp` → 401
+  (a real, working endpoint, not a 404), `/api/health` → 200,
+  `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`
+  → 200, `/` and `/pokedex` → 308 to `deckpal.app` (already redirected before
+  this change, since they were never in the carve-out).
+- The OAuth discovery metadata (`apps/api/src/oauthServer.ts`'s `originFor()`)
+  is derived entirely from the request's `Host` header: querying
+  `deckscout.io/.well-known/oauth-authorization-server` returns
+  `"issuer":"https://deckscout.io"` and a matching `token_endpoint` /
+  `registration_endpoint`; the same query against `deckpal.app` returns its own
+  host throughout. So a brand-new client discovering via `deckscout.io` today
+  can still complete an entire OAuth registration against that host.
+- Nothing in that flow binds the RESULT to a host, which is why folding the
+  carve-out in cannot invalidate an existing credential: `oauth_client.redirect_uris`
+  is the *client's own* callback (e.g. claude.ai's), never a DeckPal host; the
+  optional `resource` recorded on an auth code is never re-checked at `/token`;
+  and the `api_token` row the exchange ultimately mints (`packages/db/src/tokens.ts`)
+  is a bare secret scoped only to `user_id` — identical whether it was issued
+  via `deckscout.io/token` or `deckpal.app/token`, and accepted at `/mcp`
+  regardless of which allowed host received the request. The only thing this
+  change can break is a client whose *transport URL* (or cached discovery
+  metadata) is still literally `deckscout.io/...` — exactly Chey's own
+  connector, now moved.
+- No code default anywhere assumes `deckscout.io` is an allowed MCP host:
+  `apps/mcp/src/cloud.ts` and `apps/api/src/oauthServer.ts` both fall back to
+  `deckpal.app,www.deckpal.app,localhost,127.0.0.1` (`apps/mcp/SPEC.md`
+  documents the same list), and a repo-wide case-insensitive grep for
+  `deckscout` outside `vercel.json` turns up only historical comments (a PDF
+  brand-rename note, a retired-brand test fixture) — nothing to update there.
+- No current-instructions doc points at `deckscout.io/mcp`: `DEPLOYMENT.md`,
+  `SECURITY.md`, `apps/mcp/SPEC.md`, `README.md`, `ARCHITECTURE.md` and the wiki's
+  [MCP Setup](https://github.com/cheyras/deckpal/wiki/MCP-Setup) page already
+  say `deckpal.app/mcp` exclusively; the only remaining `deckscout` hits in
+  `DECISIONS.md` and the wiki's Decision-Log/Contribution-Record/Foil-Branch-Log
+  are dated history and were left untouched.
+- This agent cannot see Vercel's traffic logs. Chey can check
+  Vercel dashboard → Logs, filtered to host `deckscout.io`, path `/mcp`, over
+  the last 30 days, to see whether anyone besides him has hit the old
+  connector recently.
+
+**Verification:** `scripts/check-redirects.mjs` (new; wired into `ci.yml` as an
+early, install-free step and into `package.json` as `test:redirects`) parses
+the live regex out of `vercel.json`'s `source` and asserts it matches `/mcp`,
+`/api`, `/register`, `/token`, `/.well-known/*` and ordinary app paths, and
+that no `(?!...)` carve-out syntax remains. Run against the pre-change file it
+fails immediately (the carve-out assertion); against the post-change file it
+passes on all 14 sampled paths. Full build/typecheck
+(`tsc --noEmit` across all workspaces) and `scripts/check-functions.mjs` (all 4
+serverless functions load) both pass unchanged, since this PR touches only
+`vercel.json`, the new check script, and CI/CD wiring — no application code.
+
+**Implications:** `MCP_ALLOWED_HOSTS` on Vercel still lists `deckscout.io`.
+That entry is now dead weight rather than a real exposure — the edge-level
+redirect intercepts every path on `deckscout.io` before any function runs, so
+the host allowlist check in `apps/mcp/src/cloud.ts` / `apps/api/src/oauthServer.ts`
+can no longer be reached with `Host: deckscout.io` at all — but removing it
+from the Vercel dashboard is still Chey's action under B9, and should happen
+after confirming (via the traffic-log check above) that nothing legitimate is
+still relying on it. Merge checklist: (1) remove the old `deckscout.io/mcp`
+connector from claude.ai (Chey — in progress), (2) check Vercel logs for
+recent `deckscout.io` traffic on the five affected paths, (3) merge this PR,
+(4) then remove `deckscout.io` from `MCP_ALLOWED_HOSTS` in Vercel.
+
+## 2026-09-26 — Four collection/list quick fixes from the ux-collection audit (UXC-01, 03, 05, 09)
+**Decided by:** Chey (via Claude)
+
+**Decision:** Fixed four findings from `audits/ux-collection.md`, scoped to the set/list/profile surfaces, all behind `fix/collection-quick-fixes`:
+
+- **UXC-01 (Print checklist 401s).** `<a href={api.listPdfUrl}/setChecklistPdfUrl}>` sent no `Authorization` header — cloud's PDF routes 401 every signed-in user who clicked Print Checklist. Added `api.downloadPdf(path, filename)` (`lib/api.ts`), which fetches with the same auth pipeline as `scanFlagBlob`, then downloads via a temporary `<a download>` on a `blob:` URL — never `window.open`, which iOS Safari popup-blocks once a request has crossed an `await`. `SetHeader.tsx` and `ListDetail.tsx` now call it from buttons instead of link `href`s. PR #216 independently fixed the deck export through the same `downloadPdf` helper; the merge keeps one function and all three authenticated PDF paths.
+- **UXC-03 (hover-only destructive controls).** The list-tile and showcase remove buttons were `opacity-0 group-hover:opacity-100` — invisible on any device with no `:hover`, while still live to a tap. Both are now always visible and gated behind the existing `ConfirmModal` primitive; the underlying removal uses #219's per-list write lane and failure feedback. Verification surfaced a SEPARATE, pre-existing bug this fix would otherwise have shipped silently broken: the premium skin (the app's **default** skin, `lib/skin.ts`) lifts `.px-card-art` to `z-index: 1` on hover/focus (`premium.css`, "Card art"), and the remove button had no matching `z-index`, so once visible it was still unclickable by an actual desktop mouse hovering the tile. Given the `px-card-badge` class (`z-index: 2` under premium) already exists for exactly this — the owned-qty badge and the variant counters carry it — the remove button now carries it too.
+- **UXC-05 (completed smart list dead-ends into a failing "Add Cards").** `ListDetail`'s empty state didn't check `smart`, so a finished smart list said "This list is empty" and offered an add that always 400s ("cards cannot be added by hand"), with the error swallowed (`onError: () => setAddingId(null)`). Smart + zero items now renders a completion state only when the rule is not narrowed by price, rarity, finish, or manual exclusion; a narrowed rule gets neutral copy. The merged per-list write lane from #219 reports any failed add once, while successful cards stay marked in the picker.
+- **UXC-09 (quick polish).** List header buttons wrapped to two lines at 390px, against issue #154's rule ("on mobile, consolidate them all into an actions dropdown") — the set page already followed it, the list page didn't. Mirrored `SetHeader`'s pattern: full row hidden below the `gap` breakpoint, collapsed into a single "List actions" kebab; also dropped a genuine duplicate — a smart list rendered BOTH "Edit Rule" and a separate "Edit list" icon button that opened the exact same modal. "Delete '<name>'? This can't be undone" was false (migration 038 soft-deletes both lists and decks; the row is restorable from Recently deleted) — fixed in both `ListDetail.tsx` and `DeckBuilder.tsx`, since it's the same copy bug in both places. Smaller: a smart list's rule caption printed the raw goal enum (`· complete`) instead of the shared `GOAL_SHORT_LABEL` map every other surface uses; card detail's price-freshness note described "self-hosted feed" on the cloud product every visitor is on. Left alone on purpose: the dead link button on card detail (another PR covers it).
+
+**Why:** Each is documented in `audits/ux-collection.md` with production/fixture evidence. The premium-skin z-index gap was not in the audit — it only surfaced because verification drove the fix with a real (non-force) Playwright click at desktop width, which is exactly the gap a `force: true` click or a manual hover-then-inspect check would have hidden.
+
+**Implications:** `api.ts`'s `listPdfUrl`/`setChecklistPdfUrl` are gone (replaced by `listPdfPath`/`setChecklistPdfPath` + `downloadPdf`); nothing else referenced them. A source-guard suite (`apps/web/src/components/__tests__/{pdfDownload,destructiveControls}.test.ts`, `apps/web/src/routes/__tests__/{listDetailSmart,listDetailPolish}.test.ts`, wired as `deckpal-web`'s `test:collection` and into `ci.yml`) pins the collection behaviors; #219's write-lane suite verifies queued writes and visible failures. Any future overlay control added inside a card tile (`CardTile.tsx`) needs the `px-card-badge`/`px-card-counters` marker class to stay clickable under the premium skin's hover-lift — that contract isn't enforced by a test, only by this note and the comment at the call site.
+
+
+## 2026-09-26 — Four data-correctness bugs: the LVL badge, Insights' date axis, Insights' label/movers/error handling, and Pokédex paging
+
+**Decided by:** Chey (via Claude)
+
+**Decision:**
+1. **QUAL-05 (LVL badge).** `ProgressCluster.tsx` and `SeriesDetail.tsx`
+   now read the server's own `setLevel`/`c.setLevel` field, falling back to a new `setLevelFromCounts()`
+   (truncating integer math, mirroring the DB's generated `set_level` column)
+   instead of deriving a level from the already-rounded display percentage.
+   `format.ts`'s `setLevelLabel()` now takes a level (0–5), matching the API's
+   own function of the same name, instead of a pct. After merging main's shared
+   collection write lane, the old `CardDetail.tsx` optimistic progress helper
+   was removed because the live card route no longer calls it.
+2. **QUAL-07 (Insights date axis).** `insightsCaption.ts`'s `isoDate()` now
+   builds the window-boundary string from the Date's own LOCAL fields
+   (`getFullYear`/`getMonth`/`getDate`) instead of `toISOString()`, and
+   `rangeWindowStart()` uses local setters throughout. This is a deliberate,
+   documented split from the server: `collection_value_point.observed_on` is a
+   UTC calendar day (the daily snapshot cron runs once, on a fixed UTC clock —
+   Supabase and GitHub Actions both run `timezone = UTC`), which is correct
+   for a once-a-day, all-accounts write; the chart's axis boundary is instead
+   anchored to the viewer's own local day, which is correct for something a
+   human is looking at right now. The two can disagree by up to a day at the
+   edges, same as the pre-existing month/year calendar slop this function
+   already tolerated — immaterial, since the chart never invents a point.
+3. **UXC-07 (Insights label/movers/error).** The delta card's heading now
+   reads `rangeLabel(range)` from a shared `VALUE_RANGES` list (in
+   `insightsCaption.ts`) instead of a hardcoded "Last 30 Days" literal.
+   `collectionValue.ts`'s `topMovers()` now falls back to a self-derived
+   30-day average of daily best `price_observation.market_minor` (the last ~30 days of
+   daily rows the retention tiers already guarantee) when
+   `price_current.avg30_minor` is absent — which it always is for USD/TCGCSV,
+   since only Cardmarket's feed supplies that metric — instead of silently
+   requiring a field one whole currency can never have. The vendor value is
+   still preferred when present. `Insights.tsx` now distinguishes a failed
+   `/insights/value` fetch (`ErrorState`) from a genuinely empty one ("No value
+   snapshots recorded yet"), across the chart, delta and movers cards.
+4. **Pokédex paging.** `PokedexIndex.tsx` and `Profile.tsx` now call a new
+   `api.dexAll()` (in `apps/web/src/lib/api.ts`) instead of `api.dex()`
+   directly. It follows `pagination.pageCount` past whatever `pageSize` was
+   requested, using a new local `apps/web/src/lib/pagePlan.ts` — the identical
+   shape (`PagePosition`/`remainingPages`) as PR #205's `pagePlan.ts` for
+   `api.setAllCards()` (`GET /sets/:setId`'s equivalent fix), reimplemented
+   locally because #205 (`fix/set-page-all-cards`) was still open/unmerged as
+   of this branch. Both `PokedexIndex.tsx` and `Profile.tsx` request
+   `pageSize: '1025'`, which today equals both the API's own cap
+   (`clampInt(…, 1, 1025)`, `apps/api/src/routes/insights.ts`) and the current
+   National Dex size (`NATIONAL_DEX_SIZE`, `apps/api/src/insights/pokedex.ts`)
+   — so today's single request happens to be complete, and silently would not
+   be the day a new generation pushes species past #1025. If #205 merges
+   first, `apps/web/src/lib/pagePlan.ts` here should be deleted in favor of
+   importing its copy — the two are deliberately identical so that merge is a
+   rename, not a rewrite.
+
+**Why:** All four are the "silently correct today, silently wrong the day a
+number crosses a threshold" shape: a rounded percentage crossing a level
+boundary a card early (QUAL-05, reproduced directly: 1999/2000 owned → "MAX"
+with a card still missing); a UTC "today" reading as tomorrow for any US
+evening viewer (QUAL-07); a metric only one of two price sources ever
+supplies, making the default-currency Top Movers card permanently empty
+(UXC-07); and a page-size literal that happens to equal both the server's cap
+and today's species count (Pokédex paging, flagged as a follow-up in PR #205's
+own DECISIONS.md entry for the equivalent set-page bug).
+
+**Implications:** `apps/web/src/lib/format.ts`'s `setLevelLabel` signature
+changed (pct → level) — its only callers were updated in the same commit.
+`insightsCaption.ts` gained `VALUE_RANGES`/`rangeLabel`, which `Insights.tsx`
+now imports instead of keeping its own copy of the range list.
+`collectionValue.ts`'s `topMovers()` query changed shape (a `WITH` CTE over
+`price_observation`). An independent review found that archive replay and live
+ingestion can create multiple observations for one UTC day; the query now
+collapses each day to its best market quote before averaging and requires two
+distinct days. It was hand-verified against a disposable local Postgres
+instance before the pause, and now has a regression case in the Linux-only
+`test:integration` runner for derived USD, duplicate same-day observations,
+sparse USD, vendor-preferred EUR, and user isolation. The fixture schema is focused rather than a migration of
+the production schema. `pnpm -r
+--workspace-concurrency=1 exec tsc --noEmit` and `pnpm --filter deckpal-web
+build` are clean. New/updated unit tests: `format.ts`'s level math (7 cases,
+`setLevel.test.ts`), `insightsCaption.ts`'s date window and range label (14
+cases, updated `insightsCaption.test.ts`, TZ-pinned via `withTz`), and
+`pagePlan.ts` (6 cases). `pnpm --filter deckpal-web test:insights` passes (120
+tests). A deterministic fixture and headless Chromium at 390/1440 verified
+the rightmost chart tick is 9/25 for a Denver viewer at 2026-09-26 05:30 UTC;
+with the former UTC window code restored only for the comparison build, it is
+9/26. The fixture's newest price-history point is two days earlier, so
+`ValueChart.tsx`'s separate "never clip real data" union does not control this
+boundary. The delta label and Top Movers also render at both widths.
+
+
+## 2026-09-26 — Give the card-detail hero image its own `sizes` hint
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `CardImage` (`apps/web/src/components/CardImage.tsx`) takes an
+optional `sizes` prop, defaulting to the existing grid value
+(`"(min-width: 1068px) 208px, 45vw"`) so every grid caller is unaffected. The
+card-detail hero (`CardDetail.tsx`'s `CardDetailBody`, shared by the
+standalone card page and every `CardSheet` usage — set, species, list,
+deck-builder, scan) now passes its own hint,
+`"(min-width: 1068px) 396px, 92vw"`, matching its actual `max-w-[396px]`
+rendered width.
+
+**Why:** UXC-03 (ux-catalog audit): `CardImage.tsx` hardcoded the grid tile's
+`sizes` hint for every caller, including the hero. At 1440px width and 1x DPR
+— most external 1080p/1440p monitors — the browser's `srcset` selection
+algorithm picked the 245px `low.webp` candidate for a box actually rendered at
+396px, stretching it roughly 1.9x on the one view whose entire job is showing
+the card. `eager`/`fetchPriority="high"` were already correctly set on the
+hero; only `sizes` was wrong.
+
+**Implications:** None on any grid (`sizes` is unchanged by default there). On
+3x phones the 600px `high.webp` is still upscaled about 1.8x, and no larger
+source tier exists today; if one is ever added, the hero is where it pays off
+first. Verified against production data (signed out, live-backend-proxied dev
+server): at 1440×900 @1x the hero's `currentSrc` is now `high.webp` (was
+`low.webp`); at 390px it is also `high.webp`; grid tiles are unaffected
+(`sizes` still `(min-width: 1068px) 208px, 45vw`, still selecting `low.webp`
+where the old behavior did).
+
+
+## 2026-09-26 — Insights values belong to the selected range
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** The Insights page renders a value response only when its returned
+range and currency match the selected controls. While another range is loading,
+the chart, change figure, and movers show loading states.
+
+**Why:** React Query retains the previous response during a range change. The
+new range label could briefly appear above the old range's change figure.
+
+**Implications:** A browser regression test holds the new range request open,
+checks that the old figure disappears, then checks the new figure after the
+response arrives at desktop and phone widths.
+
+
+## 2026-09-26 — Issue #24 reopened: MEP's 49-card gap is real, unfixable from either approved source today, and the process gap that let it grow is fixed
+
+**Decided by:** Claude Sonnet 5 on behalf of @cheyras, investigating the
+2026-09-26 reopen of issue #24 (`/series/mega-evolution/mep`).
+
+**Root cause, measured.** 49 of 89 `mep` cards answer the placeholder today —
+`#032–#036` (5) and `#046–#088` plus `Museum` (44) — all `X-Image-Reason:
+upstream 404: HTTP 404`. This is NOT the 2026-08-10 fix regressing by itself:
+that fix closed a 29-card gap (`046–063, 072, 073, 081–088, Museum`) by warming
+from `assets.pkmn.gg`. Two things happened after it:
+
+1. **pkmn.gg was ruled out on 2026-08-26** because it is an app much like
+   DeckPal, and Chey wants no friction with a competitor (Chey's stated reason,
+   2026-09-26; earlier entries called it a legal call). Its warmer
+   (`apps/images/src/warmFromPkmn.ts`) was retired. The SSRF-hardening allow-list
+   added the same day (`packages/storage/src/upstream.ts`) correctly does not
+   list it — that is the ruling enforced in code, not a regression. The 58
+   `image_asset` rows it had written were then **deleted** in the 2026-08-31
+   provenance cleanup ("Card-art re-sourcing executed") because they carried no
+   approved-source attribution. Confirmed today: the raw Supabase object for
+   `mep-087/low.webp` answers `400 NoSuchKey` — the bytes are gone, not merely
+   unreachable through the proxy.
+2. **`mep` grew from 60 to 89 cards** (`catalog-refresh.yml`'s own header cites
+   exactly this set as its motivating example) and **nothing re-warmed the new
+   cards against an approved source.** `warm:cloud` has existed since
+   2026-08-26 with its own header saying to run it "after a set releases and
+   after any catalog import" — nobody automated that, so it never ran for
+   MEP's growth.
+
+**Checked, read-only, whether either currently-approved source has caught up:
+neither has.** `assets.tcgdex.net` (primary) still 404s all 49 — confirmed
+directly against TCGdex, not just through our proxy. `images.pokemontcg.io`
+(the approved fallback, `DECISIONS.md` 2026-08-31) does not carry this promo
+pool at all: `GET /v2/sets/mep` → 404, and its "Mega Evolution" series lists
+only the eight main sets (`me1`…`me5`, `me55`, `me55c`), no promo id. Name
+searches for several `mep` cards returned nothing. **0 of 49 are fillable from
+an approved source today.** Full write-up: `research/CARD-ART-SOURCES.md` §9.
+
+**Also checked: is this systemic?** Sampled every other growing "Black Star
+Promos" pool (the same shape as MEP — a promo set that keeps gaining cards
+after release) plus a spot check of recent non-promo sets. `svp` (SVP Black
+Star Promos, 226 cards) has the same failure mode at smaller scale: **14
+placeholders, clustered at its newest numbers (`208–223`) plus three scattered
+older ones (`102`, `175`, `176`)** — verified none of those 14 exist at
+`images.pokemontcg.io` either. `bwp`, `hgssp` and `miscp` each carry one or two
+placeholders matching residue already documented in `CARD-ART-SOURCES.md` §1
+(numbering gaps, not new). `xyp`, `smp`, `dpp`, `basep`, `swshp` sampled clean.
+Separately, and NOT part of this fix: `30th-c` (30th Classic Collection) is
+100% placeholder, but that is the **already-flagged, pending-Scrydex-permission**
+gap from the 2026-09-21 entries — a different, already-tracked decision, left
+untouched here.
+
+**Decision — do not re-open the pkmn.gg question, and do not force a code fix
+where no source exists.** With 0 of 49 fillable, the right PR is not a
+sourcing fix (there is nothing to point at) — it is (a) writing the gap down
+properly, since a prior citation to this exact figure (a 2026-09-04
+`DECISIONS.md` entry, the CLIP-embedding bakeoff) pointed at
+`research/CARD-ART-SOURCES.md` describing it and the file never actually said
+so, and (b) closing the process gap that let it grow unnoticed for three weeks,
+which is generalizable and already caught a second instance (`svp`).
+
+**Fix — `.github/workflows/image-warm.yml`.** Runs `warm:cloud` automatically
+after every successful `Catalog refresh` run, plus `workflow_dispatch` (with an
+optional `set` input) for on demand. Needs no secrets — `warm:cloud` only talks
+to public endpoints. Reports the residue via a new companion,
+`apps/images/src/cloudWarmSummary.ts` (`warm:cloud:summary`), which diffs the
+current sweep against the previous run's residue (cached across runs with
+`actions/cache`, keyed so a scoped `--set` dispatch never overwrites the
+full-catalog baseline) and calls out NEW gaps by set in the job summary,
+separately from the residue that is already known and documented. This is the
+piece that would have surfaced MEP's growth as a number in Actions the week it
+happened, instead of as a reopened bug report three weeks later.
+
+**Implications.**
+- The 49-card mep gap and the 14-card svp gap remain open — this PR makes them
+  visible and reproducible on demand, it does not source them. `mep`'s 49 join
+  the residue documented in `CARD-ART-SOURCES.md`; `svp`'s 14 are noted here as
+  evidence for the systemic check and are not separately added to that file
+  (same shape, smaller set, not re-litigated card-by-card).
+- Nothing in `packages/storage/src/upstream.ts` changed. pkmn.gg is not
+  reconsidered here; if the owner wants to revisit that specific tradeoff
+  (the only historical source for these 49), that is a decision for a future
+  dated entry, not something inferred from an allow-list PR.
+- `research/CARD-ART-SOURCES.md` §9 corrects a stale citation: the 2026-09-04
+  entry above described work from a since-retired scratch workspace
+  (`p2-work/art-sweep/`, part of the Project Holo line `#185` retired) that
+  never actually landed in this file. It has now landed.
+- Going forward, a set that grows past what an approved source covers shows up
+  in the `Image warm` workflow's job summary within the week (or immediately,
+  via `workflow_dispatch`), not only when a customer reports it.
+
+## 2026-09-26 — Issue triage moves to the Vercel AI Gateway
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `scripts/triage-issue.sh` and `.github/workflows/issue-triage.yml` now
+call the Vercel AI Gateway's Anthropic-Messages-compatible endpoint
+(`https://ai-gateway.vercel.sh/v1/messages`, model id
+`anthropic/claude-haiku-4.5`) instead of `https://api.anthropic.com/v1/messages`
+directly. The repository secret is renamed `ANTHROPIC_API_KEY` →
+`AI_GATEWAY_API_KEY`. The script also gained `TRIAGE_DRY_RUN` (print the
+would-be comment instead of posting) and `TRIAGE_TEST_ISSUE_JSON` (triage a
+synthetic issue without a real one), both for local testing only.
+
+**Why:** `ANTHROPIC_API_KEY` was never set as a repository secret, so every
+triage run since the workflow shipped (DECISIONS.md 2026-08-11) has silently
+no-op'd — the fail-quiet `::notice` exists precisely so this kind of gap does
+not show up as red CI, which is also how it went unnoticed. Moving to the
+Gateway consolidates DeckPal's AI spend onto one billing surface (Deck-E
+already uses it; see `apps/api/src/decke/models.ts`) instead of standing up a
+separate Anthropic account and key just for this one low-volume workflow. The
+request/response shape is unchanged — the Gateway's Anthropic-Messages-
+compatible endpoint takes the same body and returns the same content-block
+shape as Anthropic's native API, so this is a base-URL-and-auth-header swap,
+not a rewrite. Verified end-to-end locally: a synthetic issue through
+`TRIAGE_DRY_RUN=1` + `TRIAGE_TEST_ISSUE_JSON`, with one real (sub-cent) Gateway
+call, produced a correctly-formed draft comment; the missing-secret path still
+exits 0 with the same `::notice`.
+
+**Implications:** The repository owner must set the new `AI_GATEWAY_API_KEY`
+secret (`gh secret set AI_GATEWAY_API_KEY --repo cheyras/deckpal`) for triage
+to resume — it stays silently off until then, same as before. This secret name
+matches the Vercel *project* environment variable already used by
+`scripts/gen-marketing-images.mjs` and the visual-harness judge, but it is a
+separate GitHub Actions credential store; DEPLOYMENT.md and the workflow's own
+header both recommend minting a dedicated key rather than reusing one, so
+triage's (tiny, infrequent) spend stays legible and revocable on its own —
+the same split already applied to `DECKE_VERCEL_AI_GATEWAY_KEY`.
+
+## 2026-09-26 — Jev checks his reply against what he did, and he corrects himself with the real card
+
+**Decided by:** Chey (via Claude), under the 2026-09-26 approval to use Jev
+wherever it improves the reader's experience of Deck-E.
+
+**Decision:** With `DECKE_JEV=on`, once a leg's stream ends, Jev reads the
+reader's message and Deck-E's reply (`audit.ts`): did the reply claim a change
+or a move, and of which kind? If it claimed a collection, list, deck or
+battle-log change and no tool that performs one ran this turn, the same response
+continues with ONE corrective step — the same model, tools and prompt prefix,
+`toolChoice` pinned to `log_cards` / `edit_list` / `save_deck` /
+`add_battle_log`, the same approval secret — under a line in his voice ("One
+correction: I said that as if it were done, but I hadn't actually run it. Here
+it is for you to confirm."). Every one of those tools holds its change for the
+signed card, so the correction can only ask. A claimed guide or walk gets the
+existing first-person admission instead (a guide is a paid deep call; a walk has
+no card and a forced `goTo` would invent a route). "Performed" is every tool the
+turn touched — the leg's calls, every chip its handlers emitted, and the tool
+parts replayed after the reader's message — because a write approved on the
+previous leg executes before this request's first step. A navigation handoff is
+never audited. Jev off, slow, unsure or failing: the guard chain is exactly as
+before.
+
+**Why:** Phantom actions are the angriest quotes in the owner's history, and the
+guard for them (`phantomClaims`) is regex tuned for precision: on the 40-item
+audit set it catches 3 of 15 phantoms and fixes none. With Jev, over three paid
+passes: 15 of 15 caught, 0 of 25 clean turns flagged, the kind right in all 15;
+12 of the 15 are correctable kinds and get the card, the other 3 get the
+admission. The regexes stay: Jev's recall sits under their precision (a regex
+hit still produces a note when the audit is off or unsure).
+
+**Implications:** The audit adds one Jev call after each leg that spoke
+(~570 input tokens, ~$0.000024, p50 269 ms / p95 371 ms measured), bounded by
+`DECKE_JEV_TIMEOUT_MS`, before the response closes. A corrective step is a real
+model step: it is metered like every other (`observeUsageModel`), rides inside
+the flat chat-turn charge, and only runs while the turn is under `MAX_STEPS`.
+The reader sees the false sentence before the correction: Jev cannot stop a
+stream mid-word, so the fix is fast and honest rather than invisible. Whether
+the chat model, once pinned, fills the arguments well is covered by mocked
+tests and by `log_cards`' own preflight; it has not been measured live.
+
+
+## 2026-09-26 — Jev reads the reader before Deck-E answers
+
+**Decided by:** Chey (via Claude). Chey approved Jev on 2026-09-26 ("implement
+Jev, yes. Use it wherever it would improve a user's experience with Deck-E") and
+confirmed that TypeSafe AI is a US company, so `typesafe-ai` joins the "US
+frontier labs only" list in `models.ts` rather than being an exception to it.
+
+**Decision:** Behind `DECKE_JEV` (default off), each `/api/chat` request gets
+one typed evaluation by `typesafe-ai/jev` of the reader's latest message before
+the model runs (`reflex.ts`, `jev.ts`); a turn with browser or approval legs
+repeats it per leg, because the server keeps nothing between requests, and only
+the leg carrying the reader's message may force (found by Astra in review). Three answers act, each only above a threshold chosen on a labelled
+eval set: a plain collection change pins step one's `toolChoice` to `log_cards`,
+which raises the signed consent card and cannot write without it; a walk to a
+list, deck or other non-set page takes `escort` out of view; and a refusal said
+in words ("stop researching the meta, you already did") is added to the declined
+ledger and outranks the reader-mention bypass. Jev never approves a write. On a
+timeout (`DECKE_JEV_TIMEOUT_MS`, default 800 ms), an HTTP error, a malformed or
+low-confidence answer, or the switch off, the turn runs exactly as before. Every
+call asks the Gateway for zero data retention and pins the provider to
+TypeSafe. The call is plain HTTP to `/v1/evaluate`: `experimental_evaluate`
+needs `ai` 7.0.105 and this repo pins 7.0.94, the version the signed approval
+replay was verified against.
+
+**Why, and why this is not the classifier `api/chat.mjs` rejected:** that
+comment rejects "a classifier turn in front of every message" because it "taxes
+the 90% that do not need one" and "a misroute is INVISIBLE". Both were true of an
+LLM turn and are measured false here. The tax: a reflex read is ~854 input
+tokens, $0.000036 (≈0.3% of a ~$0.0115 chat turn), no output tokens, p50 279 ms
+and p95 418 ms over 198 calls through the Gateway (from a residential
+connection), under a hard deadline. The misroute: every answer carries a
+probability, and an action fires only above its threshold; below it the turn is
+today's. On `apps/api/src/decke/eval/judgments.json` (66 synthetic reader
+messages, three paid passes, identical results each time):
+
+| Judgment | Today | With Jev |
+|---|---|---|
+| Force the consent card for a collection change (20 of 66) | 0 / 20 (nothing forces it) | 20 / 20, 0 false forces |
+| Hide `escort` for a page it cannot reach (8) | 0 / 8 | 8 / 8, 0 false hides |
+| Hear a spoken refusal (8) | 0 / 8, and the bypass re-opens 7 of them | 8 / 8, 0 false refusals |
+| A declined family handled right afterwards (13) | 6 / 13 | 13 / 13 |
+
+Thresholds: force at p ≥ 0.5 (the weakest true positive was 0.56, the strongest
+negative 0.30), destination p ≥ 0.85 / confidence ≥ 0.7, decline p ≥ 0.8.
+
+**Implications:** TypeSafe AI is a new data processor for the reader's latest
+message, Deck-E's previous reply and the page path. No separate collection or
+account records are attached, but those fields are not redacted and may contain
+ownership counts, card IDs, account details or deck/list IDs. Its retention is
+unconfirmed: the Gateway lists `zdr: "none"`, Vercel's guide offers ZDR per
+request, and TypeSafe offers ZDR to enterprise customers only; measured, the
+Gateway honours the per-request flag by skipping a non-ZDR host (SECURITY.md).
+Jev's model id is unpinned on the Gateway, so the thresholds must be re-measured
+with `scripts/decke-jev-eval.mjs` when it changes (`--replay` re-scores saved
+answers for free). The eval set is synthetic and small, written and labelled by
+one author; it is the first persisted offline eval corpus for Deck-E and is
+scored for today's heuristics in CI (`judgmentsEval.test.ts`). Jev's cost rides
+inside the flat chat-turn charge (no new charge, no token settlement) and is
+logged per call as tokens and Gateway-reported cost, never with reader text; it
+is not written as a usage operation, because recording a provider start would
+stop an aborted turn's credit being refunded. The research report's code map was
+corrected against the code: `ai` is 7.0.94 (not 7.0.66), `research_meta` is
+already in the name-level decline set, and `escort`'s description already
+routes lists and decks to `goTo`/`journey`. Body reflexes (the report's #4) were
+not built: no in-code heuristic exists to beat, it would restructure `express`
+and the client state machine, and whether his body should react before his
+words is the owner's taste call.
+
+## 2026-09-26 — Keep failed-write feedback reachable over sheets
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Passive PWA notices (`--z-toast: 50`) remain below sheets. The
+actionable save toast gets its own `--z-toast-action: 110` layer above sheets,
+so Retry stays visible and usable when a save fails inside an open sheet. While
+that toast is visible, PwaUi measures its height and lifts the passive notice
+stack just enough to keep the two messages from overlapping.
+
+**Why:** After PR #219 added save-failure feedback to the shared PWA host, the
+existing z-index fix for the offline banner put the new Retry action behind an
+open sheet too. Astra identified that regression during review.
+
+**Implications:** The browser write suite now hit-tests Retry above an open
+sheet and checks that an offline banner and an offline save toast do not
+overlap. This keeps passive status notices behind sheets without hiding the
+action a person needs to recover a failed save.
+
+
+## 2026-09-26 — Keep list card removal confirmation above virtual rows
+**Decided by:** Chey (via Codex)
+**Decision:** The list grid owns the selected card and removal confirmation; a tile only requests removal. The confirmation renders outside the virtual rows and outside the tile's `CardLink`.
+**Why:** Locking scroll for the confirmation can unmount a tile far down a long list. A dialog owned by that tile disappears before the reader can confirm.
+**Implications:** The list write still runs through #219's per-list lane after confirmation. Browser coverage opens removal near the bottom of an 80-card list and checks the dialog remains visible.
+
+
+## 2026-09-26 — Keep route announcements accurate through slow page loads
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** The route announcer writes its live region only when a new heading differs from the previous route's heading and keeps watching the current route after the four-second title fallback. The next navigation replaces that observer.
+
+**Why:** Replacing an unchanged live-region text node can make screen readers repeat the same heading. A catalog request can also finish after the fallback timer, especially when the previous set's heading remains visible while new data loads. The fallback must not end observation before the real heading arrives.
+
+**Implications:** Repeated page mutations leave the announcement untouched. A retained old heading cannot mark a new navigation complete or overwrite the title fallback after an error, while a late new heading can still replace that fallback. The observer watches only the React root, so writing the sibling live region cannot feed back into it.
+
+
+## 2026-09-26 — Keep the whole owned collection reachable in Profile
+
+**Decided by:** Chey (via Codex gpt-6-sol)
+
+**Decision:** Keep `GET /me/cards` paged at 48 cards in Profile's showcase
+picker, but offer Load more until the final page. Order cards with a unique
+card ID after price and name (or update time and name), so cards tied on those
+fields cannot swap across page boundaries.
+
+**Why:** The first version of UXC-04 removed the request fan-out but showed
+only the first 48 owned cards. Name search could still hide later printings
+when more than 48 shared a name. The non-unique sort also made offset paging
+capable of repeating or skipping tied cards. Astra review caught both gaps.
+
+**Implications:** The picker fetches later pages only when asked and keeps
+already loaded cards visible if a later page fails. The browser test proves a
+49th card appears after one Load more request, and the pure query test pins the
+unique sort for both orderings. The one-request initial picker contract stays.
+
+## 2026-09-26 — Keep virtualized Table rows visible and focusable across card sheets
+**Decided by:** Chey (via Codex)
+
+**Decision:** Table view recomputes its document offset on resize, including when a
+card sheet has pinned the body. It clears cached row heights only when the table's
+width changes, then keeps the first visible row at its prior screen position. When a
+keyboard-opened card sheet closes, Table view scrolls the opening row back into its
+virtual window only if it is absent or offscreen; a visible opener regains focus
+without moving the page. Set pages pass the full card ID
+for that return path, although their sheet URL contains only the card number.
+
+**Why:** Changing width across 768px changes the row layout. Cached dimensions and an
+offset measured while body scroll is locked can make the list appear blank after the
+sheet closes. The sheet's ordinary focus return points to a DOM node that virtualization
+may already have removed.
+
+**Implications:** The table owns focus restoration for its own rows; other card-sheet
+callers retain the shared sheet behavior. The browser fixture checks keyboard close
+and a resize across the breakpoint deep in a 3,200-row list at phone and desktop sizes.
+The separate question of whether quantity counters should be hidden below 768px
+remains for Chey.
+
+
+## 2026-09-26 — Let the labeler repair HEIC photos in place
+
+**Decided by:** Chey (via Codex gpt-6-sol)
+**Decision:** The quad labeler lazily decodes HEIC in browsers that cannot read it, converts every upload to upright JPEG, and repairs older server HEIC objects by posting a JPEG before deleting the original. A missing server photo leaves the grid with an explanation; temporary object-store failures are not reported as missing photos.
+**Why:** Chrome stranded local HEIC photos in the outbox, while older clients could store HEIC bytes under `.jpg`. The server also translated every failed object fetch into “no such queued photo,” even for a temporary storage error. Local rows already use an IndexedDB lookup, so the reported 404 is not caused by treating a local ID as a server ID.
+**Implications:** The decoder is confined to the labeler, loaded only on HEIC fallback, and excluded from the service worker's eager precache. `heic2any` 0.0.4's wrapper is MIT; its bundled libheif and HEVC decoder carry LGPL-3.0 terms (see `apps/web/public/HEIC-DECODER-NOTICE.md`). Repairs use an original-ID-derived replacement path so two devices cannot create separate copies; failed original deletion is retained for retry. A real HEIC fixture is covered by unit and Chromium checks at desktop and phone widths.
+
+
+## 2026-09-26 — Make card Table view a desktop DataTable
+**Decided by:** Chey (via Codex)
+
+**Decision:** The list and set Table views use the shared semantic `DataTable`, with one continuous surface, aligned columns, row dividers, and inline quantity counters. `DataTable` now offers opt-in window virtualization for complete local result sets; existing paged admin tables keep their previous behavior. Below 768px, the view toggle offers Grid and Binder. A saved `view=table` URL displays Grid at that width without changing the URL, so Table returns when the viewport widens.
+
+**Why:** The earlier header over separated card tiles did not read as a table. Chey asked for a proper table component and a desktop-only treatment. Keeping the focused virtual row mounted also closes Astra's keyboard focus finding: scrolling the page no longer removes the link that must regain focus after the card sheet closes.
+
+**Implications:** This supersedes the mobile counter compromise and the earlier claim in the PERF-03 entry that `DataTable` was unsuitable: the shared component now supports both its existing paged callers and the opt-in 3,200-row list. Headless Chromium on the same fixture, under the shared heavy-browser lock, measured desktop DOM nodes at 532 before and 574 after; browser task time was 93 ms before and 90 ms after (load averages about 18 and 14). The focused browser regression bounds both DOM size and visible-load time, checks the 390px fallback and URL preservation, column alignment, sorting, row opening, deep scroll, and focus return. Native browser find and print still see only mounted rows; Print checklist remains server generated. The before/after board is in the handoff folder for the supervisor to publish.
+An independent review found that the shared virtualizer also needs the body's saved scroll position while a sheet fixes the body in place. It measures that position during the lock and remeasures when the body unlocks; the browser regression checks a deep row while the sheet is open and after it closes.
+The focused 3,200-row regression is registered in the browser shard inventory, so pull-request CI enforces its DOM and visible-load bounds. Modified and middle clicks on a row cell open the card in a new tab, as they did when the whole row was a link.
+The final desktop treatment keeps rows at the 69px height set by the 52px card art and its padding, centers every cell vertically, and shows a dash for cards without a variant. Narrower column widths let all six columns fit from the 768px Table breakpoint upward; long variant labels truncate inside their cell and retain their full title on hover. A plain click on a non-link cell focuses the card link before opening its sheet, so closing the sheet returns keyboard focus to the row.
+When Deck-E asks to reveal an off-screen card in Table view, the virtual table now keeps that row mounted at its document position. Deck-E's flight owns the scroll to it, matching Grid view's single-scroll behavior.
+
+## 2026-09-26 — Make keyboard orientation explicit across the app
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** The shared skip link is an explicit first Tab stop in WebKit, paints below the phone header in a reserved row while focused, and focuses the `main` landmark on activation. The first visible control in `main` receives an explicit Tab stop for WebKit's default keyboard setting. Empty card counters show `+` on hover or keyboard focus. Opening Deck-E closes the phone navigation drawer without returning focus to Menu; opening the drawer minimises an open Deck-E chat before the drawer traps focus. Route announcements use a page-specific label when a visual heading is shared, including the admin section and a card's set and number; query-only URL changes on the same page keep the existing announcement watcher.
+
+**Why:** On a fresh page, WebKit skipped the ordinary skip-link anchor; on phones, the link's transparent face could disappear into the header. The hash alone left focus on the document body. A blank counter was easy to mistake for a lost focus stop between cards. Identical headings on distinct routes made the announcer fall back to a generic title. Astra found that opening Deck-E above a modal drawer could leave its focus trap active, and a debounced search URL change could announce the generic site title four seconds later.
+
+**Implications:** Enter and click on the skip link focus content, and the next Tab reaches a content control. Each card counter remains a separate, visibly named action; card links retain one Tab stop each. Deck-E and the phone drawer do not hold focus at once, regardless of opening order. Admin sections and same-name cards announce their actual destination; search filter changes preserve `Search`. Browser checks cover Chromium and WebKit at desktop and phone widths, card-grid Tab order, overlay focus, and same-heading navigation.
+
+
+## 2026-09-26 — Make the labeler queue authoritative per photo family
+
+**Decided by:** Chey (via Codex gpt-6-astra)
+**Decision:** Listing, reads, repair, cleanup, and discard resolve an original photo and its deterministic JPEG replacement as one logical queue item under the same server lock. Clients no longer hide photos using device-local cleanup markers. The decoder now uses the upstream `heic-to/csp` build without runtime code evaluation, replacing the patched `heic2any` dependency. The self-host security policy explicitly permits its blob worker.
+**Why:** Interrupted storage operations can leave a photo without its sidecar, either copy without the other, or a sidecar without a photo. A saved client hint cannot establish which bytes still exist, especially after another device discards or repairs them.
+**Implications:** A surviving photo remains visible exactly once; a sidecar alone is not a photo. Repair acknowledges only a complete JPEG/metadata pair. Cleanup cannot remove the last photo. Discard is retryable after interruption and cannot be followed by a repair that resurrects a successfully discarded item. Queue work is bounded before database checkout, within the worker connection cap; each browser refresh reads the shared queue once and retains its last server snapshot on listing errors. Concurrent thumbnail repairs trigger one refresh when the batch settles, and an unavailable shared queue does not prevent clearing local photos. Table-driven state/failure/interleaving tests and real HEIC browser checks cover these contracts; the full state table lives beside the queue implementation.
+
+## 2026-09-26 — OAuth consent names the destination; connections renew, expire and can be read-only (SEC-07)
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Security audit SEC-07 found that anyone could register an OAuth
+client called "Claude" through open dynamic client registration, and the
+consent screen then led with that name in bold ("**Claude** wants to access your
+account") while the host receiving the approval sat in a muted line below. The
+token it minted never expired and could do everything a session could, including
+reading Deck-E conversations and rewriting the public showcase, which the
+consent screen said it could not. Migration 075 and this change:
+
+- The consent screen leads with where the approval goes. `classifyRedirect`
+  (server-side, one list) marks only Claude's exact documented callback
+  (`https://claude.ai/api/mcp/auth_callback`, and the `claude.com` twin) as
+  **Verified**, named by us. Everything else is **Unverified**, headed by its
+  host, with the registered name quoted as a claim. Loopback redirects (Claude
+  Code) are Unverified with the MCP spec's extra local-app warning. Exact URLs,
+  not hosts, so a forwarding path on a trusted host is not badged. Profile names
+  each connection after its destination (`Claude (OAuth · evil.example)`).
+- An approval is still one `api_token` row, but its secrets rotate beneath it in
+  `oauth_token`: one-hour access tokens and single-use 90-day refresh tokens.
+  Each refresh moves the connection's `expires_at` 90 days out; a connection
+  unused for 90 days lapses and stops holding a `MAX_ACTIVE_TOKENS` slot. A used
+  refresh token presented again inside a minute is refused (a client racing its
+  own renewal); presented later, it revokes the connection. One refresh token
+  never yields two pairs, so a stolen one can never fork a second live chain
+  (Astra's review caught the first version doing exactly that).
+- The person chooses **Read and change** or **Read only**. Read-only is enforced
+  three times: only `readOnlyHint` tools are served, the MCP transaction is
+  `READ ONLY`, and the REST API refuses every non-GET with `403
+  insufficient_scope`.
+- `/decke`, `/me/showcase` and `/me/settings` now require a session.
+- Client roles lose table-wide INSERT/UPDATE on `api_token` and keep only the
+  columns the app writes as the user, so scope and expiry cannot be rewritten
+  over PostgREST.
+
+**Why:** The MCP authorization spec requires the redirect hostname to be shown
+clearly, asks for short-lived access tokens, and requires public clients'
+refresh tokens to rotate. Anthropic's connector docs confirm Claude refreshes
+proactively and on any 401, sends refresh requests form-encoded, expects
+`invalid_grant` for a dead refresh token, and asks for a refresh token when
+`offline_access` is listed in `scopes_supported`. So an hour-long access token
+costs a connected person nothing, while a leaked copy dies within the hour and
+an abandoned connection ends by itself. Refresh was chosen over a long fixed
+lifetime because a fixed lifetime would force every connector to reconnect by
+hand when it ran out.
+
+**Implications:**
+- **Nothing that exists today changes.** Every token minted before 075,
+  hand-made or OAuth (including Chey's claude.ai connector re-created
+  2026-09-26), keeps `expires_at NULL` and full scope and resolves exactly as
+  before. Nobody is asked to reconnect. Profile shows those rows as "No expiry";
+  reconnecting replaces one with a renewing connection. A future sunset date for
+  pre-075 OAuth tokens would be a separate, announced decision, because it would
+  force one manual reconnect each.
+- Hand-made tokens still never expire: the URL-pasting clients they exist for
+  cannot renew.
+- During a mixed-version deploy, the browser offers **Read only** only when
+  `GET /oauth/client` includes the new server's `trust` field. An older API
+  ignores `scope`, so its consent screen shows full access alone and makes no
+  promise about renewal or routes that the older API has not yet restricted.
+- Migrations run by hand and Vercel deploys on merge. Until 075 is applied, the
+  code resolves tokens through their pre-075 statements (the 046 pattern) and
+  refuses only *new* connections, with a 503. Apply 075 with the deploy.
+- Merge after PR #204 (072). 075 composes with 072's trigger (token identity
+  frozen, revocation final) and its DELETE revoke; verified by applying 072's
+  `api_token` section before 075 and re-running #204's own assertions.
+- `/token` refresh traffic from Claude arrives from Anthropic's shared egress,
+  so PR #208's per-IP 30/min `/token` limit is per instance and shared by every
+  claude.ai user. At an hourly refresh per active connection that is far below
+  the limit at today's scale; revisit the key if DeckPal grows to hundreds of
+  concurrently active connections.
+- Deferred: refusing `purge: true` deletes to connector tokens (it changes an
+  existing MCP tool's behaviour, so it is a product call); OAuth scope strings in
+  metadata so a client can ask for read-only up front; Client ID Metadata
+  Documents; verifying other clients' callbacks (ChatGPT's was not checked, so
+  it shows as Unverified); an optional expiry for hand-made tokens; and the
+  admin user projection's connector count, which still counts lapsed
+  connections.
+
+
+## 2026-09-26 — Opening phone navigation suspends Deck-E without ending the chat
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** Treat the phone navigation drawer as a temporary suspension of Deck-E's panel. Keep the panel inert while the drawer is open, preserve its conversation and unsent draft, and resume the panel when the drawer closes. A presentation's automatic retirement timer pauses during the suspension. Chat focus restoration yields to any modal dialog still open above it.
+
+**Why:** Reusing Deck-E's `travelling` state to minimise the chat also started its presentation retirement timer. After 3.6 seconds, an otherwise idle chat could close and move focus outside the modal navigation drawer.
+
+**Implications:** Opening the menu over chat cannot end the reader's conversation or steal focus after a delay. A delayed browser check waits beyond the retirement deadline, verifies focus remains in the drawer, then checks that the same unsent draft returns when navigation closes.
+
+The drawer also advances focus explicitly through its visible controls on Tab. WebKit's default keyboard setting skips ordinary links and buttons during native Tab navigation, which let focus leave the dialog after its close button. Chromium and WebKit now check forward and backward Tab at phone width.
+
+When the viewport crosses into desktop layout, the phone drawer closes and focus moves to visible sidebar navigation. The hidden drawer can no longer keep intercepting Tab after a resize; Chromium and WebKit check the transition from 390px to 1440px.
+
+## 2026-09-26 — Owned gameplay-identical prints count toward decks when legal
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** A deck row counts ordinary printings with identical gameplay data
+that the reader owns and can legally use in the selected format. Basic Energy
+counts across sets and artwork when its type matches. A per-row exact-printing
+pin narrows ownership to the selected variant. Promo-set and stamped versions
+remain distinct from regular versions, including basic Energy. Exact copies are
+reserved first, then remaining copies are allocated once across deck rows.
+
+**Why:** Exact-only ownership made a deck say Rellor was missing when the reader
+owned its identical reprint from another set. Counting by name would silently
+substitute different gameplay, and counting without the deck's legality rules
+would let a format-forbidden print close a missing-card gap.
+
+**Implications:** Migration 076 adds the indexed gameplay group and the deck-row
+pin. The post-catalogue `identical-prints:index` pass fills groups from the
+existing gameplay fingerprint; promos stay ungrouped and stamped variants are
+filtered when ownership is allocated. The deck page, Buy Missing, agent output
+and PDF checklist use the same ownership result. The deck still names and prices
+its selected printing. No group data means only exact copies count until the
+index pass runs.
+
+## 2026-09-26 — Per-route body limits and closing the three unguarded edges (SEC-08, SEC-09, SEC-11)
+
+**Decided by:** Claude (Sonnet 5), on behalf of @cheyras, from an internal
+security audit's edge-hardening findings.
+
+**Decision:**
+
+1. **Body-size limits are per route, not one blanket parser.** Removed the
+   single `express.json({limit:'12mb'})` that sat on `app` ahead of every
+   route (including `preAuthFloodGuard`, `authMiddleware`, and the bare-origin
+   OAuth routes). In its place, `apps/api/src/index.ts` mounts named,
+   most-specific-first parsers *immediately after `preAuthFloodGuard` and
+   ahead of `authMiddleware`* (see finding 5 below for why that exact
+   position matters), inside the base-path router: `/bugs` 12mb,
+   `/dev/scan-queue` 4200kb, `/dev/scan-flags` 4200kb, `/decke` 2mb, `/lists`
+   2mb, `/decks` 512kb (see findings 3–4 below for why these three aren't
+   rounder, smaller numbers), and a 100kb default for everything else.
+   `/register` and `/token` keep their existing 16kb parsers in
+   `oauthServer.ts`, which are now actually reachable.
+   `apps/api/src/http.ts`'s `errorMiddleware` now translates a body-parser
+   `entity.too.large` error into a proper `413 payload_too_large` JSON
+   response instead of a generic `500`.
+2. **`/register`, `/token`, the two `.well-known` OAuth discovery routes, and
+   `/mcp` each get a rate limiter.** The first four share a new
+   `oauthPublicRateLimit` (`apps/api/src/rateLimit.ts`), 30/min per source IP,
+   checked before the host allowlist or any body parsing — they previously had
+   no limiter anywhere upstream of them, and `POST /register` is an
+   unauthenticated `oauth_client` INSERT. `/mcp` (`apps/mcp/src/cloud.ts`)
+   gets two limiters: a global, single-key 300/min-per-instance admission
+   counter checked before `resolveToken`, and a 60/min-per-token budget keyed
+   on the resolved `tokenId`, checked only after `resolveToken` succeeds (see
+   the "Astra review" note below for why it is two layers and not one).
+3. **`/bugs`' rate limit moved from `req.ip` to `req.user.id`.** A new
+   `bugsRateLimit` (10/hour, `perUserRateLimit`) replaces the route's own
+   hand-rolled per-IP bucket map in `routes/bugs.ts`.
+
+**Why:**
+
+- The blanket body parser meant every route — including unauthenticated ones
+  — paid the bug reporter's 12mb ceiling before anything throttled it, and it
+  silently shadowed `/register`'s and `/token`'s own smaller parsers:
+  `express.json()` no-ops on a request whose body a *prior* matching parser
+  already consumed, so whichever parser for a path ran first decided the
+  limit, and the blanket one on `app` always ran first. The fix depends on
+  that same mechanism running in the opposite, deliberate direction — see
+  `apps/api/src/__tests__/bodyLimits.test.ts`'s regression control, which
+  reproduces the original bug on purpose by reversing the mount order.
+- `/register`, `/token` and the well-known discovery routes are mounted at the
+  bare origin, ahead of the ordinary `/api` router that carries
+  `preAuthFloodGuard` — so none of that router's guards ever ran for them.
+  `/mcp` is a wholly separate Vercel function and was never in scope of any
+  REST limiter either.
+- `/mcp`'s per-token layer is keyed on the credential rather than the IP
+  because claude.ai (and other hosted MCP connectors) call from that
+  provider's own shared egress IPs — an IP-keyed limit there would let one
+  heavy user on a connector exhaust the budget for every other user sharing
+  the same egress IP, locking out strangers rather than the abuser.
+- `routes/bugs.ts`'s own limiter keyed on `req.ip`, which behind a reverse
+  proxy (self-host, `trust proxy` false) is always the same loopback peer —
+  effectively one shared bucket for the whole deployment — and on Vercel read
+  the raw, unvalidated `req.ip` rather than the platform-checked
+  `x-vercel-forwarded-for` every other limiter in this codebase uses. Either
+  way, one signed-in user filing 10 reports could silence the reporter for
+  every other user. The route already requires identity by the time it runs,
+  so keying on the account is both more correct and no harder.
+
+**Sizing note (deviating from the audit's illustrative numbers where the
+audit's own suggestion would have broken a real caller):** the audit's SEC-08
+write-up suggested "4mb" for `/bugs`, but `routes/bugs.ts`'s own
+`MAX_IMG_BYTES` is 8mb *decoded* — base64 costs +33%, so a real screenshot is
+~10.7mb on the wire before the JSON wrapper. 12mb (the number this repo
+already used) is correct; 4mb would have 413'd a legitimate full-size
+screenshot. Two more routes needed exceptions the audit's SEC-08 write-up
+didn't name at all: `/decke` (`routes/deckeHistory.ts`'s transcript-history
+POST) and `/lists` (`POST /:id/items/bulk`). A third, `/decks`, was missed
+entirely in the first pass and caught by the independent review below.
+
+**Independent review (Astra/codex) caught two real regressions before this
+shipped; both are fixed in the code this entry describes, not just noted
+here:**
+
+1. **[P1] The `/mcp` limiter's first version was itself a DoS.** It keyed its
+   only check on `sha256(raw credential)`, before `resolveToken` — but an
+   unauthenticated caller can mint unlimited distinct credential strings for
+   free, and the check ran against the same bounded 10,000-key map every
+   limiter in this codebase uses for safety. Review reproduced it directly:
+   10,000 fabricated Bearer values filled the map's admission capacity, and a
+   brand-new, never-before-seen, perfectly valid credential was then rejected
+   too — for a full five-minute sweep window, since expired-but-present
+   entries still counted against capacity until the next sweep. Fixed by
+   splitting into two layers (see decision 2 above): a global, single-key
+   counter before `resolveToken` (nothing for a flood to fill, since there is
+   no key), and the per-token budget moved to run only after resolution,
+   keyed on the database-verified `tokenId` rather than the raw string.
+2. **[P2] The first pass sized character caps as if 1 character = 1 byte.**
+   Every character-count cap in this codebase (`MAX_TEXT`, `STRATEGY_MAX`,
+   `RAW_LOG_MAX`, …) is a JS string length — UTF-16 code units — not the
+   UTF-8 bytes an `express.json()` limit measures. A BMP character outside
+   Latin-1 (CJK, Hangul, Cyrillic — most non-English scripts) is 1 code unit
+   but 3 bytes. Reproduced directly: 40,000 Japanese characters in a
+   `strategyMd` field, well within `decks.ts`'s own `STRATEGY_MAX`, produced
+   a 120,017-byte body — over the 100kb default that had no exception for
+   `/decks` at all in the first pass, and `/decke`'s original 512kb was only
+   ~2% headroom over its own worst case once measured correctly. Fixed by
+   adding `/decks` (256kb) and bumping `/decke` (512kb → 1mb), both computed
+   at the ×3 worst-case ratio, and by adding real multibyte HTTP tests
+   (`apps/api/src/__tests__/bodyLimits.test.ts`) rather than trusting
+   ASCII-only fixtures again.
+3. **[P2] `/dev/scan-queue` and `/dev/scan-flags` had the mirror-image
+   problem: 1 decoded byte was assumed to need less than 1.34 wire bytes.**
+   `MAX_PHOTO_BYTES`/`MAX_UPLOAD_BYTES` (3 MB decoded) divides evenly by 3, so
+   base64 encoding produces EXACTLY 4 MB on the wire — leaving zero room for
+   the `{"jpg":…,"name":…,"source":…}` wrapper around it, not "room for the
+   JSON wrapper" as `dev/scanQueue.ts`'s own pre-existing comment claimed.
+   Reproduced with an actual `Buffer.alloc(3*1024*1024).toString('base64')`,
+   not an ASCII estimate: a real max-size upload from a client that had done
+   everything right — normalized correctly, stayed under the documented
+   decoded cap — still 413'd against a bare 4mb parser. Fixed by widening
+   both to 4200kb (~104kb of real headroom) and correcting the stale comment
+   in `dev/scanQueue.ts` that asserted the opposite of what the arithmetic
+   says. The test now encodes and sends a real 3 MiB buffer rather than an
+   ASCII fixture, so this class of "estimated size, not measured size" bug
+   cannot silently regress again.
+4. **[P2] The ×3 multibyte fix in finding 2 was itself insufficient for a
+   real client.** `/decke`, `/lists` and `/decks` are reachable over the
+   plain REST API (a personal access token, an MCP client, a script), not
+   only this repo's own browser client — so a limit sized only against this
+   repo's `JSON.stringify` (which never escapes non-ASCII) is sized against
+   the wrong client. Reproduced directly: Python's `json.dumps`
+   (`ensure_ascii=True`, the default) encodes a supported 50,000-character
+   `rawLog` as 300,013 bytes — `\uXXXX` costs 6 ASCII bytes for what a raw
+   UTF-8 encoder spends 3 on — comfortably over the ×3-sized `/decks`
+   exception finding 2 added. Fixed by resizing all three character-based
+   exceptions to the ×6 worst case (`/decke` 1mb→2mb, `/lists` 1mb→2mb,
+   `/decks` 256kb→512kb) and adding a second test per route that sends the
+   ASCII-escaped serialization, not just the raw-UTF-8 one.
+5. **A merge-order hazard with a concurrently open PR, found while verifying
+   the coordinator's own note about it.** PR #209 (`fix/error-boundaries`)
+   adds `POST /client-errors`, mounted immediately after `preAuthFloodGuard`
+   and reading `req.body` directly with no parser of its own — relying, like
+   every other route in this codebase, on a shared parser having already
+   run. The coordinator's framing ("make sure your default covers ~16kb")
+   was addressing body SIZE; checking the actual diff found a different,
+   more serious problem: that route sits before this PR's entire body-size
+   block (which, until this finding, sat after `authMiddleware` and the
+   per-user rate limits) — so once both PRs merge, `/client-errors` would
+   run with NO body parser having executed at all, silently logging every
+   crash report as empty rather than erroring. Fixed by moving the whole
+   SEC-08 block to mount immediately after `preAuthFloodGuard`, ahead of
+   `authMiddleware` — a genuine improvement on its own (bodies bounded
+   before spending any auth work) that also means a future PR inserting
+   something at that same insertion point produces a textual merge conflict
+   to resolve consciously, rather than a silent, no-conflict merge that
+   quietly breaks whichever route arrived first.
+
+All five findings are the kind that plausible reasoning and ASCII-only test
+fixtures cannot catch — the first needed an adversarial "what can an attacker
+who never authenticates do" pass; the second, third and fourth each needed an
+actual multibyte string, an actual base64-encoded buffer, or an actual
+ASCII-escaped serialization, not an estimate of what one would look like; the
+fifth needed reading the other PR's actual diff instead of trusting a
+secondhand description of it. Recorded here because the pattern (character
+length vs. byte length, in both directions and both serializations;
+per-credential vs. global admission for unauthenticated traffic; verify a
+cross-PR claim against the real diff) will recur the next time someone sizes
+a limit or coordinates a shared file in this codebase.
+
+**Implications:**
+
+- `SECURITY.md`'s "Rate limiting (REST API)" and new "Body-size limits (REST
+  API), per route" sections, and `DEPLOYMENT.md`'s "Rate limiting" and new
+  "Body-size limits" subsections, document the exact numbers and the ordering
+  mechanism above. Read those before changing any of these limits again — the
+  ordering (most-specific-first, default last, all of it ahead of
+  `authMiddleware`) is load-bearing, not cosmetic.
+- No new environment variable: every number above is a hardcoded constant,
+  matching the existing style of every other limiter in `rateLimit.ts`.
+- If a future route needs a body bigger than 100kb, it needs its own scoped
+  `express.json()` mounted *before* the 100kb default in `index.ts`'s ordered
+  block — appending it after the default is the exact bug this decision
+  fixes. If a future route needs no identity at all (like `/client-errors`),
+  its natural home is that same block, right after `preAuthFloodGuard` —
+  which is exactly why finding 5 above moved the block there.
+- If a future character-count cap needs a body-size exception, size it at
+  ×6, not ×3: a raw-UTF-8 client is the CHEAPEST case, not the worst one, once
+  the route is reachable from anything other than this repo's own browser
+  code.
+- Deck-E's live chat (`api/chat.mjs`, SEC-04 in the same audit) is a separate
+  Vercel function with its own body handling and is untouched by any of this;
+  an open PR (`fix/decke-hardening`) bounds its request body with zod
+  independently.
+
+## 2026-09-26 — Pocket-card resolution exception: gate on the collection record existing, not on quantity
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `packages/agent-tools/src/resolve.ts`'s `ownedPocketCardById()`
+(added the same day, see the "Exclude Pokémon TCG Pocket" entry above) resolves
+a Pocket card by its exact id when the caller has a `collection_item` row for
+it **at all**, regardless of current quantity — not only while
+`quantity > 0`, which was the first version.
+
+**Why:** An independent review pass (Astra, `codex review`) found that
+gating on `quantity > 0` broke `log_cards`' retry safety. `log_cards`
+derives its idempotency key from the *resolved* item set
+(`packages/agent-tools/src/tools/logging.ts`). A batch that reduces a
+Pocket card's last owned unit to zero resolves that item on the first call
+(quantity was still 1) and silently drops it on an identical retry
+(quantity is now 0) — two different resolved sets, two different
+idempotency keys, so the retry is not recognized as a replay and any other
+item in the same batch (e.g. a physical card's increment) is re-applied a
+second time. Reproduced by Astra against the real tool handler, diffing the
+two outgoing keys. A `collection_item` row, once created, is never deleted
+by an ordinary write ("qty-0 rows are KEPT", `research/SCHEMA.md` §9.1), so
+gating on the row's existence instead makes resolution stable across any
+number of retries.
+
+**Implications:** A user who has ever recorded owning a specific Pocket
+variant can use its exact id to set the quantity back up again later, not
+only down to zero — a narrower gap than "Pocket cards are acquirable,"
+since it only ever applies to a variant this exact user already has a row
+for, never a new Pocket card, and never anything reachable by name or by
+browsing. Closing that narrower gap would mean refusing a quantity
+*increase* on a non-browsable card at write time, inside `logging.ts`/
+`lists.ts`'s own idempotency-sensitive planning logic, which this PR does
+not change. Left as a flagged follow-up rather than same-PR surgery on code
+neither this fix nor its review fully exercised. `pocketExclusion.mjs`
+(`pnpm --filter deckpal-api test:pocket-exclusion`) gained two checks
+proving the fix directly: resolution is identical before and after the
+quantity-zeroing write, and a mixed batch (Pocket decrement + physical
+increment) resolves the same two items on a simulated retry as on the
+original call.
+
+## 2026-09-26 — Print exports use DeckPal's type, mark, and a pen-friendly checklist rhythm
+
+**Decided by:** Chey
+
+**Decision:** The set checklist, list checklist, and deck list share a white print layout: the dark DeckPal vector logo, Fraunces titles, Figtree text, warm gray rules, and a narrow cyan progress line. Set cards use three numbered columns with 12-point boxes and pink Printed cards / Secret cards labels; list cards use two columns with set details; deck cards use Pokémon, Trainer, and Energy tables with a have/quantity column. Letter is the default, and `?paper=a4` selects A4. Owned cards are pre-ticked in neutral ink, while missing cards have empty boxes; card names keep the same weight whether owned or missing. Licensed Noto font glyphs render ♀, ♂, δ, ☆, and ◇ where the brand faces lack them. Chey selected these three treatments on 2026-09-27.
+
+**Why:** The old PDFs used an unrelated red accent, nine-point boxes, and repeated rarity lines that made a 230-card set take four pages. Helvetica also corrupted ♀, ♂, δ, ☆, and ◇ in card names. The printed sheet needs to be easy to scan and mark with a pen while spending little ink.
+
+**Implications:** The API build copies the embedded fonts and vector logo into its output, and the cloud function includes those assets. A 230-card Obsidian Flames sample uses three Letter pages instead of four; a 60-card sample deck fits on one page. The cyan progress line and pink section labels use DeckPal's print legible brand shades.
+
+## 2026-09-26 — Replace Profile's owned-cards fan-out with GET /me/cards
+
+**Decided by:** Claude (Sonnet 5), on behalf of @cheyras
+
+**Decision:** Add `GET /me/cards` (`apps/api/src/me/ownedCards.ts`, mounted on
+`meRouter` in `apps/api/src/routes/me.ts`) — one bounded, paged, optionally
+searched, RLS-respecting query over `collection_item` (`q`, `sort=value|recent`,
+`page`, `pageSize`, max 100) that answers "what do I own" directly, mirroring
+the join `packages/agent-tools/src/tools/collection.ts`'s `collection_summary`
+already uses (`collection_item` → `card_variant` → `card`/`card_set`/`series`,
+plus a best-USD-price CTE). `apps/web/src/routes/Profile.tsx`'s `useOwnedCards()`
+now calls it twice: a small, always-on query (`pageSize=3`) for the banner, and
+a larger, searchable one (`pageSize=48`) gated `enabled: picking != null` for
+the "Pick a Showcase Card" sheet — loaded only once that sheet actually opens.
+The picker also gained a search box, and an error state with Retry (a small,
+additive `onRetry` prop on the shared `ErrorState`, `apps/web/src/components/ui.tsx`)
+instead of silently rendering "You don't own any cards yet" on a failed fetch.
+
+**Why (UXC-04, ux-collection audit):** The old `useOwnedCards()` paged the
+captured-species grid (`GET /insights/pokedex`) and then fetched
+`GET /insights/pokedex/:speciesId` once per captured species via
+`Promise.all` — 1 + N requests on *every* Profile visit, N up to the size of
+the Pokédex, whether or not the picker was ever opened. `Promise.all` rejects
+on the first failure, so the picker's catch-all empty branch then told a
+collector who owned thousands of cards "You don't own any cards yet." The
+derivation also walked the dex, so Trainers and Energy (no species) could
+never be showcased.
+
+**Verification.** Against the audit's own fixture pattern (a copy of
+`deckpal-audit-ux-collection/.sim/{server,ext}.mjs`, extended with the new
+endpoint, run on this branch's own port and dist so before/after came from one
+consistent fixture — see `.sim/` in this worktree, untracked) with the heavy
+persona (867 captured species): a bare `/profile` visit dropped from **883
+network requests (867 of them `/insights/pokedex/:id`, one per species)** to
+**16 requests, 0 of them species detail** — the fan-out is gone, not merely
+batched. Opening the showcase picker now costs exactly one additional
+`/me/cards` request (was already-cached/zero, since the old fan-out had
+already paid its cost up front). Time-to-network-idle for the bare visit fell
+from **~18.5–19.3 s** to **~0.8–1.0 s**, at both 390×844 and 1440×900 — a
+directional figure only (machine load and the fixture's simulated image
+redirects affect absolute timing; the request counts are the load-independent
+evidence). Separately, `apps/api/src/me/ownedCards.ts`'s query-builder was
+verified against a real local disposable Postgres (two users, disjoint
+`collection_item` rows): each user's page contained only their own cards, and
+a third user with no rows saw an empty page, not an error or someone else's
+cards — the same defense-in-depth `WHERE user_id = $1` pattern every other
+`/me/*` and catalog route in this app already uses.
+
+**Implications:** `apps/web/src/lib/api.ts` gained `ownedCards()` and the
+`OwnedCard`/`OwnedCardsResponse` types. `tests/browser/admin.mjs`'s shared
+fixture gained stubs for `/api/me/cards` and `/api/me/showcase` (Profile's
+banner query now fires on every fixture-driven `/profile` visit across the
+existing browser suite, not just this feature's own test).
+`tests/browser/profileOwnedCards.mts` is a new, self-contained browser check
+(registered in `test:browser` by `tests/browser/profileOwnedCardsSuite.mjs`) asserting the request-count
+contract directly: no `/insights/pokedex/:id` calls ever, at most one
+`/me/cards` request on a bare visit, and at most one more from opening the
+picker. `apps/api/src/me/__tests__/ownedCards.test.ts` is a pure unit test
+(no DB, added to `deckpal-api`'s `test:pure`) proving the query always binds
+the caller's own id as the first parameter and never interpolates it, a
+search term, or paging into the SQL text. No other surface in `apps/web`
+shared this hook or this fan-out pattern (`api.dex`/`api.species` are each
+called exactly once elsewhere, for the Pokédex grid and a single species page
+respectively) — nothing else needed the same fix.
+
+After migration 074 introduced the `browsable_card` view, the owned-cards
+query joined that view so an already-owned Pocket card remains excluded from
+Profile browsing. The disposable Pocket fixture checks the real query.
+
+## 2026-09-26 — Scanner voice commands: a closed grammar, pending chips, and an opt-in beta
+**Decided by:** Chey (via Claude)
+
+**Decision:** Voice is a capability of the continuous scanner itself (`apps/web/src/scan/voice/`). The reader talks while scanning and the list corrects itself, so detection only has to be a good default. The smallest version that is safe to put on a real phone:
+
+- **Grammar (closed, fuzzy).** Printing: normal / regular / non-holo, holo / holofoil, reverse holo, plus the modifiers that tell printings of one finish apart (first edition, shadowless, unlimited, Poké Ball, Master Ball, stamped, league, cosmos). Quantity: "two of those", "three copies", "times four", "make it two", a bare "two", "twenty two", and "two reverse holos" (quantity and printing in one breath); number homophones ("to", "for") count only inside a quantity frame. Remove: "remove / delete / discard / get rid of it". Undo: "undo / cancel / never mind / keep it". "Stop listening". Matching is a phonetic-ish edit distance against this list only, because recognizers mishear card words ("reverse hollow" was measured on iOS 18.6) and we cannot teach them. The grammar, fillers and card names must explain every word before anything acts, so conversation that merely contains "reverse holo" does nothing. A stray word is as likely a card name we couldn't find as it is noise, and guessing sends the change to a card nobody meant. The cost is repeating a command that was wrapped in stray words, which is the cheap direction to be wrong in. Anything said with "not", "can't", "don't" or "never" in it counts as an objection, and nothing happens. The exception is "not a holo", which collectors mean as Normal. "No, remove it" still removes, because "no" starts a correction. Nothing happens either for a question or a wish ("is this a reverse holo?", "can I remove the Charizard?", "I might remove it", "do you have a reverse holo?"), for an utterance that names two different cards, for "remove" combined with an edit in one breath, or for a count outside 1–99. A refusal in any of the recognizer's alternative guesses beats a command in another. The last printing said wins, and a printing phrase beats a card that happens to be named like one (the "Poké Ball" trainer card).
+- **Targeting.** "That one" is the most recent CAPTURE at the moment the reader starts speaking, pinned on the utterance's first interim words. It is not the most recent row: a card is usually still being identified when the reader talks about it, and iOS finalises about 3 s after speech ends, by which time the next card may have landed. The row id is the capture id, so a command for a card still in the air waits for its row, and is dropped with a message if the capture is discarded. A spoken card name wins over "that one" and means the most recently scanned card of that name, by shutter time rather than by when its row landed. Names of three letters or more count ("Mew"). A word where a name belongs ("the Pikachu is…") that matches no row refuses the command with "Couldn’t find “pikachu”" rather than falling back to "that one".
+- **Pending chips, confirm and undo.** A command never mutates the list directly. It becomes a pending chip on its row (with a mic, the printing name as the catalog spells it, a draining bar, and ×). "Remove it" strikes the row through, with Keep. Edits apply after 4 s and removals after 5 s unless tapped away or cancelled with "undo". After that, a spoken "undo" reverts the latest applied change (up to 10 steps), while the Undo on a caption reverts exactly the change that caption describes. A removed row returns to its place in scan order. If the reader picks a printing or steps the count by hand during the hold, their edit wins and the voice change is refused ("Kept the change you made to …"). An undo that would put a printing back onto a card the row has since been corrected into is refused, because that variant belongs to the old card. A spoken printing sets `printingPicked`, exactly as the row's own select does. It is checked again against the row when the hold ends, so it is never applied to a card the row has since been corrected into. Leaving the scan step applies everything pending, since the reader has seen those chips and not objected.
+- **While listening.** The Voice toggle sits in the capture bar beside Capture. When the list is expanded, the microphone keeps running while the camera is hidden, so the toggle moves to the list header as an icon and the caption floats above the Verify bar. A caption over the camera shows the words as they stream, then the result ("Venonat → Reverse Holofoil · Undo"), a refusal, or the unmatched words dimmed. A polite `aria-live` region announces outcomes and never interim words. The scanner makes no sound, because any audio playback silently kills the iOS recognizer. Feedback is visual, plus a vibration where the platform supports one (not iOS Safari).
+- **Permission flow.** The first tap on a device shows an explainer sheet before any browser prompt, then iOS shows its own speech-recognition prompt and the site microphone prompt. A refusal reads "Blocked" with instructions. A refusal after the microphone has already worked reads "Paused, tap to resume": iOS may want a fresh gesture after the page has been away.
+- **Failure states.** The recognizer adapter always requests continuous results and re-arms whenever a session ends, which covers Chrome's session-per-utterance and `no-speech` timeouts. A watchdog replaces a session with no sign of life for 20 s, because iOS can die with no error and no `end`. Four sessions in a row that end within 1 s having heard nothing stop the adapter with the reason ("needs a network connection", "keeps stopping") instead of looping. Hiding the page stops listening, and showing it again resumes. Unmounting the route aborts the session. Where the API is absent (Firefox), the feature is hidden.
+- **Privacy copy (the narrow true claim).** "Your browser does the listening. Safari sends your speech to Apple, and Chrome to Google, to turn it into text. DeckPal never receives, records or stores your audio or what you said." No transcript is logged, sent or kept by our code.
+- **Opt-in.** A new feature-catalog row, `scanner_voice` ("Scanner voice commands"), at lifecycle **beta** (migration 073). Beta is off for every tier until the account opts in from Profile → Feature preferences, and that includes Owner. It is not **experimental**, because experimental is switched on automatically for Superadmin/Owner. The web reads `features[].enabled`, and no permission is minted, because voice has no server surface.
+
+**Why:** Chey's framing (2026-09-23) is that voice makes an imperfect detector good enough, provided a misheard word can never silently change the collection. A closed grammar with coverage gating, pending-then-apply and undo are the mechanisms that make that true. The catalog gives a server-side kill switch (`disabled`) and a release path (`released`) without a deploy. Real-iPhone transcription beside the live camera is still unverified, so it ships off by default.
+
+**Implications:** Migration 073 must be applied (`pnpm migrate`) before the opt-in appears. Until then the feature is simply absent, which fails closed. It is numbered after #204's 072, and this PR merges after that one. A regular User can see and opt into the beta row but cannot reach the scanner without `scanner.use`, so the opt-in does nothing for them. If that proves confusing, the row can gain a prerequisite later. Still unverified: real transcription on an iPhone, and recognition running alongside the camera's `getUserMedia` (the camera requests `audio: false`). The fixture-server and Chromium checks drive a fake recognizer. Tests: `scan/voice/__tests__` (grammar against real mistranscriptions, printing choice against real catalog slugs, the queue and undo, the adapter on a fake clock) and `tests/browser/scannerVoice.mts` (the shipping hook and controls on Playwright's fake clock, at 1280 and 390 px).
+
+## 2026-09-26 — Scanner voice preserves symbol-bearing names and gates every commit
+**Decided by:** Chey (via Codex gpt-6-sol)
+**Decision:** Keep gender signs and other identity-bearing symbols distinct during speech normalization; require exact names when those symbols are present. Check persistent voice warnings at the scanner write gate for both Add and “Commit without them,” and clear old unresolved-row confirmation when scanning resumes.
+**Why:** Nidoran♀ and Nidoran♂ previously collapsed into one target, and the retained confirmation could save a batch without acknowledging a failed spoken change.
+**Implications:** A symbol-bearing name must be spoken in full or selected manually. Every scanner commit path waits for explicit warning acknowledgement. The target matrix and both commit-path tests protect the behavior; no schema or deployment change.
+
+
+## 2026-09-26 — Scanner voice protects named cards and failed printings through Verify
+**Decided by:** Chey (via Claude)
+
+**Decision:** Filler words match exactly, so a spoken card name inside a command cannot be consumed by a fuzzy filler phrase; it targets that named capture or the command is refused, even when the name is absent from the list. When a spoken printing change fails, or a command for an in-flight capture cannot settle, Verify keeps its warning visible and Add waits until the reader explicitly chooses to continue without the voice change. Pending changes settle synchronously when Verify is tapped, before the step changes.
+
+**Why:** “Remove the Seel” could otherwise remove the latest capture. A failed printing change or a command whose capture was still identifying could lose its warning as the camera caption disappeared, allowing the default printing to be committed without notice.
+
+**Implications:** A reader may need to repeat an ambiguous command or acknowledge a failed printing before adding the batch. The scanner tests cover both paths, and the focused browser test checks the Verify warning at desktop and phone widths. No schema, permission or deployment change.
+
+
+
+## 2026-09-26 — Scanner voice refuses crossed clauses and named Undo
+**Decided by:** Chey (via Codex gpt-6-sol)
+**Decision:** Treat “then” and punctuation as clause breaks alongside “and” when a named card and a later reference could point to different captures. Refuse a named Undo because the current Undo command can only address the latest action.
+**Why:** A named printing followed by “then that one” could apply the second printing to the named card; “undo the Charizard” could instead reverse Venonat's latest action. Both violate the scanner's one-command, one-target invariant.
+**Implications:** The reader repeats either instruction as a separate command. The grammar tests cover these refusals and their recognizer alternatives; no schema or deployment change.
+
+
+## 2026-09-26 — Scanner voice target and lifecycle invariants
+
+**Decided by:** Chey (via Codex gpt-6-astra)
+
+**Decision:** Separate literal structural tokens from fuzzy printing/name recognition, protect both edges and interiors of fuzzy windows, reserve exact name boundaries, snapshot target context at first speech, and refuse ambiguous targets or conflicting counts. Store unfinished speech and every failed voice action in persistent queue warnings through Verify, cleared only by explicit acknowledgement; deliberate cancellation and supersession remain supported.
+
+**Why:** Repeated review findings came from the same two structural problems: competing fuzzy windows could swallow a card name, and queue exit paths could discard a printing request with only a temporary caption. “The N” versus “then” and an unidentified capture landing during `tick()` are regressions in a larger class, not isolated exceptions.
+
+**Implications:** The closed grammar and opt-in beta remain. Duplicate identical names use latest capture order; ambiguous names require a full name or manual selection. Add is blocked by unresolved voice warnings; accumulated warnings scroll while acknowledgement remains reachable. Table-driven target cases and lifecycle transition tests cover the invariant boundaries; the browser proof covers the shipping hook at 1440px and 390px. Migration 073 and the physical-iPhone speech/camera check remain as previously documented. The supervisor syncs Architecture, Decision Log and Contribution Record to the wiki.
+
+
+## 2026-09-26 — Scanner voice will not turn an absent card name into a printing
+**Decided by:** Chey (via Codex gpt-6-sol)
+**Decision:** Match Cosmos printing words literally, and refuse a printing-like word in a card-name position when no known card or reference anchors the request.
+**Why:** “The Cosmog is a holo” could read the absent Cosmog as a fuzzy Cosmos modifier and change the latest captured card. The parser had full word coverage, so the existing unknown-name refusal did not catch it.
+**Implications:** A misheard Cosmos modifier may need to be repeated. Spoken Cosmog is accepted when that card is in the scan list; when absent, it cannot change another capture. No schema or deployment change.
+
+## 2026-09-26 — Scope the OpenCV code generation exception to the scan harness
+**Decided by:** Chey (via Codex)
+
+**Decision:** Emit the scan harness HTML as a separate, hashed iframe document.
+Give only that asset a CSP with `'unsafe-eval'` in `script-src` and
+`frame-ancestors 'self'`; the `/dev/scan-harness` app document keeps the
+general strict policy. Exclude the iframe asset from the service worker's
+cached shell and precache so it receives its own header on demand. Check that
+OpenCV initializes after following the real Dev tools link.
+
+**Why:** Independent review found that the shipped OpenCV embind wrapper calls
+`new Function()` while registering bindings. `'wasm-unsafe-eval'` alone does
+not permit JavaScript code generation, so the enforcing CSP made the
+diagnostic harness's OpenCV and Fused engines fail despite the page loading.
+The first route-specific policy attempt failed when the app followed its
+ordinary client-side link: no new document request meant no new policy. A
+separate iframe document gets the needed policy regardless of how the parent
+route was reached.
+
+**Implications:** A script injection inside the harness iframe has a weaker
+JavaScript execution boundary than one in the surrounding app. The remaining
+directives match the general policy, except `frame-ancestors 'self'` and the
+matching `X-Frame-Options: SAMEORIGIN` needed for that iframe, and are checked
+for drift. The general header exclusion matches only the hashed `.html` asset:
+an extensionless path sharing its prefix can serve the app shell and must keep
+the general policy. Vercel's SPA rewrite and the service worker's navigation
+fallback exclude the entire `/assets/` tree, so a missing harness-shaped HTML
+file cannot turn into the app shell under the harness policy. A future
+CSP-compatible OpenCV build could remove the exception;
+until then, the browser suite must start OpenCV and check that an active
+service worker preserves the iframe's header.
+
+## 2026-09-26 — Serialize labeler repair and discard per photo
+
+**Decided by:** Chey (via Codex gpt-6-sol)
+**Decision:** HEIC repair and queue discard take the same database transaction lock for an original photo. A retry completes a missing or unreadable replacement sidecar before reporting success. Repair cleanup removes only the old HEIC after verifying the JPEG and sidecar; user discard removes both copies.
+**Why:** Two devices can otherwise race: one may delete the photo while the other writes a replacement after the deletion. An interrupted upload can also leave a JPEG without the metadata needed to list it accurately.
+**Implications:** The lock works across serverless instances. Cloud uses one dedicated worker connection so a browser disconnect cannot release its lock while storage writes continue; self-host uses the request pool without a second checkout. Repair may wait briefly for a concurrent discard; after discard succeeds, retry cannot recreate the photo. Viewing a thumbnail cannot delete its replacement. A missing harvest thumbnail now explains that the photo is unavailable. A small pinned `heic2any` patch removes each completed conversion's worker listener so batches do not retain their input buffers.
+
+## 2026-09-26 — Set pages (and the smart-list rule editor) now fetch every page of a set, not just the first
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** `GET /sets/:setId` keeps its existing `pageSize` cap of 250
+(`clampInt` in `apps/api/src/routes/sets.ts`) — that cap protects the endpoint
+and is correct. What changes is the client: `apps/web/src/lib/api.ts` gains
+`api.setAllCards()`, which fetches page 1, reads `pagination.pageCount`, and —
+only when there's more — fetches the remaining pages in parallel and
+concatenates `cards`, all under the query's existing single query key so
+filters stay client-side and instant. `SetDetail.tsx` (the set page) and
+`ListRuleEditor.tsx` (the smart-list rule editor's rarity-exclusion picker)
+now call `setAllCards` instead of `set`. The page-completeness math
+(`remainingPages`, in the new `apps/web/src/lib/pagePlan.ts`) is a small,
+dependency-free module with its own unit tests, mirroring `jsonContentType.ts`'s
+existing pattern for exactly the reason that file documents: `lib/api.ts` pulls
+in `lib/supabase.ts` → `import.meta.env`, which `node --import tsx --test`
+cannot load, so the fix had to be extracted to stay unit-testable.
+
+**Why:** 9 sets have more than 250 cards (Ascended Heroes 295, SWSH Promos
+307, Fusion Strike 284, Paldea Evolved 279, Cosmic Eclipse 271, Paradox Rift
+266, Scarlet & Violet sv01 258, Unified Minds 258, Surging Sparks 252). Both
+`SetDetail.tsx` and `ListRuleEditor.tsx` requested exactly one page
+(`pageSize: '250'`) and read `.cards` as the whole set. `pagination.total`
+and `pagination.pageCount` on that one response were always correct; nothing
+ever asked for page 2. The cards that silently vanished were always the
+highest numbers — where a set's secret and chase rares sit. In Ascended
+Heroes, all 45 of #251–#295 never rendered, including Pikachu ex #276
+($946.56) — confirmed directly against the live public API in this session:
+`https://deckpal.app/api/sets/me02.5` returns 250 cards ending at #250 (Fan
+Rotom) from one page, and 295 cards ending at #295 (Mega Dragonite ex) —
+Pikachu ex #276 at $946.56 included — once `pagination.pageCount` is
+followed. Signed in, the have/need counts silently disagreed with the header
+for the same reason: the Have/Need/Dupes strip is computed client-side from
+whatever `cards` came back, so a truncated fetch under-reports `Need`
+specifically (a card past #250 that you don't own never appears as
+"need" — it just isn't there), which is the more dangerous half of the bug for
+a completionist. Checked every other client fetch that reads a `pagination`
+block against the same failure shape (search results, the Pokédex/dex index,
+deck battle logs, series/list pages, PDF/checklist export, the agent-tools MCP
+catalog search): search and battle logs already page through a real
+Prev/Next UI; series, lists and the PDF/checklist export query the database
+directly with no page cap at all; the agent-tools catalog search tool exposes
+`page`/`page_size` to the calling agent with an explicit "more pages" footer
+rather than silently dropping rows. The Pokédex/dex index (`PokedexIndex.tsx`,
+`Profile.tsx`) requests `pageSize: '1025'`, which happens to equal both the
+server's cap (`clampInt(..., 1, 1025)`) and the current species total, so it
+is not truncated today — but it is the same "hope the cap covers it" shape,
+flagged as a follow-up rather than changed here (see Implications).
+
+**Implications:** Every set page (grid, table and binder views) and the smart
+list rule editor's rarity picker now show every card in a set regardless of
+size, at the cost of one extra parallel request only for the 9 sets over the
+cap — every other set is unaffected. Verified: `pnpm --filter deckpal-web
+test:insights` (new `pagePlan.test.ts`, 7 cases) and `pnpm test:browser` (121
+cases, unrelated to this change but confirms no regression) both pass;
+`pnpm -r --workspace-concurrency=1 exec tsc --noEmit` and `pnpm --filter
+deckpal-web build` are clean; a synthetic 300-card fixture (`.sim/server.mjs`
+in the `set250` worktree, port 5390, #001–280 owned / #281–300 missing,
+deliberately straddling the 250-row page boundary) renders card #300 and
+shows a reconciled "Have (280) · Need (20)" against a "280/300 Collected"
+header in real headless Chromium at both 390px and 1440px. The Pokédex/dex
+index's matching cap-equals-total pattern is not fixed here (it isn't broken
+today, and fixing it means also raising `dex.ts`/`insights.ts`'s server-side
+cap, which is a separate, deliberate change) — flagged for a follow-up rather
+than folded into this PR's blast radius.
+
+## 2026-09-26 — Settle admitted import fixes under the shared wallet lock
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** A paid import fix debits one whole-credit hold when admitted. Its measured fractional cost is settled exactly once with any unused hold returned in the same ledger transaction. Settlement remains available to a trusted server request after the account is suspended; suspension still bars new work. A candidate lookup truncated at 400 printings offers no suggestion for that line.
+
+**Why:** Counting pending fixes did not stop a simultaneous chat spend from consuming the last credit. Requiring an active account at settlement stranded the cost of work already performed. An incomplete printing page could hide another gameplay identity.
+
+**Implications:** Migration 077 records the hold by request and preserves the existing whole-credit wallet and fractional carry. The API retries idempotent settlement; a wallet read releases an unsettled hold after 15 minutes and records unknown provider cost. Rare provider cost above the hold remains visible as debt through the wallet's established overrun rule. The import dialog asks the reader to resolve catalogue lines whose candidate search was truncated, and refreshes the cached wallet when a fix finishes. Repair cost remains visible in usage history but does not enter planning price estimates.
+
+## 2026-09-26 — Ship a CSP, frame-ancestors, nosniff, Referrer-Policy and Permissions-Policy for the SPA; fix private-API cache headers to no-store
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Add a third `headers` rule to `vercel.json`, scoped to
+`/((?!api/).*)` (everything except `/api/*`, which already gets an equivalent
+set from `helmet()`), carrying an enforcing `Content-Security-Policy`,
+`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin` and a `Permissions-Policy`
+that keeps `camera=(self)` and `microphone=(self)` allowed. Separately, fix
+`apps/api/src/http.ts`'s `userCache()` (every private collection/decks/lists/
+dex/insights/avatar/export response) and `apps/api/src/export/router.ts`'s
+PDF headers from `private, no-cache, must-revalidate` to `private, no-store`,
+matching this document's existing "all private APIs are no-store" promise.
+
+**Why:** The security audit (2026-09-26, SEC-03/SEC-14) found that Vercel's
+static layer — which serves this app's HTML directly, never through Express —
+shipped none of these headers, while the Supabase session (including its
+refresh token) lives in `localStorage`: a single XSS would be a persistent
+account takeover, not just a stolen session, and the app could be framed by
+any site (confirmed: `/authorize`, the OAuth consent screen, rendered inside
+a hostile iframe in a headless-browser proof). Separately, `userCache()`'s
+`no-cache` still permits a shared disk cache to hold a revalidated copy of
+one account's collection JSON after that account signs out on a shared
+device, which `SECURITY.md` already promises does not happen.
+
+**Two corrections to the audit's suggested fix, found by reading the actual
+code rather than shipping its policy verbatim:**
+1. The audit suggested moving `apps/web/index.html`'s inline first-paint
+   watchdog to a static file to avoid a CSP hash entirely ("simpler"). That
+   file's own comment says the opposite is required: "IT IS INLINE, AND IT
+   MUST STAY INLINE. A watchdog that needs a request of its own cannot cover
+   a failure to fetch" — externalizing it would reintroduce the exact
+   "blank page, no explanation" bug (issue #75) it exists to prevent. Kept it
+   inline and allow-listed it by its exact `sha256-` hash instead, guarded by
+   a new `scripts/check-security-headers.mjs` (wired into `test:security-headers`
+   and CI) that recomputes the hash from the live file on every run and fails
+   loudly if it no longer matches `vercel.json` — so a future edit to that
+   script cannot silently ship a CSP that blocks it. The same check found a
+   second real inline script this app ships: `/dev/scan-harness`
+   (`diagnostics.view`-gated, but a real production route) embeds a
+   5,800-line card-detector bakeoff tool as a single classic `<script>` via
+   `<iframe srcDoc={...}>` — a srcdoc document with no CSP of its own is
+   checked against the *embedding* page's `script-src` — so it gets its own
+   hash in the same policy, verified the same way.
+2. The audit's example policy's `frame-src` listed only Stripe's two hosts.
+   `/dev/decke-compare` (same `diagnostics.view` gate) renders a same-origin
+   recursive `<iframe src={window.location.pathname}?frame=...}>` to run the
+   shipped Deck-E glb beside a candidate side by side — a real navigation
+   that `frame-src` without `'self'` would have blocked. Added `'self'`.
+3. Hardened one more spot past the audit's literal policy: `img-src` and
+   `connect-src` allow `https://*.supabase.co`/`wss://*.supabase.co` as a
+   wildcard rather than this deployment's one project hostname, so any
+   Vercel+Supabase fork (`DEPLOYMENT.md`) is covered without editing
+   `vercel.json` for its own project ref.
+
+**Shipped enforcing, not `Content-Security-Policy-Report-Only`:** this app has
+no `report-uri`/`report-to` collector, so report-only mode would collect
+nothing from real users and simply delay real protection for a policy that
+was going to ship unchanged regardless. Verified instead by building the real
+app from this branch and crawling every route — signed out and signed in as
+an owner with `decke.use`/`scanner.use`/`diagnostics.view` — in Chromium AND
+WebKit against the exact literal CSP parsed live out of `vercel.json`
+(`tests/browser/securityHeaders.mjs`, wired into `scripts/test-browser.mjs`
+so it now runs on every `pnpm test:browser`, i.e. every PR): 0
+`securitypolicyviolation` events. Also exercised, with 0 violations: the
+scanner's real camera (Chromium fake-device flags, confirms a live
+`MediaStream` reaches the `<video>` element), the Deck-E character bubble and
+its runtime chunk, service worker registration, and a dedicated allow/deny
+probe proving `script-src` allows `https://js.stripe.com/v3/` and `img-src`/
+`connect-src` allow a `*.supabase.co`-shaped origin while an arbitrary
+third-party host on both directives is blocked and visibly reported as a
+`securitypolicyviolation` (not a silent no-op).
+
+**Implications:** Self-host is unaffected (no `vercel.json`; already gets
+helmet's headers, per `SECURITY.md`). A future contributor who edits the
+watchdog script or the scan-harness tool will get a clear, specific CI
+failure naming the stale hash rather than a silently-broken feature in
+production. `scripts/check-security-headers.mjs` also asserts the header
+rule's source regex still excludes `/api/*` while covering ordinary app,
+auth and `.well-known` paths, the same "parse the real regex, don't trust the
+string" approach `scripts/check-redirects.mjs` uses for the deckscout.io
+redirect. If a legitimate new origin is ever needed (a new image host, a new
+payment step), it has to be added to the CSP explicitly — that friction is
+the point.
+
+## 2026-09-26 — "Show me" is one planned motion: one scroll owner, and a tool answers when he lands
+**Decided by:** Chey (via Claude)
+**Decision:** Deck-E taking the reader to something is one choreography with one owner of each moving part. (1) Only his flight scrolls the page on his behalf (`flyTo` with `scrollWith`, on the flight's clock). A page asked to `decke:reveal` a card answers by MOUNTING its row (`GridView`'s `rangeExtractor`), never by scrolling to it; `SetDetail` answers a card it can never show with an immediate `decke:reveal-miss`. (2) A driven flight aims at where the target WILL be when the scroll lands (`DeckE.planned`), and a queued via-background leg is re-solved when it launches (`viaLeg`); a presentation that rests on the far plane flies there in one leg. (3) Long pages are thrown to within `MAX_GLIDE_SCREENS` (1.5) of the target and the rest is glided with him — thrown before the new page first paints after a navigation. (4) Nothing moves him but a flight: `DeckE.hold()` pins him to the spot he occupies before the chat minimises, before a `goTo` navigates, and before a press that may navigate. (5) A driven scroll ends on the reader's real input (wheel, touch, scroll keys), never on `scrollY` disagreeing with the last write; a target the reader scrolls out of view is not chased, and the tool says he stopped short. (6) `flyTo` and a `goTo` with a selector answer from the engine's arrival callback, bounded by how long he is actually in the air rather than by a wall-clock cap. Also fixed on the way: journeys dropped `point` (sent as `then`), `ensure` waited only for the opener, a walk counted typing in the chat as "you took over", the speech bubble never avoided the ringed card (it was handed an `id` card tiles do not have), `screenRect` ignored the in-flight page shift, `returnHome` left a queued leg to fire, a stale 250 ms document-height cache read a navigation's scroll as an 18,350 px rubber-band, and the ring now settles in and fades out. (7) His speech bubble rides him: it follows `DeckE.onFrame` (the frame he is drawn in, written as a transform, no React render) instead of a position polled at 8 Hz; its side is chosen only at beats — when it appears and when he lands, or when it would cover him or the ringed card — for the line it will hold, preferring the nearest clear slot, and a change of side is eased on his clock; new words grow it away from him from the edge that faces him; it shows only his current line (`currentLine`: the words since his last action), with typing dots in place while the next line is coming. Caption slots above and below the ringed card keep it beside him on a phone. (8) The router does not reset scroll for a navigation that shows something (`resetScroll: false`); his first scroll is the page's first scroll. A Stop settles an arrival wait at once, a driven scroll also ends when the scroll lands somewhere the drive never wrote for two frames (the scrollbar), and scroll keys pressed in a field or on a control do not count as the reader taking over.
+**Why:** Measured on "show me my Charizard" (card 199 of 250, another route), headless Chromium at 1440x900 with a GPU, back to back under the machine lock: ask-to-ring 4.7 s → 1.9 s; page scrolls 2 glides → 1 jump + 1 glide; single-frame snaps 4 (worst 668 px) → 0 (worst 16 px); landing 460 px from the card → 14 px; the model's "There it is" streamed mid-flight → after the ring. Phone 4.1 → 2.0 s; WebKit 3.6 → 1.9 s; iOS Safari (simulator) 4.2 → 3.2 s, where before the page stopped short because Safari reads `scrollY` back a frame late and the drive took that for the reader. The bubble moved against him by up to 668 px in a single frame (desktop) and 405 px (phone WebKit) and appended the arrival line to the departure line; now at most 2–18 px outside its one eased change of side, on desktop, phone, WebKit and iOS Safari. Under 4x CPU throttling at phone size, dropped frames during the trip went 41–44 → 9. Earlier fixes did not stick because each one added a watcher or a wait for one symptom (the grid's smooth scroll was made to take turns with the flight's instead of being removed; a fixed 1.1 s beat stood in for "he has landed") and none was ever measured again: the only CI check of Deck-E asserted where he stood, never how he moved.
+**Implications:** `tests/browser/deckeShow.mjs` now advances the real engine 1/60 s per frame without drawing it (`DeckE.simulate`) in Chromium and WebKit, desktop and 390 px, and fails on a second scroll, a snap over 90 px, a landing over 40 px from the card, an answer sent before the ring, a bubble that moves more than 24 px against him in a frame or changes side more than twice, a slow "no" for a missing card, a chased target after a reader's scroll, or a glide under reduced motion; it runs WebKit at phone width too, and fails on the app as it was. Any new way to show something must be added to it. Anything else that rides him (a label, a pointer) must follow `onFrame`, not a poll. A page that owns a virtualized list must answer `decke:reveal` by mounting, not scrolling (the Table view in #217 must follow this). Test builds set `VITE_DECKE_TEST_HANDLE=1` to expose the engine; production never does. The rules are restated for engine readers in `apps/web/src/character/decke/README.md`, "Showing someone something: the rules".
+
+## 2026-09-26 — Six permission-gated tool chunks stop shipping to every visitor's precache
+
+**Decided by:** Claude (Sonnet 5), on behalf of @cheyras (PERF-04)
+
+**Decision:** Add `DesignSystem-*.js`, `ScanHarness-*.js`, `QuadLabeler-*.js`,
+`ChatUi-*.js`, `DeckeCompare-*.js` and `QuadHarvest-*.js` to `vite.config.ts`'s
+`globIgnores`, the same convention as the existing `Decke-*`/`models/**`/
+`dev-assets/**`/`scan-assets/**` exclusions; and add a fourth `check-precache.mjs`
+gate that fails the build if any of the six routes' chunks re-enter the precache
+manifest, resolved by SOURCE PATH via Vite's build manifest (`build.manifest:
+true`) rather than by their hashed output name.
+
+**Why:**
+
+`/design`, `/dev/chat-ui`, `/dev/decke-compare`, `/dev/scan-harness`,
+`/dev/quad-labeler` and `/dev/quad-harvest` are all `requireCapability()`-gated
+in `main.tsx` — closed to everyone but a permitted owner/contributor account,
+the identical shape of gate as `/dev/decke`. All six are already lazy-loaded via
+`lazyRoute()`, exactly like `/dev/decke`. But unlike `/dev/decke`, none of the
+six were ever added to `globIgnores`, so the eager PWA precache (`globPatterns:
+['**/*.{js,css,html,woff2,svg,png}']`) picked them all up and shipped them to
+every visitor's Cache Storage on first load — signed-out visitors included.
+
+Measured from a clean `pnpm --filter deckpal-web build` in a disposable
+worktree (`~/deckpal-precache`):
+
+| | precache entries | precache size |
+|---|---|---|
+| before | 43 | 2893.66 KiB |
+| after | **37** | **2367.61 KiB** |
+
+−6 entries, −526.05 KiB — matching the standing perf audit's independent
+estimate of 538.6 kB raw / 171.9 kB gzip across the six chunks, about 19% of the
+manifest, for tooling that only a handful of accounts can even open.
+
+Verified live (headless Chromium against the real built dist and a real service
+worker, using the repo's own `tests/browser/admin.mjs` fixture with its 'owner'
+actor granting every permission): all six routes still render correctly, each
+chunk fetched fresh over the network (`response.fromServiceWorker() === false`,
+HTTP 200) rather than from any SW cache; a direct `caches.open()` dump of every
+Cache Storage bucket after visiting all six confirms none of the six chunks
+lands in any cache.
+
+**The fragility this closes.** `check-precache.mjs` gate ONE's own header
+comment already explains why a name-based `globIgnores` exclusion is fragile:
+rename the route file, or give a second module a reason to import it, and
+Rollup can emit a different chunk name the glob no longer matches. The three.js
+exclusion gets a content-based backstop (gate ONE greps compiled output for
+`WebGLRenderer`); these six have no such marker — they are just React panels —
+so gate FOUR instead resolves each route from Vite's build manifest
+(`dist/.vite/manifest.json`, written because `build.manifest: true` is now set)
+BY SOURCE PATH, the one identifier that does not change when a chunk is renamed
+or merged. Verified both failure modes directly: temporarily dropping
+`assets/ScanHarness-*.js` from `globIgnores` fails the build with the chunk
+named and its route/permission printed; renaming a route's manifest key
+(simulating a file move) fails it with a different, equally actionable message
+naming the route and telling you to update this file and `globIgnores`
+together.
+
+**Implications:**
+
+- **Gate FOUR is the control, not the glob.** Same lesson as gates ONE and
+  THREE: if a future refactor renames one of these six route files or gives its
+  chunk a second importer, the build fails loudly with the route and permission
+  named, instead of silently shipping the chunk to everyone again.
+- **`dist/.vite/manifest.json` is a build-time-only artifact.** It matches no
+  `globPatterns` entry, so it is never itself precached, and nothing at runtime
+  reads it — it exists solely for this gate.
+- **Offline behavior for these six changes in degree, not in kind.** `sw.ts`
+  has no runtime-cache route for arbitrary JS chunks outside card/set art, the
+  Decke-runtime path and the app-shell precache — an excluded chunk is simply
+  never cached, online-only, the same as the four exclusions already shipped.
+  `lib/lazyRoute.ts`'s existing stale-shell recovery (reload once via
+  `activateLatest()`, then surface the real error) already covers exactly this
+  failure shape; these six inherit it for free because they already use
+  `lazyRoute()`.
+- **Not independently re-measured:** Lighthouse/TTI, because none of these six
+  chunks were ever on the critical path or render-blocking (PERF-01 is the
+  separate, much larger finding about the entry chunk itself) — this fix only
+  changes what the service worker fetches in the background on first install,
+  not first-paint timing.
+
+## 2026-09-26 — Store decisions separately and validate the archive
+**Decided by:** Chey (via Codex)
+
+**Decision:** Keep one decision per dated file under `decisions/YYYY/`. Preserve the 343 dated entries from the former `DECISIONS.md` in their original order and with their body bytes unchanged. Keep its opening note and five undated progress sections under `decisions/legacy/`. Make `DECISIONS.md` a guide and keep a historical index for old date citations. Provide a CLI for reading and adding decisions, a branch converter for old append-only PRs, a wiki generator, and a CI check of the archive and guide.
+
+**Why:** Every open PR that appended to the 1.3 MB shared log conflicted after another PR merged. GitHub then skipped CI for the conflicting PR. Chey approved automating this so contributors no longer have to resolve the same document conflict repeatedly.
+
+**Implications:** New decisions must be files, with front matter for date, title, decider, areas, and explicit supersessions. `pnpm decisions:check` proves the historical body hashes and complete original document hash, rejects dated entries in the guide, and rejects misnamed Markdown files rather than silently omitting them from search and the wiki. Existing branches should merge main and run `pnpm decisions adopt-branch`, including while another file is conflicted; it extracts their added entries and restores the new guide. On the first merge from an old branch, it accepts untouched conflict markers only after checking all three Git index stages against the old log and new guide; altered markers or edits to an existing decision require manual review. It stops if a decision was corrected after that merge rather than discarding the correction. The wiki Decision Log is generated from the files after a decision changes. The migration does not normalize whitespace, line endings, punctuation, or entry order; only the new front matter and filenames add metadata. The archived Markdown is pinned to LF line endings so its byte check works on Windows.
+
+## 2026-09-26 — Test coverage for every write/revert tool in packages/agent-tools
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Added handler-level CONTRACT tests for the 11 write/destructive tools in `@deckpal/agent-tools` (every tool with `readOnlyHint: false` or `destructiveHint: true`), following the package's existing stub-`Ctx` convention (no database, no network — `ctx.db`/`ctx.api` mocks, the same pattern `toolErrors.test.ts` and `deckIntel-infer.test.ts` already use). Five new files under `packages/agent-tools/src/__tests__/`, 68 tests, all passing:
+
+- `logging.test.ts` — `log_cards`, the tool with the documented 2026-08-19 "silent-success incident" (4x quantity inflation from a retried timed-out call). Pins the happy path, that two identical calls derive the SAME idempotency key (so a real retry reads back as `REPLAYED`, never a second application), that `whatLanded` probes more than one 15-minute bucket before giving up (the boundary-crossing case the fix's own comment calls out), `dry_run` always forwarding `dryRun` to the API, the delta/quantity/ambiguity contract per item, the multi-input-row-folds-to-one-result-row case, and that the owned-quantity lookup is scoped by `ctx.userId` (two different users never see or affect each other's counts).
+- `decks-mutations.test.ts` — `save_deck`, `delete_deck`.
+- `history.test.ts` — `mutation_history`, `revert`.
+- `lists-mutations.test.ts` — `edit_list`, `delete_list`.
+- `deckIntel-mutations.test.ts` — `deck_strategy`, plus the APPLY paths (dry_run:false) of `add_battle_log`/`edit_battle_log`/`deck_history revert_to` that were previously only pinned in their dry-run form, and `delete_battle_log` in full.
+
+Every write tool now has coverage of: the happy path, `dry_run` sending no mutating call, STRICT (exact-id-or-exact-name) resolution on approximate names, and each tool's destructive shapes (soft-delete/restore/purge) sending exactly the request they claim to.
+
+**Why:** QUAL-04 (quality audit) found every write/revert handler in this package untested, `log_cards` most pointedly — it is the one surface where an AI agent (Claude via MCP, or Deck-E) directly mutates a real user's collection, decks, or lists, and it already has a real production incident on its record. No test caught that incident before it shipped; this closes that gap going forward.
+
+**Implications:** No behavior changed — test-only PR, no bugs found that needed a fix. `pnpm --filter @deckpal/agent-tools test:variants` (`node --test src/__tests__/*.test.ts`) picks up all five new files automatically via the existing glob; no CI workflow edit was needed since `.github/workflows/ci.yml`'s "Variant classification + agent-tools guards" step already runs that script. Two other open PRs touch the same tools: `fix/deck-builder-data` (#216, `deck_history`/`revert`) and `fix/catalog-bugs` (#215, `resolve.ts`/`log_cards` resolution) — once either merges, the corresponding assertions in `logging.test.ts` or `deckIntel-mutations.test.ts` may need a trivial update to match the new behavior.
+
+## 2026-09-26 — The offline banner must never lie and never cover a sheet
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Three changes to `apps/web/src/components/PwaUi.tsx` and its
+supporting modules:
+
+1. **Layering:** `theme.css`'s `--z-toast` token moves from `9999` to `50` —
+   above `--z-chrome` (20, app nav/header) but below `--z-modal` (100, every
+   `Sheet`). The install pill / offline banner / update toast were the only
+   things in the app painting above an open modal; now Sheet's own scrim dims
+   them exactly like the rest of the page behind it, instead of them floating
+   over the sheet's footer. Chosen over "suppress the toast layer while a
+   sheet is open" or "move it to the top": a shared z-index token is a
+   one-line, permanent fix that needs no new open/closed state to track, and
+   it fixes every current and future `Sheet` at once, not just Bug Report and
+   Add Cards.
+2. **Truthfulness:** the offline banner now reads `useConnectivity()`
+   (`apps/web/src/lib/useConnectivity.ts`), not the raw `useOnline()` hint.
+   `navigator.onLine` is confirmed with a cheap same-origin probe
+   (`api.ts#pingReachable`, hitting `/me` — deliberately not `/health`, which
+   `sw.ts`'s `publicCatalog` allowlist routes NetworkFirst and could answer
+   from a stale cache while genuinely offline) on mount, on the `online` and
+   `offline` events, and on window `focus`. The decision table lives in
+   `apps/web/src/lib/connectivity.ts` (pure, unit-tested): a settled probe
+   wins outright either direction; an errored probe (a real network failure)
+   reports offline even over a hint that says online; a timed-out probe is
+   inconclusive and falls back to the hint. No polling — event-driven only.
+   `lib/useOnline.ts` (the raw hint) is UNCHANGED and still backs the
+   collection-write gate in CardDetail/CardTile/TableView, which wants
+   "offline → disable, online → let it try and surface any real error" and
+   is fine with an occasional false disable; the banner makes a claim the
+   write-gate never does, so it alone earns the extra round trip.
+3. **Safe-area:** `PwaUi`'s two fixed bottom-pinned wrappers now sit at
+   `bottom: calc(16px + env(safe-area-inset-bottom))` instead of a bare
+   `16px`, matching `Sheet.tsx`'s own footer padding idiom, so the toasts
+   clear the home indicator on a Home-Screen install (flagged but left
+   unfixed by the 2026-09 R5 mobile-layout research pass).
+
+**Why:** Observed in the iOS Simulator: `navigator.onLine` reported `false`
+while every real request succeeded, so the banner said "Offline." on a working
+connection and never corrected itself — a banner that lies erodes trust in
+every other status the app shows. Separately, the banner's `z-index: 9999`
+painted over the Bug Report sheet's Submit/Cancel footer and the Add Cards
+results, unreachable underneath it; a user who is genuinely offline could not
+submit a bug report about it.
+
+**Implications:** `api.ts` gains one bespoke, auth-free, no-retry probe
+(`pingReachable`/`api.ping`) alongside its existing `keepaliveJson`/`upload`
+bespoke helpers — same "owns the base path" contract, enforced by
+`scripts/check-api-base.mjs`. A known, explicitly out-of-scope gap: Deck-E's
+own chat panel (`DeckeChat.tsx`) is a hand-rolled overlay, not built on
+`Sheet`, and its z-index (15–25) sits below the new `--z-toast: 50` too — the
+same class of collision could still occur there and is left for a future pass
+rather than expanding this fix into an unrelated, heavily-tested surface.
+
+**Evidence:** `apps/web/src/lib/__tests__/connectivity.test.ts` (4 cases: the
+decision table plus a flapping sequence) and a new
+`tests/browser/offline.mjs`, wired into `pnpm test:browser`, using the real
+`PwaUi` and `Sheet` components against a real fetch — a lying
+`navigator.onLine` over a reachable network, a real `context.setOffline`
+round trip at 1280px and 390px, and an open sheet's Submit button hit-tested
+on top of the banner while genuinely offline. Manually re-verified against
+the signed-in app (sim fixture, port 5320) with headless Playwright:
+screenshots of all of the above plus the real Bug Report sheet.
+
+
+## 2026-09-26 — The topmost dialog owns keyboard focus
+
+**Decided by:** Chey (via Codex)
+
+**Decision:** The phone navigation drawer handles Escape and Tab only while it is the topmost modal dialog, matching the shared Sheet component's rule.
+
+**Why:** The header can open the bug report sheet while the drawer remains open. The drawer's capture listener otherwise intercepts backward Tab from the sheet and pulls focus behind the visible dialog.
+
+**Implications:** A dialog above the drawer owns its keyboard loop until it closes; the drawer resumes its own focus trap afterward.
+
+## 2026-09-26 — Two Astra findings on the offline-banner probe, both fixed
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** Two corrections to the reachability probe from the entry above, both raised by the required independent Astra review on PR #211:
+
+1. `useConnectivity.ts` schedules a bounded 5-second self-retry
+   (`RETRY_WHILE_OFFLINE_MS`) while — and only while — the banner is
+   confirmed offline, cancelled the instant a check clears it. Without this,
+   a single transient probe failure with `navigator.onLine` staying `true`
+   and the tab staying focused fired none of the `online`/`offline`/`focus`
+   events the hook listened for, so the banner would show "Offline." forever
+   after one bad request on an otherwise-working connection.
+2. `api.ts#pingReachable` now fetches with `redirect: 'manual'`. Self-host's
+   supported reverse-proxy-auth deployment turns an expired session into a
+   3xx to a cross-origin login page (the same shape `sw.ts`'s SSO guard
+   already exists for); default `fetch` FOLLOWS that redirect, and a login
+   page with no CORS headers for this origin makes the followed request
+   reject — reporting a perfectly reachable proxy as offline, and (after
+   fix 1) retrying on a timer forever. `redirect: 'manual'` stops at the 3xx
+   itself: fetch resolves with an opaque `type: 'opaqueredirect'` response
+   instead of throwing, which is the reachability evidence the probe wants
+   — the response body is never read, so an opaque one is no loss.
+
+**Why:** Both are exactly the class of bug an independent adversarial pass
+exists to catch before merge rather than after a self-host operator reports
+"the app thinks I'm offline and won't stop retrying."
+
+**Implications:** `tests/browser/offline.mjs` gained a fourth case
+(`recovers-without-window-event`) simulating a transient probe failure via a
+page-level route abort, asserting the banner clears on its own within the
+retry window. The redirect fix has no unit-level regression test (it needs a
+real cross-origin redirect target, which the existing fixture harness
+doesn't model) — verified by code review against `sw.ts`'s own documented SSO
+scenario and the `fetch()` `redirect: 'manual'` spec instead. Also bumped
+`.github/workflows/browser.yml`'s timeout from 15 to 20 minutes: a CI run on
+this branch (36267286821) hit the ceiling with both cloud and self-host
+admin/feedback journeys complete but the chat/offline fixture never reached;
+a full local run measured ~18 minutes on the (contended) dev machine.
+
+## 2026-09-26 — Use confirmed connectivity for save refusals
+
+**Decided by:** Chey (via Claude)
+
+**Decision:** The offline banner, collection counters, and list and deck write
+gate use the same server probe result. A successful probe permits writes even
+when `navigator.onLine` is false. A failed probe refuses them up front. While
+the probe is pending or timed out, a write is attempted and its existing save
+lane reports the result.
+
+**Why:** On iOS and some flaky networks, the browser can claim it is offline
+while DeckPal reaches the server. The old split hid the offline banner yet
+refused a working list or deck save with “You're offline.”
+
+**Implications:** No offline write queue is added. Confirmed offline still
+refuses before sending, and an attempted write still saves or rolls back with
+its existing message. A timed-out probe no longer falls back to the browser
+hint for the banner; neither surface claims an outage without confirmation.
+Browser and unit tests cover
+the false browser hint, confirmed offline, and unknown states.
+
+## 2026-09-26 — Virtualize ListDetail's Table view (PERF-03)
+**Decided by:** Chey (via Claude)
+
+**Decision:** `TableView.tsx` (the Table view mode for `ListDetail` and `SetDetail`) now
+renders its rows through the same `useWindowVirtualizer` window-scroll row-virtualizer
+`GridView.tsx` already uses, instead of `cards.map()` over the whole array. Only rows near the
+viewport (plus overscan) are ever mounted, regardless of list length. Added a static (see
+below) column-header legend and formal `role="list"`/`"listitem"` + `aria-setsize`/
+`aria-posinset` semantics on top, since virtualizing the render was the natural point to also
+give the row markup an accessible position signal it never had. `DataTable.tsx` (the shared
+admin-panel table primitive) was checked and is not the right place to fix this: it's a
+different component for a different data shape — its whole contract is "already filtered,
+sorted and paged by the owner" (server pagination is mandatory), so it never faces an unbounded
+row count the way a user's personal list can.
+
+**Why:** Measured (this repo's `.sim/` scale-profiling fixture, 3,200 synthetic list items,
+headless Chromium, CDP `Performance.getMetrics` TaskDuration + live DOM node count, both under
+the shared machine-load lock, before/after back to back):
+
+| Viewport | Metric | Before | After |
+|---|---|---:|---:|
+| 390×844 | DOM nodes | 29,077 | 485 |
+| 390×844 | Script/render time | 3,538 ms | 88 ms |
+| 1440×900 | DOM nodes | 29,077 | 485 |
+| 1440×900 | Script/render time | 3,041 ms | 120 ms |
+
+Grid and Binder were re-measured alongside and are unaffected (Grid: ~500-900 DOM nodes either
+way, already virtualized; Binder: ~340 DOM nodes either way, already a real client-side pager —
+confirmed neither needed a change). Post-scroll script cost also dropped (~270-320 ms → ~130-180
+ms for a 20-tick wheel burst), in the same range as Grid's own scroll cost, since compositing
+~500 nodes is cheaper than ~29,000 regardless of what's scrolling.
+
+**Implications:**
+- Column sort keeps working with no changes here: `ListDetail.tsx` sorts `items` into `view`
+  before handing it to `TableView`, so virtualizing the render is a pure windowing change over
+  whatever order it's handed — verified by rendering `?sort=name&dir=asc` vs `...desc` and
+  confirming the visible rows reorder correctly under virtualization.
+- Keyboard access: Tab reaches a mounted row's link and Enter opens that exact card, verified
+  under virtualization. Tabbing past the last *mounted* row without scrolling first will skip
+  ahead to the next focusable element outside the list rather than reveal more rows — the same,
+  already-accepted tradeoff `GridView.tsx` has shipped with; not a regression this PR
+  introduces.
+- Find-in-page (Cmd/Ctrl+F) and the browser's native print of the on-screen table can no longer
+  reach rows that aren't currently mounted — again, the same tradeoff already accepted for
+  `GridView.tsx`. The **"Print checklist"** button is unaffected either way: it opens a fully
+  server-rendered PDF (`GET /lists/:id/pdf`, `apps/api/src/export/router.ts` →
+  `renderListPdf`), generated from the database directly, never from the client DOM — checked
+  directly in the API source, not assumed.
+- Attempted to also make the new column-header legend `position: sticky` under the fixed app
+  nav. **Confirmed it does not work, for a reason that predates this PR**: `theme.css:315-324`
+  sets `overflow-x: hidden` on `html, body` without setting `overflow-y`, and per the CSS
+  Overflow spec that computes `overflow-y: auto` on both anyway — making `<body>` register as a
+  CSS scroll container even though real page scroll happens on `<html>`
+  (`document.scrollingElement`). Any `position: sticky` element whose nearest scrolling
+  ancestor resolves to `<body>` pins to body's own (never-moving) `scrollTop` and never
+  activates. Confirmed with real `page.mouse.wheel()` scroll + `getComputedStyle`, not guessed.
+  This is exactly the "classic bug pairing" the wiki's Frontend-Research §B.2 caveat 5 already
+  warned about for Grid's filter bar — now root-caused. It likely also silently defeats
+  `DeckBuilder.tsx`'s `lg:sticky lg:top-[92px]` sidebar and `CardDetail.tsx`'s `nav:sticky
+  nav:top-0` image column. Shipped the header as a plain, non-sticky legend instead of a
+  visually-broken sticky one; flagged the site-wide fix (`overflow-x: clip` in place of
+  `hidden`) as a separate follow-up rather than folding an unrelated global-CSS change into a
+  perf PR.
+- Added a standalone browser regression test, `tests/browser/listTableVirtualization.mjs`
+  (`pnpm test:browser:list-table`): builds the real SPA, serves a 3,200-item fixture list, and
+  asserts a bounded DOM node count at both viewports, correct sort-direction ordering, and
+  keyboard Tab+Enter reaching and opening the exact focused row. Deliberately not wired into the
+  shared `scripts/test-browser.mjs` orchestrator — that suite's `serve()` enforces a closed
+  allowlist of known API paths shared across several concurrently-developed PRs, and growing it
+  for one route this suite doesn't otherwise exercise seemed likelier to cause merge conflicts
+  than to earn its keep; a good follow-up once the concurrent PR traffic on that file settles.
+
+**Where enforced:** `apps/web/src/components/TableView.tsx`; regression test
+`tests/browser/listTableVirtualization.mjs`.
+
+### Addendum — Astra review findings, both fixed
+
+The required independent review (`npx @openai/codex review --base origin/main`, model
+`gpt-6-astra`) returned two P2 findings against the first version of this PR. Both were valid;
+both are fixed as of this addendum.
+
+**1. Off-screen card reveals broke in `SetDetail`'s Table view.** `SetDetail.tsx`'s reveal
+handler (Deck-E asking to bring one card into view) used `document.querySelector(...)
+.scrollIntoView()`, on the documented assumption that "the table renders every row it has, so a
+reveal there is the ordinary browser problem of scrolling to an element that already exists" —
+true before this PR, false after. `TableView` now accepts an optional `reveal` prop and resolves
+it via `virtualizer.scrollToIndex`, mirroring `GridView`'s existing reveal effect exactly
+(including its "already centred, don't re-animate" check). `SetDetail`'s old handler now only
+covers Binder (which still only paginates, so a card on another page is still out of reach — a
+pre-existing, unrelated limitation, unchanged). Not covered by an automated test: reproducing it
+needs a synthetic large *set* (not just a large list), which this PR didn't already have a
+fixture for, and building one felt disproportionate to a fix that's a near-verbatim copy of
+`GridView`'s already-shipped, already-relied-upon reveal code. Verified by type-checking (the
+`GridReveal` type import and `scrollToIndex` call sites are all real, shared APIs) and by direct
+comparison against `GridView`'s working implementation, not by an end-to-end browser reveal
+test — flagging that gap rather than claiming coverage I don't have.
+
+**2. Header/row column misalignment for signed-in users.** The new column header assumed fixed
+column positions the row markup didn't actually have: `RowCounters` (0-4 quantity chips,
+depending on the card) sat between Price and the chevron with no reserved width, so `Name`'s
+`flex-1` absorbed a different amount of space on every row depending on how many chips that
+row's card happened to have — shifting Price's rendered position row-to-row, not just relative
+to the static header. Fixed with literal (not JS-constant-interpolated — Tailwind's class
+generator only sees literal strings) fixed-width columns for Variant (110px), Price (72px) and
+Counters (128px), plus `min-w-0` on two flex items that otherwise refuse to shrink below their
+content size and silently reintroduce the same drift. Verified empirically, not just reasoned
+about: measured each visible row's Price `getBoundingClientRect().left` before and after — before,
+mobile varied 262-284px across 8 rows depending on the name text length that happened to overflow;
+after, constant at 254px on mobile and 1089px on desktop, at every row, regardless of that row's
+own variant/counter content. Screenshots taken with a fixture card that genuinely has 0-4 standard
+variants (added a small `/api/cards/:id` handler to this repo's untracked `.sim/` scale fixture
+for this — not part of the PR diff) confirm it visually too.
+
+**FLAGGED DECISION, not fixed silently:** making the 128px counters column fit at narrow widths
+left literally 0 width for the card's own name when shown unconditionally (measured, not
+assumed) — a phone (and, it turned out on the second review pass below, a small tablet) genuinely
+doesn't have room for num + name + price + 4 quantity chips + chevron at once. Rather than pick a
+smaller, less-than-honest reservation that would just move the same misalignment to a rarer case,
+quantity counters are no longer shown below the `md` breakpoint in Table view at all (they still
+are on Grid, and the card detail sheet still offers them) — the same gated treatment the Variant
+column already had, extended to Counters. This is a real, visible behavior change from before
+this PR (counters used to render, just unaligned, at every width) and is called out here for
+Chey's review rather than left for someone to discover later. An alternative I considered but
+didn't build without a design call: collapse the up-to-4 chips into a single compact "+"
+affordance that opens a quantity picker, which could fit narrower without dropping the feature —
+flagging it as the natural follow-up if the current narrow-width behavior isn't the right call.
+
+### Addendum 2 — second Astra pass, two more valid findings, both fixed
+
+Pushed the fixes above, then re-ran the required independent review against the new diff. Two
+more valid P2 findings, both fixed:
+
+**3. `offsetTop` is relative to the nearest transformed ancestor, not the document.** This
+component's `scrollMargin` (needed so `useWindowVirtualizer` — a *window*-scroll virtualizer —
+knows how far down the page its own container sits) was computed from
+`containerRef.current.offsetTop`. `.offsetTop` is defined relative to the element's
+`offsetParent`, which per spec becomes the nearest ancestor with a computed `transform` other
+than `none` — and `lib/lateEntrance.ts`'s late-arriving page entrance (`.px-enter`, the premium
+skin's default, applies to exactly this list's ancestor) runs a `translateY(10px) → none`
+animation for `var(--px-dur-slow)` on load. Measured during that window, `offsetTop` returns a
+value relative to that animating ancestor (typically near 0) instead of the document, so
+`scrollToIndex` would land short by roughly the height of everything above the table (nav, list
+header, filters). Fixed by switching to `getBoundingClientRect().top + window.scrollY`, which is
+always viewport-relative regardless of any ancestor's transform — correct whether or not the
+entrance animation is still running — and re-measuring on window resize (a reflow elsewhere on
+the page can move this element without its own size changing, which a resize-only listener also
+doesn't fully solve, but matches what a plain `getBoundingClientRect` snapshot can do without
+adding a `MutationObserver` or similar for a component that isn't the one moving).
+
+**4. The `sm` (640px) breakpoint didn't leave room for both reserved columns.** Turning on
+Variant (110px) and Counters (128px) together right at 640px needs roughly 658px of content
+width, but `Content`'s gutters only hand back about 608px at that exact viewport width — so from
+640px up to roughly 690px, the same "`Name` collapses toward zero" failure from Addendum 1
+reappeared, just at a boundary my first verification pass (390px and 1440px only) never actually
+measured. Fixed by moving both reservations from `sm:` to `md:` (768px). Re-verified empirically
+across the whole transition, not just spot-checked: rendered `Name` width at 390/600/640/660/680/
+690/700/768/800/900/1440px is 70/280/320/340/360/370/380/178/210/310/432px — never collapses, and
+the 768px step (178px, where the two columns first turn on) is comfortably readable, not merely
+non-zero.
+
+Both fixes are in the same commit as this addendum. Not independently re-verified end-to-end for
+the exact "premium skin + cold load + mid-animation reveal" scenario Astra described (would need
+a synthetic SET fixture with the entrance animation actively running at measurement time) — the
+fix is correct by construction (`getBoundingClientRect` is unaffected by transformed ancestors by
+definition, not by observed behavior in one scenario), which is why this is noted rather than
+claimed as fully covered.
+
+## 2026-09-27 — Allow Stripe Payment Element and Link in the browser policy
+**Decided by:** Chey (via Codex)
+
+**Decision:** Allow the Stripe.js and Link script, frame, connection, and image hosts required by Stripe's CSP guide in the Vercel document policy. Keep the existing diagnostic policies aligned with the general policy.
+
+**Why:** DeckPal's card form embeds Stripe's Payment Element and offers Link. The first policy allowed only `js.stripe.com` scripts and frames, so Link and alternate Stripe.js frame hosts could be blocked when saving a card. Credits purchases redirect to Stripe-hosted Checkout; that flow needs no Checkout hosts in DeckPal's document policy.
+
+**Implications:** The header check now asserts every required source separately. Browser probes verify that requests to those hosts can pass the literal policy; a real Payment Element still needs a Stripe key and SetupIntent secret, which the local fixture intentionally lacks.
+
+## 2026-09-27 — Bind Deck-E collection writes to the approved call
+**Decided by:** Chey (via Codex)
+
+**Decision:** Deck-E assigns an approved `log_cards` call a stable idempotency key derived from the SDK tool-call ID and signed exposed input, scoped by the collection endpoint to the authenticated user. A caller-supplied key remains authoritative. The shared MCP tool retains its content-and-time-bucket default.
+**Why:** A real SDK test failed when an approval and its replay straddled a 15-minute bucket boundary. The derived key changed, so the replay reached the collection endpoint as a second write. A held approval identifies one call regardless of when the browser sends it back.
+**Implications:** Replaying that approved call returns the original batch without changing quantities, even when the request's unsigned conversation ID changes. A separate tool call still receives a different key and can record another acquisition. The signed input is unchanged; the key is added only inside the server adapter after approval.
+
+## 2026-09-27 — Browser journeys run one at a time within each CI shard
+**Decided by:** Claude, on Chey's standing instruction to keep the merge line moving
+
+**Decision:** `scripts/test-browser.mjs` runs the suites of a shard one at a time (`pool(1)`) instead of four at once.
+The eight CI shards still run in parallel with each other.
+
+**Why:** Four Chromium journeys sharing one runner made timing-sensitive checks fail at random on PRs that never
+touched them. Examples from 2026-09-27: `checkUpcoming`'s full-page screenshot ("Unable to capture screenshot"), the
+queue list-failure message, and the chat "Text selection must not dismiss" check. Each random failure cost a manual
+rerun of about 4 minutes and stalled the merge line. Measured cost of running serially: the slowest shard went from
+3.7 to 4.7 minutes (#215's run against main at c0c8295), well inside the 15-minute shard timeout.
+
+**Implications:** A browser check takes about a minute longer. Suites no longer compete for CPU, so a timing failure
+now points at the suite itself. `scripts/browser-shards.mjs` duration estimates were already per-suite, so shard
+balancing is unchanged. If the slowest shard approaches the timeout, add a shard rather than returning to parallel
+suites.
+
+## 2026-09-27 — Deck-E phone chat keeps widgets full width and rides with his latest reply
+**Decided by:** Chey (via Claude)
+
+**Decision:** On phones, widgets (card grids, lists, tool rows, screens) are always full width and never resize for Deck-E. Only his own text bubbles carry a fixed left gutter (`.decke-beside`). He is anchored to the top of his most recent response (`data-decke-anchor`; a spacer after a trailing widget), stays sticky until the reader scrolls past that top, then rides off with it by a compositor transform written from the scroll handler. His canvas is clipped at his resting line so he never draws over the content below. No element's width is toggled on scroll.
+
+**Why:** The old layout narrowed any element whose bottom sat below his head (widgets included). Narrowing re-wrapped the element, moved it across the line, widened it again, at scroll rate: measured 30 widget width changes and 134 layouts in one scroll in Chromium, 21 in WebKit, and he covered widgets while it flipped.
+
+**Implications:** The `decke-chat-phone` browser suite pins it frame by frame at 390px in Chromium and WebKit: zero widget or text width changes, zero drawn overlap with a widget, widgets at least 356px wide, he rests on his anchor, and layouts stay near one per scroll step. A new message type that should sit beside him needs `.decke-beside`; anything else stays full width.
+
+## 2026-09-27 — Deck-E renders in his true colours: Neutral tone curve, brand-cyan body
+**Decided by:** Chey (via Claude)
+
+**Decision:** The app renders Deck-E through Khronos PBR Neutral tone mapping at exposure 1, renderer-wide, instead of the port of Blender's AgX. AgX remains available as `look: 'blender'` for the parity harness only. His body material takes `--color-brand-primary-400` (#00d3f3) at metalness 0.3. No material gets its own tone curve, brightness, saturation or emissive boost.
+
+**Why:** The owner saw him "like someone ran a desaturate filter over him entirely". Checked at 390x844 on the chat's dark background: pixels read inside the canvas and off the page are identical (no CSS filter, opacity, blend mode or overlay; premultiplied alpha composites cleanly; output is sRGB; texture colour spaces are right; no post-processing). The cause was the tone curve: under AgX his #ffffff eye whites rendered #cacbcb, the amber-400 bolts #c29f5e, the rose-400 mouth #d29095 and the body's lit face #5ba1ad (ΔE 25 from the brand cyan). A first attempt swapped the curve for the body alone. It brought the body to the token but left the eyes grey, so the body looked "cranked up" and the whites dim. Under Neutral everywhere, the whites are #f0f3f5, the bolts #e9a915 (ΔE 6), the mouth #f47587 (ΔE 5) and the body's lit face #11cae8 (ΔE 3.5). iOS Safari matches: whites #f0f3f4, lit ΔE 2.5. At the .blend's metalness 0.85 the body's lit faces stay ΔE 15 from the token under any curve, because the shell is a tint on grey reflections; at 0.3 they land on it.
+
+**Implications:** Colour parity with the .blend is measured with `look: 'blender'`; the app intentionally differs. The eye symbol palette (Tailwind 600/400 pairs, picked deeper to survive AgX) now renders as its Tailwind values. The `decke-body-color` browser case asserts white eyes (every channel ≥ 225, spread ≤ 10), body lit face ΔE ≤ 6, bolts ΔE ≤ 14 and mouth ΔE ≤ 10 in Chromium and WebKit; it fails on the AgX pipeline ("his eye whites render #c5c6c6, grey").
+
+## 2026-09-27 — Deck-E show-me walks end on the cards
+**Decided by:** Chey (via Claude)
+
+**Decision:** When someone asks to see particular cards, Deck-E's `escort` walk takes their ids (`cardIds`, same set only, at most 8) and ends on the cards rather than the set page: after opening the set it flies to the first card through the grid's reveal handshake (scrolling it into view), then rings every matching card that is on screen.
+
+**Why:** On the owner's phone he walked to SWSH Black Star Promos, said the cards were "in the grid" and stopped. `escort` only accepted a series and a set, so a walk could only end on the set page; the model knew the card ids but had no way to hand them to the walk, so it narrated the last step instead of taking it.
+
+**Implications:** The prompt and tool description tell the model to pass `cardIds` whenever the question named cards. The longest walk is 8 steps. Cards scrolled out of view are not ringed; the result says how many of the N were ringed, so he can speak honestly about the rest.
+
+## 2026-09-27 — Derive deck import review from the current source
+**Decided by:** Chey (via Codex)
+
+**Decision:** Replace independently patched import summaries and review rows with one reducer and projection. Current text, format, stable physical line IDs, accepted correction provenance, and a read-only check tagged with the exact source revision determine the rows, Undo, legality, and write gate. Every source change triggers a fresh check after review starts. Only the explicitly labelled “Import without them” action grants skip permission for the unresolved line IDs in that revision; the final check must pass the same gate before creating a deck.
+
+**Why:** Relabelling an old summary as checked let Undo after a format switch silently omit a card, and a blank-line edit erase an illegal-correction guard. Those failures shared a state-design cause, so individual event-handler patches could not establish the invariant.
+
+**Implications:** Deck-E remains beside the lines. Accepted fixes update the paste box immediately; Undo restores the exact occurrence. Whitespace-only edits preserve identity. Ambiguous duplicate deletion drops the active Undo association, while accepted card provenance survives for the dialog lifetime so it cannot bypass legality. Raw decks still retain the existing ability to import illegal cards; only cards accepted as corrections in this dialog receive this guard. No API, database, migration, or infrastructure change is needed for this refactor. Unit and seeded action-sequence tests exercise the same reducer as the UI, with browser regressions at 1440px and 390px. The supervisor publishes the proof board and syncs the wiki under the PR handoff protocol.
+
+## 2026-09-27 — Deterministic ownership allocation across deck and PDF
+**Decided by:** Chey (via Codex)
+
+**Decision:** The shared owned-print allocator reserves exact copies for pinned
+rows first, then exact copies for other rows, then legal equivalents. Within each
+phase, deck rows use ascending variant ID; equivalent candidates also use ascending
+variant ID. Neither consumer query order nor display order decides who receives a
+scarce copy.
+
+**Why:** The deck page and PDF sort their query results differently. Iterating
+those results directly could assign the same single owned equivalent to different
+rows in the two outputs, even though each counted it only once.
+
+**Implications:** Both consumers continue to call the same allocation function,
+which sorts private copies of its inputs without changing their presentation. A
+route regression compares the actual page response and rendered PDF checklist
+against one scarce-copy fixture with opposite input orders. Pins, format legality,
+Basic Energy matching and promo/stamp exclusions retain their existing rules. No
+additional migration or configuration is needed.
+
+## 2026-09-27 — Explain unsupported labeler photos in the local outbox
+**Decided by:** Chey (via Codex)
+
+**Decision:** The quad labeler converts HEIC to upright JPEG in the browser and keeps the production content security policy unchanged. JPEG XL is refused at selection because neither Chromium nor the deployed Sharp build can decode it. A format, decode, or non-retryable upload failure stays in the local outbox with its own reason and a Discard action; reconnects do not retry it.
+
+**Why:** The recovered September 9 photos predate the September 27 HEIC fix and production policy. A real 4032 × 3024 iPhone HEIC decoded upright under that policy in Chromium with no violations; the policy already permits the decoder's blob worker and WebAssembly, so loosening it would add risk without fixing an observed failure. The API accepts JPEG bytes only, while the deployed Sharp build reports JPEG XL input support as false. Previously, every conversion failure was stored as an unexplained "local" row and retried indefinitely.
+
+**Implications:** Keep HEIC orientation and upload regression coverage under the actual production policy. A failed download of the HEIC converter remains retryable; only a photo that the loaded converter cannot decode is marked permanent. JPEG XL needs a verified decoder and a new end-to-end contract before it can be accepted. Outbox records now carry an optional permanent failure reason without changing the IndexedDB schema version; older records are classified when their next retry fails. A late retry must update only a row that still exists, so Discard cannot be undone by that retry.
+
+## 2026-09-27 — Infer GLC import type and coalesce validation
+**Decided by:** Chey (via Codex)
+
+**Decision:** Infer the GLC deck type from the intersection of resolved Pokémon types only when one shared type remains. Return an explicit unknown type and pending card IDs otherwise; show affected corrections as waiting for a type. Debounce automatic import checks by 300 ms, abort superseded requests, and guard both successes and errors by request sequence and source revision. Keep the derived-state review and its final immediate check.
+
+**Why:** An implicit Grass default rejected valid Water corrections. Checking every keystroke also sent ten full-deck requests for ten rapid edits, with up to nine concurrent requests in the independent evaluation.
+
+**Implications:** Import remains disabled and says “Checking…” throughout the idle wait and request. Unknown GLC type is not a legality verdict; independent violations still appear, and writing a GLC deck requires an inferred or explicit type. Tests cover Water, Grass, ambiguity, missing metadata, cancellation, late responses, and the existing 20,000 randomized review actions. CI scheduling now budgets 720 seconds for cloud-writes: the prior head measured 537 seconds against an obsolete 85-second estimate, and the expanded shared shard exceeded its existing 15-minute timeout. The corrected estimate separates that suite without raising timeouts. Isolated visual cases are reserved before duration packing so the heavier import estimate also preserves the two-shard assignment contract. No migration or infrastructure setting changes. The supervisor publishes the board and syncs Architecture, Decision Log, and Contribution Record under the handoff protocol.
+
+## 2026-09-27 — Jev is covered by the Gateway's zero-retention agreement
+**Decided by:** Chey
+
+**Decision:** Jev (`typesafe-ai/jev`) may be switched on with `DECKE_JEV=on`. Its data handling is acceptable, and on
+verification it is better than first feared: through the Vercel AI Gateway, TypeSafe is covered by Vercel's
+zero-data-retention agreement.
+
+**Why:** Chey first accepted possible retention ("Pokemon cards isn't that sensitive of data, so I think it's probably
+OK"), then asked for it to be verified. Verified 2026-09-27: Vercel's AI Gateway ZDR page
+(https://vercel.com/docs/ai-gateway/security-and-compliance/zdr, updated 2026-09-22) lists TypeSafe AI as a ZDR provider:
+"Except as necessary to comply with its legal obligations, TypeSafe shall not retain (a) prompts that are Customer Data
+for any longer than is necessary to generate Output for Customer and (b) Output for any longer than necessary to enable
+TypeSafe to fulfil its obligations to Customer under the Agreement." DeckPal sets `zeroDataRetention: true` and
+`only: ["typesafe-ai"]` on every Jev request, and the Gateway fails such a request rather than route it to a provider
+that retains. TypeSafe's own enterprise-only ZDR offer applies to direct customers, not Gateway traffic. TypeSafe does
+not train on requests. The Gateway's model list still shows `zdr: "none"` for Jev; the per-provider agreement is what
+governs routing.
+
+**Implications:** Keep `zeroDataRetention: true` on every Jev request. It is what makes the agreement apply, and without
+it the Gateway may route to a host that retains. Per-request ZDR needs a Vercel Pro or Enterprise team. If the Gateway
+ever drops TypeSafe from its ZDR list, Jev requests fail closed, and Deck-E behaves as if Jev were off. A reader can type
+anything, so Jev sees whatever a reader writes, only for as long as it takes to answer. DeckPal has no privacy page yet;
+when one is written, it should name TypeSafe among Deck-E's AI processors.
+
+## 2026-09-27 — Keep Deck-E beside unmatched import lines and update pasted text on acceptance
+**Decided by:** Chey (via Codex)
+
+**Decision:** Keep Deck-E parked beside unmatched import lines. Accepting a suggested correction replaces that physical line in the paste box; Undo restores its original text. Show each correction and its Undo in its own review row, even if another edit creates a duplicate unmatched line.
+
+**Why:** Chey chose the parked presentation and an editable paste box that reflects the corrections the reader accepted. A duplicate line previously consumed the review list's text count and hid a retained correction and its Undo.
+
+**Implications:** Suggestions remain tied to physical line identities while unrelated lines change. The paste box is the text checked and imported. Review rows include retained corrections independently of unmatched-text counts, and Undo changes only its own line.
+
+## 2026-09-27 — Measure Deck-E scroll motion without counting WebKit settling twice
+**Decided by:** Chey (via Codex)
+
+**Decision:** Keep the application's single scroll owner unchanged. In the browser check, separate a long throw by its per-frame distance (more than half a viewport), then count the remaining runs. Runs spanning at most 4 CSS pixels are reported as settling, with a maximum of 5 pixels of total travel across the entire trip. Larger runs also charge travel beyond their range against that budget, so small oscillations cannot hide inside a glide. Measure reversals cumulatively from the furthest point reached, so a slow backwards drift cannot hide in a per-frame tolerance. Save raw frames and metrics before assertions, including failures.
+
+**Why:** The old counter classified a jump or glide only by the number of moving samples separated by four still frames. A captured WebKit run reported `0 jumps, 2 glides` for `0 → 1 → 17829 → 17828`, followed by one eased flight: the 1px route nudge and 1px settling correction turned the single throw into three moving samples. Another captured run settled by another 3px before the flight. Tracing `window.scrollTo` showed one throw and the flight's own writes, with no extra request at these small corrections. This establishes a measurement defect; it does not establish the exact native WebKit mechanism responsible for the small readback changes.
+
+**Implications:** The one-throw/one-glide limits remain. An extra 5px glide, adjacent throws, a slow reversal, repeated small moves, and small oscillations are covered by negative tests. The total settling budget prevents an unbounded noise exemption. Snap, landing, arrival-order, bubble, reader-takeover and reduced-motion checks stay in place. Pure analyser regression tests run as part of the existing decke-show browser suite; no new browser case or shard is added. This changes test measurement only, not production motion.
+
+**Evidence:** Linux Actions run 36334485511 repeated WebKit at 390px twenty times on the unchanged app. The old counter failed fourteen runs; their traces contain the same small preflight corrections, not another substantial scroll. Replaying all twenty traces through the corrected counter gives one jump, one glide and zero reversals, with 0–3px of settling. Representative Linux and macOS traces are committed as regression fixtures. The diagnostic twenty-run loop was removed after capture; CI retains the normal suite size.
+
+## 2026-09-27 — Name set goals as targets beside progress
+**Decided by:** Chey (via Codex)
+
+**Decision:** Put the goal selector beside the set progress count and name its three display choices Standard set, Master set, and Grandmaster set. Preserve the stored and URL value `complete` for Standard set.
+
+**Why:** A badge reading COMPLETE beside “0 / 307 Collected” looked like a finished status, while the separate star that changed goals gave no clue that it controlled the count. The new names describe targets and the adjacent control shows where to change them.
+
+**Implications:** Goal display copy in set progress, list rules, purchase preferences, and the landing page uses the same target names. Existing links and saved rules continue to resolve through their unchanged values. Deck-E points to the selector in the progress header.
+
+## 2026-09-27 — Preserve chat selection across Markdown loading
+**Decided by:** Chey (via Codex)
+
+**Decision:** A background click in Deck-E's transcript does not dismiss the chat when the reader had selected answer text at pointerdown, or when the lazy Markdown renderer replaced the selected fallback node just before pointerdown. An ordinary background click still dismisses it.
+
+**Why:** The initial plain-text fallback is selectable while the Markdown chunk loads. Replacing that fallback collapses the browser's selection, so the old click handler mistook a reader's selection for an empty-space click and closed the panel. A controlled browser case held the chunk until after selection and reproduced the close.
+
+**Implications:** The transcript remembers the selected DOM anchor until the next pointerdown. A detached anchor suppresses one dismissal after Markdown replaces it; clearing a selection whose node is still attached does not. The browser suite holds and releases the Markdown chunk to keep this transition under test.
+
+## 2026-09-27 — Preserve import fixes across manual line edits
+**Decided by:** Chey (via Codex)
+
+**Decision:** Tie each Deck-E suggestion to the physical pasted line it came from. An edit or deletion invalidates only that line's suggestion; unchanged lines keep theirs even when their positions move.
+
+**Why:** Clearing the entire repair response after a manual edit discarded paid suggestions for other lines and could leave the reader importing an unfixed original line.
+
+**Implications:** The dialog maps surviving suggestions to current line positions before showing or applying them. Deleting one of several identical lines invalidates their suggestions because the surviving occurrence cannot be identified safely. The import dry run checks the combined text, and a fresh explicit skip is required for any unresolved lines after a manual edit.
+
+## 2026-09-27 — Privacy page and its processor list
+**Decided by:** Chey (via Claude)
+
+**Decision:** deckpal.app gets a public, plain-language privacy page at `/privacy`
+(`apps/web/src/routes/Privacy.tsx`), linked from the landing footer (now the shared
+`routes/landing/SiteFooter.tsx`) and from the sign-up form. It is chrome-free and public like `/auth`, so a
+signed-out reader can open it. It is cloud-only like `/signed-out`: on self-host it redirects to `/series`,
+because it describes deckpal.app's processors, which a self-hosted copy does not use. Every fact on it was read
+from the code. Legal and business facts are drawn as visible "To decide" markers until Chey supplies them.
+
+The processor list, and the file behind each entry:
+
+- **Supabase:** email, password hash, all stored data, avatars, bug-report screenshots, and IP and browser on
+  auth calls. Used for auth, Postgres and Storage. Sign-in goes straight from the browser
+  (`apps/web/src/lib/authSession.ts`). The profile is world-readable by design (`021_rls_policies.sql`
+  `user_profile_read`, kept by `072_postgrest_reach.sql`).
+- **Resend:** email address and auth email content, as Supabase's SMTP (decision 2026-08-10, custom SMTP live).
+- **Vercel:** every request (IP, user agent), function logs, and the client crash beacon
+  (`apps/api/src/routes/clientErrors.ts`). It also hosts the AI Gateway.
+- **Stripe:**
+  - Support payments: email, `deckpal_user_id` metadata, and card data typed into Elements
+    (`apps/api/src/billing/service.ts`, customer creation and `receipt_email`).
+  - Credits: user id and order id in Checkout metadata; we send no email (`apps/api/src/credits/payments.ts`).
+  - Stripe.js loads only when a payment form opens (`apps/web/src/lib/billing.ts`).
+- **GitHub:**
+  - Public bug-report issues: description, page path, viewport, user agent and report id, with no email or user
+    id (`apps/api/src/routes/bugs.ts`, `formatIssueBody`).
+  - Actions runners that hold database credentials for scheduled jobs (`.github/workflows/price-refresh.yml`).
+- **xAI (Grok), `spacexai/grok-4.20-non-reasoning`:** Deck-E chat and the deck-import fix (`api/chat.mjs`,
+  `apps/api/src/routes/deckImportFix.ts`). No ZDR.
+- **Anthropic:**
+  - `claude-sonnet-5` and `claude-opus-5` for Deck-E's deep tools (`apps/api/src/decke/deep.ts`). No ZDR.
+  - `claude-haiku-4.5` for issue triage on public bug reports (`scripts/triage-issue.sh`). No ZDR.
+- **Perplexity**, `sonar-pro` with `sonar` as fallback: research queries, screened by `researchQuery.ts`. No ZDR.
+- **TypeSafe**, `jev`: reflex and audit judgments (`apps/api/src/decke/jev.ts`). The only request with
+  `zeroDataRetention: true`. On in production since 2026-09-28 (`DECKE_JEV=on`; `/api/health` reports
+  `deckeJev.status: "on"`), so TypeSafe receives this data today.
+
+**Not listed on the page, and why:**
+
+- Configured model fallbacks with no call site: `google/gemini-2.5-flash`, `openai/gpt-5.1-thinking`, and the
+  `write` and `vision` jobs.
+- The scanner and its browser speech (Apple or Google), the labeler, and the Google Drive training export. Each
+  is permission-gated owner tooling today.
+- Catalog, price and image upstreams (TCGdex, TCGCSV, Cardmarket, pokemontcg.io, Bulbagarden). These are
+  server-side fetches that carry no user data.
+- A connected MCP assistant and TCGplayer buy links are on the page, but as places the reader chooses to send
+  data rather than as processors. A Mass Entry link carries the reader's missing-card list.
+
+**Why:** Issue #237, item 6. DeckPal takes emails and payments and sends chat to AI providers, but had no
+privacy page. The Jev decision (2026-09-27) asked for TypeSafe to be named on one when it was written. Writing it
+from the code rather than from memory surfaced several facts a guessed page would have got wrong:
+
+- only Jev requests zero retention;
+- profiles are world-readable;
+- there is no account deletion or export;
+- the support prompt counts visits and A/B-tests amounts;
+- battle logs carry opponents' in-game names to the AI models;
+- the bug-report dialog named only two of the four fields that go public. Its copy is fixed in the same change.
+
+**Implications:**
+
+- A change to where user data goes is a change to `/privacy`, in the same PR. The triggers are in SECURITY.md,
+  "The privacy page".
+- The page must not ship looking finished while "To decide" markers remain. Chey's questions are in the PR:
+  operator, contact, effective date, retention, deletion, law, age, DPAs, AI ZDR, and change notice.
+- Leads for later work, not fixed here:
+  - account deletion is manual;
+  - `bug_report` rows and the `user_id text` tables (credits, admin, `decke_ai_request`) would not cascade on a
+    manual delete;
+  - a connector token in `/mcp/<token>` can land in request logs;
+  - `card_list.visibility = 'public'` has no reader.
+
+## 2026-09-27 — Recheck corrected imports when the format changes
+**Decided by:** Chey (via Codex)
+
+**Decision:** Changing an import's format checks the current paste-box text again without creating a deck. Accepted Deck-E corrections keep their review rows and Undo controls across format changes. The dry run also reports card-specific format violations; an accepted correction with such a violation returns to an editable unmatched row with the reason, and Import stays disabled until the reader resolves it or selects a format that allows it.
+
+**Why:** The prior check described the original text and format. After accepting corrections and switching Standard to Expanded and back, the corrected text remained while the review and import path disappeared.
+
+**Implications:** The check result is tied to both current text and format. Format changes never auto-import. The existing deck importer still permits deliberately importing an illegal deck through its normal path; this guard applies to accepted Deck-E corrections in the import review.
+
+## 2026-09-27 — Scanner voice refuses a second unnamed card subject
+**Decided by:** Chey (via Codex gpt-6-sol)
+
+**Decision:** Refuse a new card reference after a clause break when a printing was already requested, even if neither clause names a card.
+
+**Why:** “This one’s a holo and that one’s reverse” can refer to two captures. Applying the second printing to the first clause’s captured card would silently edit the wrong card.
+
+**Implications:** The reader repeats the second clause as a separate command. Self-corrections without a fresh subject, such as “holo, no, reverse,” still work. This extends the existing one-command, one-capture rule without a schema or deployment change.
+
+## 2026-09-27 — Scanner voice resolves numeric card names before counts
+**Decided by:** Chey (via Codex)
+
+**Decision:** Reserve the longest scanned catalog name before interpreting a count. Recognize literal names, separated digits and spoken number aliases without removing identity-bearing numeric punctuation. Keep a shorter name-plus-count reading until interpretation; if both readings make valid commands, refuse with “Which card did you mean?” Numeric names use exact aliases rather than fuzzy matching.
+
+**Why:** “Porygon two reverse holo” could change Porygon's printing and quantity even when the reader meant Porygon2. Joined “Porygon2” was also misclassified as an invalid count. Names such as Pokégear 3.0 and Energy Removal 2 show why a Porygon-specific exception would not fix the design.
+
+**Implications:** A numeric name never supplies a quantity. When Porygon and Porygon2 are both scanned, the ambiguous printing command leaves both unchanged; a clear joined name or a manual tap resolves it. Removal can still name “Porygon two” because name-plus-count is not a valid removal. The existing sentence-comma syntax is valid on a numeric name too; it cannot force a shorter name-plus-count reading. Distinct numeric punctuation remains part of full identity during capture deduplication. The existing alternative-recognition veto and full-count validation remain in force. The contract matrix covers row order, recognizer alternatives, Porygon-Z, Type: Null and Zygarde 10%. Property checks cover all 52 digit/number-word names from a provenance-recorded 23,736-card upstream snapshot and synthetic suffixes 0–150. Browser checks verify the actual pending queue and no writes after refusal. The supervisor publishes the refreshed board and syncs Architecture, Decision Log and Contribution Record; the separate evaluator performs Astra review.
+
+## 2026-09-27 — Scanner voice text stays out of bug-report screenshots
+**Decided by:** Chey (via Codex)
+
+**Decision:** Mark every scanner voice text surface for the bug reporter's existing screenshot exclusion: live and recent captions, pending chips, screen-reader announcements and Verify warnings. Keep the report description as reporter-entered text only.
+
+**Why:** A screenshot taken while speech was visible contained the transcript and could save it with a private bug report, contradicting the voice beta's privacy promise.
+
+**Implications:** Future voice text surfaces must carry the same marker. A browser proof submits fake reports at desktop and phone widths, verifies the actual JPEG has no caption pixels, and checks that no automatic text payload field copies the spoken phrase.
+
+## 2026-09-27 — Scanner voice validates complete numeric counts
+**Decided by:** Chey (via Codex gpt-6-sol)
+
+**Decision:** Read the complete numeric expression before normalizing punctuation. Accept only whole counts from 1 to 99; refuse malformed, fractional, negative and out-of-range counts as one invalid command. Tell the reader the count was not understood.
+
+**Why:** Speech recognition can return “1,001” or “1.5”. Splitting those at punctuation silently changed them to one or five, so a voice edit could apply a different count than the one spoken.
+
+**Implications:** Grouped thousands are interpreted as one number and rejected by the range limit. A comma after a valid count remains sentence punctuation. Recognizer alternatives cannot override an invalid-count refusal. No schema or deployment change.
+
+## 2026-09-27 — Scanner voice validates whole counts and one capture
+**Decided by:** Chey (via Codex)
+
+**Decision:** Parse counts through one whole-token reader before punctuation normalization, accepting only the existing number-word forms or correctly grouped digits within 1–99. Resolve one capture for the entire utterance independently of whether it changes a count, printing or removal. Refuse multiple card subjects or an unclear second clause. Only a bare “that” or “this” immediately before a name qualifies that name; additional references are separate subjects. Preserve the explicit shared-target phrase “two of those and they’re reverse.”
+
+**Why:** Repeated punctuation patches still converted “.5 copies” into five. Printing-specific target guards still combined “this one is two copies and that one is a holo” onto one capture and silently removed only one target from “remove this one and that one.” Both defects came from discarding structure before validating it.
+
+**Implications:** Invalid numeric expressions use the existing count feedback; target ambiguity uses the existing request to name one card. Neither refusal can be overridden by an alternate recognizer guess. The grammar stays closed: punctuation and numeric syntax outside the allowlist are refused, including a trailing dot on a digit count. A matrix covers accepted and refused forms, a seeded property test exercises 6,000 punctuation/whitespace wrappers, and the browser proof verifies that refusals leave every capture unchanged. The supervisor publishes the refreshed board and syncs Architecture, Decision Log and Contribution Record; the independent evaluator reviews this implementation separately.
+
+## 2026-09-27 — Suspend Deck-E in quad labeler
+**Decided by:** Chey (via Codex)
+
+**Decision:** Suspend Deck-E's host on `/dev/quad-labeler` while keeping the app shell and the labeler's Queue controls. The route resumes the normal host behavior when the user navigates away.
+
+**Why:** The internal labeler decodes and repairs HEIC photos while its capture workspace runs. In the two-device Queue browser journey, two Deck-E WebGL hosts competed with that work. The second desktop page delivered only 8–14 animation frames in 1.5 seconds, while the same fixture without Deck-E delivered 89. The Queue button stayed at exactly the same bounds and had no animation. This measured renderer contention is a plausible contributor to the Queue click timeout under a loaded CI runner; the failed run did not capture a frame trace that would prove the exact cause. These are diagnostic observations, not a controlled benchmark: load averages during the investigation were 6.24, 7.22 and 7.54, but were not sampled beside each frame-count run.
+
+**Implications:** Deck-E does not appear or warm its WebGL renderer on this internal photo workspace. No other route or app chrome changes. The Queue journey still uses the owner fixture with Deck-E entitlement, so it tests the route rule rather than a stripped-down account. Desktop and phone browser captures remain the visual check.
+
+## 2026-09-28 — Connector setup leads with OAuth; the token-in-URL form is no longer offered
+**Decided by:** Chey (via Claude). Chey asked for the fix on 2026-09-28.
+
+**Decision:** Profile → Agent access now leads with OAuth: paste the bare
+`https://deckpal.app/mcp` as the connector URL, press Connect, sign in to
+DeckPal and approve on the consent screen (`/authorize`). A personal access
+token stays available as the advanced route, sent only as an
+`Authorization: Bearer` header — claude.ai's *Request headers* beta, or Claude
+Code's `--header`. The *personal connector URL* (`/mcp/dsk_…`, the token as the
+last path segment) is gone from the page, from the one-time token reveal, from
+the MCP server's 401 message, and from `DEPLOYMENT.md`, `SECURITY.md`,
+`apps/mcp/SPEC.md` and the landing page. `tokenFrom()` in `apps/mcp/src/cloud.ts`
+still **accepts** the path form, so connectors people already set up that way
+keep working.
+
+**Why:** A request path is written to the hosting provider's request logs, so a
+token in the path ends up stored in those logs. The path form was a stopgap
+from 2026-08-10, when claude.ai's connector dialog took only a URL and DeckPal
+had no authorization server yet ("the correct long-term answer and is not this
+change"). The OAuth server landed the same day and claude.ai connects through
+it at the bare URL, so the client the stopgap was added for no longer needs it.
+Refusing the path form outright would break working connectors; the harm worth
+stopping is handing out new ones.
+
+**Implications:** Nothing new should display or document the path form.
+`apps/mcp/src/__tests__/cloud.test.ts` pins both halves: the path is still
+accepted, and neither the 401 nor the browser endpoint card mentions it.
+Existing path-form connectors keep putting their token in request logs until
+their owner reconnects with OAuth and revokes the old token; the Agent access
+page and `DEPLOYMENT.md` §2 say how. Removing path acceptance entirely would be
+a separate decision, since it breaks those connectors. The Agent access
+subtitle now counts "connections" rather than "tokens", since the list holds
+both.
+
+## 2026-09-28 — Deck-E asks before saving a chat: per-chat opt-in improvement log
+
+**Decision:** Deck-E improvement data is opt-in. Deck-E asks naturally and
+rarely when a reader is frustrated, says he should work differently, or a chat
+clearly failed; the card offers Share this chat, Share all my chats, or No
+thanks, and feedback can also share the chat when the reader ticks the option.
+The server, not the model prompt, enforces the one-ask-per-conversation limit and
+honours the reader's prompt preference. A profile setting, Always share my
+Deck-E chats (off by default), shares every new chat from its first recorded
+part; an explicit No or Stop sharing on a chat still wins, and turning the setting
+off affects future chats only.
+
+Shared copies follow the norms of ChatGPT and Claude (owner decision,
+2026-09-29): the protections are consent, access limited to administrators with
+the improvement permission and agents an eligible administrator explicitly
+grants, 180-day retention, and no account IDs — collection identifiers are
+HMAC-derived rather than raw account, conversation or request IDs. Usernames,
+display names and emails are removed on a best-effort basis wherever they appear,
+including common encodings; deliberately disguised forms are not guaranteed.
+Conversation cost is recorded for every chat from usage records, separately and
+without chat content.
+
+**Why:** The owner wants DeckPal's team and authorised agents to study real
+Deck-E conversations, but agents previously could only read a chat by driving
+the owner's browser. A default-on collection was considered and rejected: asking
+at the moment a conversation is worth studying gives the reader a real, bounded
+choice without making every chat an improvement record. The owner would like
+readers to share everything, so the all-chats choice is offered in the ask card
+itself, not only in settings (a usage discount for readers who share all chats is
+under consideration with metered credits). Adversarial redaction was designed
+when collection was going to be opt-out; with explicit opt-in and admin-only
+access it is hygiene, not the security boundary, so it is best effort — twelve
+review rounds chasing ever more contrived encodings showed the absolute version
+never converges.
+
+**Implications:** This supersedes the old opt-in `decke_sharing` store; a later
+migration drops that compatibility store. A shared corpus is retained for 180
+days, and Stop sharing deletes its saved copy. The corpus includes the complete
+redacted diagnostic context available for that conversation, while server-enforced
+ask limits mean a decline, grant, or revoke prevents Deck-E from asking again in
+that conversation.
+
+## 2026-09-28 — Deck-E thinks with Claude, remembers what he looked up, and asks only before changing your data
+**Decided by:** @cheyras, on a diagnosis of his own Deck-E conversations (roadmap/plans/decke-chat-overhaul/PLAN.md); built by Claude Opus 5.5 directing Codex workers.
+
+**Decision:** Deck-E's conversation runs on Claude Sonnet 5.5 (`anthropic/claude-sonnet-5.5`), which plans decks, analyses collections and recovers from failures in its own streamed loop. The three deep sub-agents (`plan_deck`, `analyze_collection`, `write_strategy_guide`) are gone. Web research stays a separate tool, renamed `web_research`, with a reader-facing `purpose`, no approval card, and source URLs streamed to the browser for display (the model still sees hosts only). The browser replays FULL tool results for the six most recent assistant turns (12,000 characters each), one-line records beyond that, and every decline as a real `output-denied` part for the whole window; the current turn is capped at 240,000 characters. Approval is asked only before a write. New tools: `check_deck` (read-only `POST /decks/check`) verifies a list — size, format rules, evolution lines, what the reader owns, what the rest costs — and `showDeck` shows it as cards with a Save button that imports it in one transaction. The chat shows one live activity line per run of tool calls (icon per tool kind, label that updates in place, tap to expand), sources with favicons, and Deck-E's body follows the work step by step instead of idling. The system prompt was rewritten around talk-versus-act judgment, memory, deck building and honest failure.
+
+**Why:** In the owner's own chats (2026-08-26 → 2026-09-28) Deck-E researched the same meta nine times in one conversation, reported research as "already declined" when nobody had declined anything, asked the reader how many Rare Candy they owned, built Litwick → Lampent → Delphox from memory after `plan_deck` timed out, and saved a 65-card deck. The causes were structural, which is why a month of patches did not hold: (1) between turns the browser replayed one line per tool call, and for research that line was the untrusted-content frame, so findings never reached the next turn while the prompt demanded "look it up first"; (2) the model doing the talking was a non-reasoning model chosen for ~1¢ a turn, while the capable model ran only inside approval-gated sub-agents with a 210-second clock; (3) one approval card priced a 4-credit lookup like a 75-credit plan and described every research call as "research the meta"; (4) a classifier added to hear refusals in words (#225) read "cards I already have" and "make it my own" as "don't research". Each earlier fix landed where a symptom showed rather than where the fact was lost — the same shape the navigation pass (#243, #258) broke by changing what the model can do and testing the real multi-turn path.
+
+**Measured (2026-09-28, `scripts/decke-replay-probe.mjs`, the owner's real conversations replayed with fixture tools, one sample each).** With full replay, Sonnet 5.5 on the 10-turn "plan a deck together" and 4-turn "a deck from my cards" chats: 19 and 25 tool calls (61 and 48 while prior results were being lost), zero repeated reads in the first, no tool calls on feedback turns in the first, every proposed deck run through `check_deck` and shown with `showDeck` at 60 cards, no decklist typed as text, no false refusals; $0.52 and $0.39. Two small-talk turns cost $0.03. On the same fixtures and prompt, Grok 4.20 cost $0.53 for both but made 88 tool calls, 11 web searches and a 37-call `check_deck` loop on a feedback turn, and showed no deck; Haiku 4.5 cost $0.21 but kept asking questions and showed no deck. The probe also surfaced three defects fixed here: per-tool cache breakpoints beyond Anthropic's four were silently dropped (one breakpoint on the system prompt now covers the tools); the Gateway reports cost as a decimal string, which a numbers-only reader counted as $0; and the audit's corrective leg rebuilt its history from `result.response.messages`, which in ai@7 is the final step only. `scripts/decke-leg-smoke.mjs` confirmed approval, browser-tool, prior-turn and declined continuations all succeed on Sonnet 5.5 and 5 with thinking on. Limits of this evidence: one sample per arm, fixture catalog of ~20 cards (too thin to judge deck quality), fixture writes that do not persist.
+
+**Implications:**
+- Cost per turn rises (Sonnet 5.5: $2 / $10 per M tokens, $0.20 cached reads) but waste falls: the broken 13-turn conversation cost ≥114 credits, 75 of them for a `plan_deck` that timed out and charged anyway. Credits still charge flat per leg in this change; settling every charge on actual Gateway cost (the owner's ruling: "credits which map to actual money") is the next PR — design in the overhaul plan, migration 078.
+- Declines are exact and conversation-long (same tool, same arguments), not guessed from wording. Spoken-decline classification is removed; Jev's reflex no longer forces a tool for Anthropic models, because forced tool choice and thinking do not mix.
+- `web_research` failures and meter limits say NOT RUN, never REFUSED — only the reader refuses.
+- The chat model's declared fallback (`google/gemini-2.5-flash`) is now actually used, through the Gateway's model routing.
+- `scripts/decke-replay-probe.mjs` replays the owner's real conversations against any model with fixture tools and scores re-research, tools on feedback turns, `check_deck` before `showDeck`, 60-card lists, text-dumped decklists, false refusals and cost; `scripts/decke-leg-smoke.mjs` checks multi-leg continuations with a thinking model.
+- Open, not fixed here: the `decks`/`battle_logs` "Internal server error" seen in production has no established root cause (the adapter now names the tool and gives a non-leaky reason); approvals are unsigned on deployments without `DECKE_APPROVAL_SECRET` (set in production; a self-host hardening item).
+
+## 2026-09-28 — Only Deck-E's latest reply keeps the phone gutter
+**Decided by:** Chey (via Claude)
+
+**Decision:** On phones, only the text bubbles of Deck-E's latest reply carry the `.decke-beside` gutter. His earlier replies take the whole column (`.decke-settled`). This refines 2026-09-27 ("Deck-E phone chat keeps widgets full width and rides with his latest reply"), which gave every reply of his the gutter.
+
+**Why:** Chey, asked the #258 follow-up question: only the latest, "because he is now supposed to scroll out of the frame with the top of his latest text box". Since #258 he never stands higher than his latest reply's top, so a gutter on an older reply held space for nobody and cost every earlier answer a gutter's width of line length.
+
+**Implications:** A reply gives up its gutter once, when the next turn starts (the new assistant message becomes the latest), and never while the reader scrolls, so the 2026-09-27 no-width-change-on-scroll guarantee holds. The `decke-chat-phone` browser case now also asserts that the first answer's long paragraph is full column width and that the latest answer's words are indented past him. On desktop the gutter is 0, so nothing changes there.
+
+## 2026-09-28 — Scanner and labeler captures move to a private bucket
+**Decided by:** Chey (via Claude). Chey asked for the fix on 2026-09-28.
+
+**Decision:** The scanner's and labeler's captures — quad-labeler photos and labels, the scan harness's "Flag frame" captures, the product scanner's capture/lock/identity reports, their JSON and comment sidecars (`dev-flags/`), and the labeler's pending photos (`dev-queue/`) — move out of the public `card-art` bucket into a new PRIVATE bucket, `dev-captures`. Every read, list, write and delete goes through `CaptureStore` (`packages/storage/src/capture-store.ts`) with the server's service key on Storage's authenticated object route; the browser only ever gets the bytes from the labeler-gated `/dev/scan-flags` and `/dev/scan-queue` routes, as `private, no-store` responses. The objects already in `card-art` are moved by `migrateLegacyCaptures` (`capture-migration.ts`), exposed as `POST /dev/scan-queue/migrate-captures` and called in the background by `/dev/quad-labeler` and `/dev/quad-harvest` until it reports `done`.
+
+- **The bucket creates itself.** `ensureCaptureBucket()` reads `GET /storage/v1/bucket/dev-captures` and, if it is missing, creates it with `public: false`, then re-reads it and refuses to store anything unless `public === false`. Memoised per warm process; a concurrent creator's "already exists" is success. Not a migration: nothing applies migrations on a deploy here (`pnpm migrate` against production is a human step), and a bucket the code depends on must not wait for one. No size cap or MIME allow-list on the bucket, because either could strand a legacy object mid-move. The name is a constant, not an environment variable — nothing to add to `DEPLOYMENT.md`'s table (B11), and nothing to get wrong per deployment.
+- **Copy, verify, then delete — never the other way round.** Per object: read the public copy with the service key (the authenticated route, not the CDN) and check it against the listing's size and MD5 etag; write it to the private bucket CREATE-ONLY; read the private copy back and compare length and SHA-256; only then delete the public copy. If the private key already holds different bytes (e.g. a comment edited after the deploy, which lands privately), neither is overwritten: the public bytes are parked at `legacy-conflicts/<key with a hash>` (create-only, read back, compared) and then the public copy is deleted. Any failure at any step leaves the public copy for the next run.
+- **Idempotent, concurrent, interruptible.** All writes are create-only, so re-runs and parallel runs converge: a verified private copy beside an untouched public one is finished by the next run without a second write. A run over an empty legacy prefix lists and does nothing.
+- **Nothing disappears mid-move.** Until an object has moved, `CaptureStore` lists both buckets as one and reads through to the public copy (with the key), and a delete removes both copies — otherwise the migration would carry a deleted row straight back.
+- **The legacy handle is fenced.** It can read, list and delete only keys under `dev-flags/` and `dev-queue/` in `card-art`, and cannot write at all; it cannot address a catalog image. If configuration ever pointed it at the private bucket itself, it is dropped, since "delete the old copy" would then delete the only one.
+
+**Why:** The routes were gated but the objects were not. `card-art` is the public catalog-art CDN, and these object names are millisecond timestamps, so anyone who guessed one could read a photograph taken in the owner's house straight from Supabase, no sign-in. The owner asked for the fix. These are the owner's labelled training data, so the move is built around one rule: losing an object is worse than one staying public a while longer — a public object is deleted only after a byte-identical private copy has been read back.
+
+Where the move runs: behind the labeler gate, driven by the labeler pages. Not on the listing requests (a 20-second batch in front of every queue list would make the labeler crawl for the whole move), not on a cron (nothing in this deployment runs on a schedule without adding a secret, and the Vercel config change would need its own approval under B9), not at build time (a build runs for every preview as well, and a build step that moves stored data is a different kind of change from a deploy). The accounts that can call it are exactly the accounts whose captures these are, and they open these pages in normal use, so no operator step is needed. Queued photos move under the queue's own family advisory lock (queue-state.md), the lock discard already holds.
+
+**Implications:**
+- After the deploy, the public copies stay public until an entitled account first opens `/dev/quad-labeler` or `/dev/quad-harvest`; that visit moves them (20 s batches, looped by the page). Nothing else starts it.
+- A deployment built from an older branch (an open PR's preview, a rollback) still reads and writes `card-art/dev-*` and will not see moved captures. Anything such a deployment writes publicly is picked up by the next run of the move, which is why the read-through and the migration stay in the code rather than being one-shot.
+- One narrow race is accepted and documented: an owner DELETE of a `dev-flags/` row landing in the second that same object is being moved can leave the private copy behind (the row reappears and can be deleted again). It cannot go the other way. Queue objects do not have it (family lock).
+- Objects parked under `legacy-conflicts/` are listed by nothing; they exist so a human can still answer "which copy was right" in the Supabase dashboard.
+- Captures keep the class-level provenance they had (`CaptureStore.put` demands the provenance and reason, as `putUnmanifestedObject` did); they were never `image_asset` rows. Their leaving `card-art` also removes them from `manifest:check --object-store`'s unrecorded-object list.
+- Tests: `packages/storage/src/__tests__/capture-migration.test.ts` and `capture-store.test.ts` (fake storage: copy-verify-delete, verification failure keeps the public copy, stale reads, re-run no-op, interrupted run, conflicts, concurrent runs, budget, the fenced legacy handle, bucket create/refuse), `apps/api/src/dev/__tests__/privateCaptures.test.ts` (routes over the private store), `apps/web/src/scan/labeler/__tests__/captureMigration.test.ts` (the drain loop; no public capture URL anywhere in the web app), and the `queue` browser suite asserts both labeler routes start the move.
+
+## 2026-09-28 — Supabase key rotation completed on deckpal.app
+**Decided by:** Chey (via Claude)
+
+**Decision:** The operator steps that 2026-09-26 ("Decouple Supabase API keys from the leaked JWT secret") left open are done on deckpal.app, in `DEPLOYMENT.md`'s order:
+- the browser key is the publishable key;
+- `SUPABASE_JWT_SECRET` is gone from Vercel Production and Preview;
+- the legacy JWT-based API keys are disabled;
+- the legacy JWT secret is revoked;
+- the replaced credentials are deleted (the old Supabase secret key, the old GitHub token, the old AI Gateway keys, and a one-off Vercel token).
+
+Also in the same pass: `DECKE_JEV=on` in Production and Preview, and `MCP_ALLOWED_HOSTS` reduced to `deckpal.app,www.deckpal.app`. Both are tracked in #237.
+
+**Why:** The leak isn't contained until DeckPal stops trusting HS256 tokens and Supabase stops accepting the legacy keys. Deploying the 2026-09-26 code only prepared for that.
+
+**Verification:** Each step was checked on production before the next one.
+- `/api/public-config` serves an `sb_publishable_` key. Supabase Auth accepts it (200) and rejects a bogus one (401).
+- Signed-in API requests still succeed with no HS256 secret configured, so sessions are ES256.
+- The server's secret key is marked sensitive and can't be read back. The build proves it instead: `scripts/fetch-embed-model.mjs` downloads the scanner model from authenticated storage with `SUPABASE_SERVICE_ROLE_KEY`. With the legacy keys disabled, and again after the old secret key was deleted, production builds logged `sha256 verified`, so the server holds a live `sb_secret_` key.
+- `/api/health` reported `deckeModels: ok` after the old Gateway keys were deleted. The Gateway answers 401 to an invalid key, so Deck-E's key is live.
+
+**Implications:** A future key rotation can reuse the build-log check: redeploy, and look for the `sha256 verified` line from `fetch-embed-model`. Two things still carry legacy names: `VITE_SUPABASE_ANON_KEY` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` hold the publishable key, and `SUPABASE_SERVICE_ROLE_KEY` holds the secret key. `.env.example` now shows the new formats.
+
+## 2026-09-29 — Deck-E charges what the model actually cost, holding 25 credits per reply
+
+**Decision:** A Deck-E reply costs exactly what its model calls cost on the
+Gateway — every chat step, web research and the Jev classifier — converted at
+the request's frozen rate and markup (1 credit = 1¢ today), with sub-credit
+fractions carried rather than rounded up. Before a reply calls any model it sets
+aside a hold of 25 credits, or whatever the balance has left down to a 3-credit
+minimum; when the reply finishes the actual cost is kept and the rest returns
+immediately. A reply that reaches its hold stops calling models and Deck-E says
+this is as far as he can take it in one go, offering to continue. Unknown cost
+is recorded as unknown, never estimated into a charge.
+
+**Why:** Flat per-run prices (1 / 4 / 75 credits) were set as estimates months
+earlier and no longer described what anything cost; on Claude Sonnet 5.5 a
+greeting costs about 1.6¢ and a full deck-building conversation about 52¢, so
+any flat price overcharges the first and undercharges the second. The owner
+wants credits to map to money ("we can change what a credit represents later").
+The hold is risk control, not a price: 25 credits covers every reply measured
+in the replay probes with room to spare, and the 3-credit floor keeps small
+balances usable for ordinary replies.
+
+**Implications:** Migration 081 converts the current credit policy to a
+versioned metered policy and adds reservation and settlement records; the code
+keeps flat pricing until that migration runs, so it ships first and the owner
+migrates after. Balances and statements show up to four decimals. Import-fix's
+separate fractional carry is folded into the one generic carry, so a user has a
+single sub-credit liability. The hold size and minimum are policy settings the
+owner can change in admin without a release.
+
+**Overshoot is never the reader's debt (owner ruling, same day).** The cap is
+checked before each model call, so the last call can carry a reply a few cents
+past what a small wallet has left. The first build turned that into debt; the
+owner rejected it: *"I don't want it to be like an 'owed' thing. Especially for
+1 or 2 cents, that's lame. I've never had an app tell me I owed on an overage."*
+Research agreed — consumer credit products (Lovable, Manus, Figma Make) let the
+crossing step finish and absorb it; only developer APIs (OpenAI, Anthropic)
+carry a negative balance into the next purchase. So the wallet pays what it
+can, and the rest — whole credits and any fraction left on an emptied wallet —
+comes out of an overage buffer that DeckPal keeps: 2,000 credits ($20) by
+default, seeded full, its maximum an admin setting. Exposure is small by
+construction: an overshoot needs a wallet below the hold, is at most one model
+call, and leaves the wallet at zero, below the 3-credit minimum, so the next
+overshoot needs a new top-up. The buffer is covered even when empty (it then
+reads negative, which is the owner's signal). Refund and dispute clawbacks
+still create debt; that is a payment reversal, not usage. The owner also wants
+unused credits to expire into the buffer up to its maximum, and contributions
+that fall short of Deck-E use to feed it; both wait for the pricing work that
+sets expiry periods and that threshold.
+
+## 2026-09-29 — Deck-E grounds half-set card ids, saves decks in one write, and searches printed card text
+**Decided by:** owner
+
+**Decision:** This pass fixes the defects the owner hit on build #267, the first
+build on Claude Sonnet 5.5. They called the build "a night and day difference",
+then listed what still broke.
+
+- **Card ids with a dot now count as real.** Ids like `sv08.5-071` come from half
+  sets. The id pattern Deck-E uses to decide which card ids a tool really returned
+  now accepts them. (Tool results replayed from earlier replies already counted.)
+- **Deck saves are one write.** `save_deck` saves through a new `POST /decks/save`,
+  which checks every card and then writes the deck, its cards and its first
+  version in a single transaction.
+  - An edit changes only the cards that changed, so printings the owner chose and
+    pinned survive.
+  - A retried save returns the deck already made, not a copy, while that deck is
+    alive and unchanged. Once it has been deleted or edited, the same save makes a
+    new one, and a retry of that save replays it.
+  - `/decks/import` refuses the whole deck when any line fails to resolve,
+    instead of silently leaving lines out.
+- **`search_cards` searches printed card text.** It takes a `text` filter over
+  attack and Ability wording and a `damage` filter (`x`, `+`, `-`). Reprints with
+  the same text collapse into one row, and a text search returns up to 200 rows
+  in one call.
+  - Claude over MCP gets the same search, because both load the same tool
+    definitions.
+- **Deck-E's instructions changed.**
+  - `save_deck` is always available.
+  - He offers a strategy guide once a deck is finished.
+  - He answers card-text questions from DeckPal, not the web.
+  - "List", "every" and "all" mean the complete list.
+  - He never ends a reply announcing something he did not do.
+- **Approval cards match the call.** The headline names what the call actually
+  does. Deck and list writes show a strip of card thumbnails that expands to the
+  full list or a diff, and a strategy guide shows its text.
+- **Thumbs up and down.** They are real thumb icons, readable at rest, and appear
+  in History too.
+- **Poses while working.** Deck-E cycles through poses that fit the work instead
+  of freezing after his first gesture. A gesture he ends a reply on is still left
+  standing.
+
+**Why:** The owner planned a deck and Deck-E could not save it. Their message
+"Save it as a deck, yeah" failed three times with "some cards weren't verified",
+and Deck-E then said "I also don't have a working save tool in this chat". The
+owner pasted the list into Claude to save it.
+
+- **The deck failure.** The id pattern found nothing in `sv08.5-071` or
+  `me02.5-160`, and matched only the fragment `5w-029` in `sv10.5w-029`. Almost
+  every card in that deck came from a half set, so no amount of checking could
+  make them count. Four parallel workers, each shown the transcript and asked
+  why the existing checks had missed it, did not find this. The orchestrator
+  found it by running the pattern on real ids.
+- **The list failure.** Asked for every card whose coin flips multiply damage,
+  Deck-E said "DeckPal's search only matches card names. It can't search attack
+  text." He guessed names from web research and got 7, then 10, then 16 cards.
+- **Thumbs.** The owner could not see them. They were drawn as grey arrows, and
+  both chats ran on a build from before thumbs shipped.
+
+**Implications:**
+- Any other code that reads card ids out of text should use the same dotted-set
+  pattern (`grounding.ts`, `turnGuards.ts`).
+- Retried saves share a content key (for an edit, including the deck's state
+  beforehand). A key is honoured only while its deck is alive and unchanged, and
+  then moves to a next generation derived from the spent batch. So switching a deck
+  from list A to B and back to A applies every step, and no clock can split one
+  retry into two decks.
+- Compacted lookup records of old replies do NOT ground card ids. They travel as
+  ordinary text the model could imitate (Astra's review), so only real tool
+  results count.
+- Web research is kept for the metagame, tournament results and news.
+- Using Jev to pre-filter large result sets was considered and deferred. Deck-E
+  reads up to 200 compact rows for about a cent, and is more reliable than a
+  classifier on rules wording.
+- Not done: grounding ids from replies older than the replay window. Decks don't
+  need it (the deck check grounds its own resolved cards), but a card grid built
+  from a much older reply may need a fresh search.
+
+## 2026-10-01 — TCGplayer ids TCGdex lacks are now derived from TCGCSV, so those cards can be priced
+**Decided by:** Claude Sonnet 5.5 on behalf of @cheyras
+
+**Decision:** A card is priced from TCGplayer only when its `card_variant` carries
+`(tcgplayer_product_id, tcgplayer_printing)`, and until now that pair came from exactly one place:
+TCGdex's `thirdParty.tcgplayer`. Where TCGdex has no id the card was permanently `unpriced`, however
+well TCGplayer prices it. A new **link pass** (`apps/sync/src/prices/linkTcgcsv.ts`, matching rules in
+`linkMatch.ts`) derives the missing ids from TCGCSV, the same free mirror the price ingest already
+reads. It runs inside the `prices-tcgcsv` job, before the price walk, once per TCGCSV stamp (see
+Implications), and on its own as `prices link-tcgcsv [--sets a,b] [--dry-run]` (also a `workflow_dispatch` option on
+`price-refresh.yml`).
+
+- **A group is assigned to a set** (only where TCGdex gave none) when a TCGCSV group agrees with
+  at least 90% of the smaller side on collector number AND name, with at least three agreeing cards
+  and at least half of our set covered. Candidates come from the printed set code or the group name;
+  two groups tying is a refusal.
+- **A variant is linked** only when number AND name agree and the product is priced under the
+  printing the variant kind means (`Normal`, `Holofoil`, `Reverse Holofoil`, and the WotC-era
+  `Unlimited` / `1st Edition` names). A sibling variant's id is NOT evidence: a stamped or
+  patterned sibling never lends its product to a plain variant, and a plain sibling that already
+  holds a different product blocks the link. A name unique on both sides is the one number-less
+  fallback (confidence 70). It never takes a qualified product, a product whose number belongs to
+  another of our cards, or one whose number is also plain digits and differs from ours (in practice
+  it fires for CC-prefixed vs original-set numbering).
+- **Refused, left unpriced:** stamped or event products (`(Prerelease)`, `[Staff]`), ambiguous
+  matches, stamped / jumbo / cosmos-foil variants, and any (product, printing) already owned.
+  A lone finish-descriptor product such as `(Cosmos Holo)` is accepted at 80. The "only variant,
+  one printing" relabel is limited to Normal <-> Holofoil and never crosses an edition.
+- **Never overwrites:** every write is guarded by `tcgplayer_product_id IS NULL`, an existing
+  `id_source` (for example from a Cardmarket id) is preserved, and `tcgplayer_url` is NOT written
+  (the API builds it from product id + printing, so a later id reset cannot leave a stale link).
+
+**Why:** `svp-085` Pikachu with Grey Felt Hat showed no price while TCGplayer lists it at
+$1,031.27 (product 518861). The whole SVP set was in that state, and so was Jungle (`base2`).
+Against live TCGdex and TCGCSV data the group picker accepts 140 of 220 sets (no duplicate group
+assignments), and 13,902 of 23,736 cards would link even under a deliberately crude all-`normal`
+variant model. It was made conservative on purpose: SCHEMA §4.5 already says "a wrong price is not
+acceptable", so every ambiguity resolves to unpriced. The first draft of the matcher failed to strip
+the number from names like `Pawmot - 006 (Prerelease)` and refused 62 SVP cards as a name mismatch;
+a second flaw let a tiny subset group be accepted for a large set. Both are pinned by tests.
+
+**Implications:**
+- **The catalog importer still resets these columns.** `import.ts` writes
+  `tcgplayer_product_id = EXCLUDED…` with no COALESCE on purpose (a stale id must not outlive its
+  upstream; see `releasePriceLinks.ts`), so every catalog refresh puts affected cards back to NULL and
+  the next price run re-derives them. `price_current` is keyed by variant id and is not touched by an
+  import, so nothing is lost in between.
+- **No manual first run.** The link pass is its own `sync_run` job, `products-tcgcsv`, keyed on
+  TCGCSV's stamp. The first 15-minute tick after deploy sees no successful run for the current stamp
+  and does it; after that it costs one query per tick. `prices link-tcgcsv [--dry-run]` and the
+  `link-tcgcsv` dispatch option run it on demand. Linking only writes ids: a newly linked card's price
+  lands at the next price ingest (dispatch `prices-tcgcsv` with force to do it now).
+- **An interrupted run cannot wedge prices.** `sync_run_one_active` allows one `running` row per
+  job and nothing clears a stale one, so a link run killed mid-flight would have made every later
+  tick fail before the price walk. Both jobs' stale rows are now swept to `orphaned` under the
+  `prices-tcgcsv` lock, and a failure to even record the link run is held like any other link failure.
+- **A link failure is loud and retried.** One bad set costs that set, not all of them
+  (`failedSets`). The run is recorded `failed` (not `partial`, which `lastOkStamp` counts as done), so
+  the next tick retries the link pass even though today's prices are already in; prices that can be
+  written still are; the job goes red. A TCGCSV rate limit aborts the whole run, per their policy.
+  The cost of a set that fails every run is the whole link pass (~150-250 requests) every 15 minutes
+  until fixed, bounded by the 100 ms request floor; noisy by design.
+- **Review found and fixed two wrong-price paths before merge.** A sibling's id had been copied onto a
+  plain variant without identity checks (Umbreon `sv08.5-059`: a Poké Ball pattern's $3.69 instead of
+  $0.47), and the name-only fallback accepted qualified or contradicting products (np-23 Metang).
+  Both are pinned by tests, and the reviewer's real-data reproduction no longer fires.
+- **Not fixed here: art.** The ~950 cards with no art are a sourcing problem, not a linking one.
+  TCGplayer and pkmn.gg are ruled out by the owner (`research/CARD-ART-SOURCES.md` §2.3, §8), and
+  `images.scrydex.com` has not been approved. Nothing in this change touches the image tier.
+- **Tests:** `apps/sync/src/prices/__tests__/linkMatch.test.ts` (matching, 25 cases),
+  `tcgcsvLink.test.ts` (sequencing and retry, 7 cases), and a real-Postgres suite,
+  `apps/api/src/__integration__/priceLinks.mjs`, run by `scripts/test-db-integration.mjs` with every
+  migration applied. It proves the link, the existing price writer producing a `price_current` row for
+  the linked card, idempotency, per-set failure isolation, and that an upstream id is never overwritten.
+
+_Last updated by Claude Sonnet 5.5 on behalf of @cheyras -- 2026-10-01_
