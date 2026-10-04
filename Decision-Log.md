@@ -23895,6 +23895,31 @@ owner pasted the list into Claude to save it.
   need it (the deck check grounds its own resolved cards), but a card grid built
   from a much older reply may need a fresh search.
 
+## 2026-09-29 — Landing page rewrite: real card art, one shared 3D scene, prerendered copy
+**Decided by:** Chey (via Claude Sonnet 5.5)
+
+**Decision:** The logged-out landing (`/`) is rewritten around the loop a player lives: track what you own, ask your own AI to build from it, take the list to Pokémon TCG Live, bring the battle log back, adjust.
+
+- **Real card art.** The page shows real Pokémon cards from DeckPal's own image store, replacing the abstract stand-ins and the "no card art on this page" rule from the 2026-08-10 imagery decision. Card and set names are used nominatively and the footer disclaimer stays. The abstract marketing images (`hero-bg`, `accent-*`, `texture-grid`) are no longer referenced; `og-image` still is.
+- **One shared three.js scene.** Twelve foil cards ride down the page in a single fixed canvas and dock into slots inside each showcase (`landing/scene/engine.ts`). The foil is Foilkit's shader, vendored MIT into `landing/foil/` with five recipes baked from foilkit's resolver and canon files. Foil is a marketing visual; the app still renders none. The scene is a dynamic import after first paint, and reduced motion or no WebGL gets the same page with flat art.
+- **Showcases are real DOM.** Six simplified, token-true replicas of screens the product has (`landing/showcases/`), each in a pane with CSS depth (`Pane3D`).
+- **Copy is one module.** Every user-visible word is in `landing/copy.ts`, which the React page, the prerender, `llms.txt` and the JSON-LD all read. `src/lib/__tests__/landingCopy.test.ts` fails on: any mention of the scanner, Deck-E, credits, matchup stats, simulation, coaching or replay; a drifted `<head>`; a tool count other than 25; em dashes and arrows; rating or review schema.
+- **Crawlable.** `vite-plugins/landing-prerender.ts` writes `dist/landing.html` (the landing copy as semantic HTML inside `#root`, its own canonical and og:url, WebApplication and FAQPage JSON-LD) and `llms.txt` / `llms-full.txt`; `vercel.json` serves it for `/` only and marks `/landing.html` noindex. `robots.txt` and `sitemap.xml` are new. The global `<link rel="canonical">` and `og:url` are removed from `index.html`, because every route shares that file and the canonical told search engines every route was the homepage.
+- **Build.** three.js gets its own chunk (`three`), the scene its own (`LandingScene`), and `Decke-runtime` no longer contains three, so the landing does not download the character runtime. `three-*`, `LandingScene-*` and `landing.html` join the precache ignores; `check-precache.mjs` and `check-critical-path.mjs` pass.
+- **Claims.** The pill rotates Claude, ChatGPT, Gemini, Perplexity and "any AI". Body copy says only that claude.ai is tested end to end and that other clients supporting MCP OAuth (dynamic client registration, PKCE) should connect. Pricing reads "Free to use, pay what you want, $0 included", not "nothing to buy". Tool count is 25 (14 read, 11 write), not 21.
+
+- **Round two (2026-09-30), after owner feedback that the first build was too wild, too fast, too boxy and badly laid out.** Motion is slow and soft everywhere. The hero is a BACKGROUND: all twelve cards fill the hero behind the headline (words sit above the canvas), hold a formation (arches, brick, ring, diagonals, wave) and follow a small light into the next, darker where they pass behind copy (scene/patterns.ts, scene/engine.ts). Below it the page is ordinary full-width sections on a 4/8px spacing scale and a 12-column grid (page.css header): alternating flat tones and a hairline, no cards around text, items separated by space and hairlines. The one drawn object per section is the product window, centred against its copy column and capped near 520px so neither dwarfs the other; on desktop it rises a little above its own section's top edge. Cards fly only into slots that are empty until they arrive (the loop strip, three binder pockets, the AI answer, the closing fan); there are no decorative cards. A fresh-context Opus 5.5 review of the first round found 18 issues; the structural ones are superseded by this layout and the rest were fixed.
+
+**Why:** The old page led with one assistant, quoted stale numbers (21 tools, 20,964 cards, 203 sets, "no card to enter" under pay-what-you-want), never told the Pokémon TCG Live half of the loop, and was invisible to crawlers that do not run JavaScript: raw HTML was a loading skeleton, `robots.txt`, `sitemap.xml` and `llms.txt` were 404, and one canonical covered every route.
+
+**Implications:**
+- `vercel.json` gained a `/` rewrite and a header rule. Per B9 the maintainer approves this at review.
+- The two Pokémon TCG Live phone screenshots are files the maintainer supplies: `apps/web/public/marketing/ptcg-import.webp` and `ptcg-battle-log.webp`, portrait 1179x2556. Until they exist each phone shows the text that gets pasted, in a plain box.
+- ChatGPT, Gemini and Perplexity are named in the headline pill without a test record. Test them, or drop them from `COPY.hero.pillWords`.
+- When the scanner or Deck-E is released, `landingCopy.test.ts` is the place to lift the ban, and the copy needs a new section rather than a bullet.
+- The README still advertises the scanner and "25 tools"; retrieval agents quote it. Owner decision, not changed here.
+- Public catalog routes (`/series`, `/pokedex`, cards) still share one title and are client-rendered; per-route prerender is the next SEO step.
+
 ## 2026-10-01 — TCGplayer ids TCGdex lacks are now derived from TCGCSV, so those cards can be priced
 **Decided by:** Claude Sonnet 5.5 on behalf of @cheyras
 
@@ -23970,4 +23995,66 @@ a second flaw let a tiny subset group be accepted for a large set. Both are pinn
   migration applied. It proves the link, the existing price writer producing a `price_current` row for
   the linked card, idempotency, per-set failure isolation, and that an upstream id is never overwritten.
 
-_Last updated by Claude Sonnet 5.5 on behalf of @cheyras -- 2026-10-01_
+## 2026-10-03 — Landing rebuilt around plan, playtest, tune, build with league-night photos and composited card art
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The logged-out landing (`/`) is rebuilt from the owner's page map and copy. It replaces the unshipped 2026-09-29 version, which the owner did not like.
+
+- **Story and order.** The sections are: hero, works with, the loop (plan, playtest, tune, build), one section per stage, ask it anything, give it a job, what else (a bento), built by a player (open source), connect (steps plus a compatibility table), FAQ and closing. DeckPal is presented as the companion to the visitor's own AI, never as an AI itself.
+- **Photography instead of a 3D scene.** The three.js foil-card scene, the Foilkit shader copy and the six showcases are deleted, and the landing loads no three.js (vite.config's chunking is back to three inside `Decke-runtime`).
+  - Eight league-night photographs carry the page. They are generated scenes (Gemini 3 Pro Image via the AI Gateway, `scripts/gen-landing-photos.mjs`) whose readable cards were generated blank. Real card art from DeckPal's image store is then composited onto those faces by `tools/landing-photos/composite.py`, which uses each blank face as its light map, so no card text on the page is model-generated.
+  - Frozen specs make each final reproducible.
+  - Provenance is in `public/marketing/landing/CREDITS.md`, and the footer says the photos are generated scenes with real card images added.
+- **Working product pieces, labelled.**
+  - The hero phone plays one scripted exchange.
+  - The loop marker runs once and is the page's one signature motion.
+  - Plan has three tabs over the binder photo, with ownership markers placed on the real cards in it.
+  - Playtest deals a real opening hand from the sample deck, and calls a hand with no Basic Pokémon a mulligan.
+  - Tune parses an abridged PTCG Live log in the real log format, or turns a message into an entry.
+  - Build prices the missing cards live and has a printing slider for Mega Chandelure ex.
+  - Ask it anything autoplays example exchanges, with a pause control and chips.
+  - Give it a job previews a write and applies it on Approve. This mirrors `log_cards`' dry-run default.
+  - Every illustrative number sits inside a panel tagged "Example", and the playground says "Example answers, not a live AI".
+- **One real deck everywhere.** The photos, the hand toy and the Build demo share one deck: Mega Chandelure ex / Dusknoir, 60 cards. It was checked Standard-legal with `check_deck` on 2026-10-03 and lives in `landing/data.ts`. The three Pitch Black printings of Mega Chandelure ex (038, 099, 115) were confirmed to have identical rules text before the slider offers them as interchangeable.
+- **Live numbers through `lib/api`.** The hero trust line totals the catalog from `api.series()`, and Build reads prices with `api.card()`. Both are anonymous, publicly cached reads with baked fallbacks, and both go through `lib/api`, as `check-api-base` requires.
+- **Compatibility claims.**
+  - The connect table is in the owner's order: Claude, ChatGPT, Gemini, Grok, Perplexity, Mistral. It says when it was last checked (October 2, 2026).
+  - Only Claude is marked "Tested with DeckPal". Every other row says it comes from that app's docs and is not yet tested.
+  - The Claude button opens `claude.ai/customize/connectors`. The ChatGPT button opens its settings, which is where the old connectors URL now lands. Both were checked 2026-10-03.
+- **Kept from 2026-09-29:**
+  - Copy is one module (`landing/copy.ts`), read by the page, the prerender, `llms.txt`, `llms-full.txt` and the JSON-LD (WebApplication plus FAQPage).
+  - `robots.txt` and `sitemap.xml` stay. `robots.txt` is now one group, because named-bot groups had silently lifted its disallows for those bots.
+  - The prerender plugin now resolves an absolute `outDir` and throws instead of silently writing nothing.
+  - `index.html` has no global canonical.
+- **Copy guards changed.** The landing now uses "coach" and "matchup" in the owner's copy, so `landingCopy.test.ts` no longer bans them.
+  - It still bans the scanner, Deck-E and DeckPal credits. "Trade Credits" (PTCG Live) and "credit card" are allowed.
+  - It now also pins the compatibility claims: the order, only Claude tested, the dated badge and the fine print agreeing.
+
+- **Round two (2026-10-04), from the owner's narrated walkthrough.**
+  - **AI logos.** Each AI app now shows its real logo, the company's own file copied byte for byte into `public/brand/ai/`. Provenance and each company's rules are in `public/brand/README.md`.
+    - The owner chose this knowing that Anthropic, Google and Perplexity ask for permission first and OpenAI's terms are unclear ("If they tell me to take them down I will").
+    - Gemini's mark is the icon `gemini.google.com` serves, because Google's brand kit sits behind a partner login. ChatGPT shows OpenAI's Blossom beside its name, because no ChatGPT mark exists.
+    - A no-affiliation line sits under the logo strip, on the connect chart and in the footer, which now names the companies.
+  - **The hero phone** sits beside the copy, bigger, and breaks out only slightly. It plays one continuous conversation that runs the whole loop, from a first draft to a TCGplayer cart, with each task carried to its end. It no longer pauses on hover; the pause button stays.
+  - **Ask it anything** examples run to the end of a task over several turns, instead of stopping at the first reply.
+  - **The loop diagram** is tighter, with "Repeat until it wins" inside the loop. Each stage has one icon (lists, cards, sliders, cart), and the same icon appears in the diagram, the stage bar, the phone list and each stage section's eyebrow.
+  - **Stage photos are backdrops** framing the product panel, instead of plates with a panel hanging off them. Five new scenes vary the contexts and angles: a top-down binder at home, a desk at night, a deck laid out for tuning, a mailer of singles, and a hand of cards on a couch. The paper score sheet is gone ("no one logs games on paper"). Of the eight round-one photos only the hero and closing bands remain; the other six are deleted.
+  - **"What else"** is a carousel of cards with drawn illustrations, not a bento of app-like mocks. It advances on its own, with a pause button, and stays put under reduced motion.
+  - **Open source** shows the repository itself: a screenshot of github.com/cheyras/deckpal, cropped to the name, tabs, the 869-commit bar and two folders. The crop leaves out commit messages that name unreleased features, and leaves out the star count.
+  - **Connect** is short: three steps, the two app buttons, an at-a-glance chart (free plan, can make changes), and "Learn more about connecting".
+  - **New `/connect` page.** The landing's old Connect detail moved here: the URL, per-app steps, Claude Code, Read only versus read and change, the 25 tools, the full compatibility table with notes, and troubleshooting. It is public and chrome-free like `/privacy`, cloud-only, and in the sitemap.
+
+**Why:** The owner said they weren't loving the 2026-09-29 page and supplied a full page map and copy. Their brief asked for real photographs with real card art. For now those are generated, with the cards composited properly. That photographic approach replaces an abstract 3D field.
+
+**Implications:**
+- The founder photo is gone; the open-source section shows the repository instead. The first-person founder note ships empty (`COPY.founder.note` is `[]` and nothing renders) because the draft was written for the owner, not by them. Add the owner's own words there when they have them.
+- The ChatGPT and Grok rows rest on provider docs that contradict each other. Test them, or soften the cells, before relying on them.
+- **Crawlers do not get `dist/landing.html` yet (verified 2026-10-04).** On the PR's preview, `/` returned the same document as `/index.html`, with no `seo-landing` block: Vercel serves a real file before it applies rewrites, so vercel.json's `/` rewrite never fired. The rewrite was removed rather than shipped dead. The build still writes `landing.html`, and every route's shell now carries the WebApplication JSON-LD, so `/` is no worse off than before this change. Serving the landing document needs one of two routing changes, and both wait for the maintainer (B9):
+  - Routing Middleware matching only `/` that rewrites to `/landing.html`. Middleware runs before the file check.
+  - For cloud builds, the landing emitted as `index.html` and the shell as `app.html`, with the catch-all rewrite and `sw.ts`'s navigation fallback moved to `app.html`. Self-host keeps a plain `index.html`.
+  - Check either on a preview with `curl -s <preview>/ | grep -c seo-landing`.
+- **`robots.txt` does not disallow `/api/`.** The public catalog pages are drawn from `/api/series`, `/api/sets` and `/api/cards`, and Google's renderer obeys robots.txt for those fetches, so a disallow would index them as empty shells.
+- The privacy browser suite loads `/` and fails on any request it doesn't expect. Its fixture now answers the landing's catalog reads and card-art paths. A new landing request needs a matching line there.
+- Repeating the photos costs Gateway money. The specs freeze every quad, so recompositing does not; only a new scene needs generation.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-04_

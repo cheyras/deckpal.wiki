@@ -2,7 +2,7 @@
 
 **Status:** Target architecture for the cloud pivot, drafted 2026-08-09. This
 document supersedes the prior self-hosted architecture. Historical design
-decisions are preserved in `DECISIONS.md`.
+decisions are preserved in `decisions/`; `DECISIONS.md` explains the archive.
 
 This document is the synthesis. It states *what we are building and why*, and
 points at the research documents that justify each choice. It deliberately does
@@ -19,7 +19,7 @@ where it was measured.
 | [UI Spec (wiki)](https://github.com/cheyras/deckpal/wiki/UI-Spec) | Design tokens, components, layout |
 | [Frontend Research (wiki)](https://github.com/cheyras/deckpal/wiki/Frontend-Research) | Frontend stack + performance plan |
 | [Prior Art (wiki)](https://github.com/cheyras/deckpal/wiki/Prior-Art) | What to borrow, what to avoid, license posture |
-| `DECISIONS.md` | Locked decisions + corrections to the original brief |
+| `decisions/` | Locked decisions + corrections to the original brief; `DECISIONS.md` is the guide |
 
 ---
 
@@ -158,22 +158,50 @@ router (`/api` on Vercel, `/deckpal/api` self-host) as follows:
    Vercel's validated `x-vercel-forwarded-for` (then `x-forwarded-for`)
    identifies the client; outside Vercel, forwarded headers are ignored and
    the raw socket peer is used. Express `trust proxy` remains false.
-2. **Authentication and local identity** — `authMiddleware` verifies a JWT
+2. **Body-size limits, per route (SEC-08)** — mounted immediately after the
+   ingress guard and *ahead of authentication*, since bounding a body's size
+   needs no identity: named exceptions mounted most-specific-first, then a
+   100kb default. `/bugs` 12mb, `/client-errors` 32kb,
+   `/dev/scan-queue` and `/dev/scan-flags`
+   4200kb (not a bare 4mb — a max-size upload's base64 form is exactly 4mb,
+   with nothing left for its JSON wrapper), `/decke` 2mb, `/lists` 2mb,
+   `/decks` 512kb.
+   Order is load-bearing here, not cosmetic: `express.json()` no-ops on a
+   request whose body a *prior* matching parser already consumed, so
+   whichever parser for a path runs first decides its limit — the exceptions
+   must precede the default, which is why there is no longer a single
+   blanket parser on `app` ahead of everything (that parser used to shadow
+   `/register`'s and `/token`'s own smaller ones the same way). The
+   identity-free `/client-errors` handler follows its own 32kb parser and the
+   default parser, before authentication and RLS. Every number here is sized
+   in bytes on the wire, not characters, for whatever a caller's OWN JSON
+   encoder does — `/decke`,
+   `/lists` and `/decks` are reachable over the plain REST API (a personal
+   access token, an MCP client, a script), not only this repo's browser
+   client. A character-count cap elsewhere in the codebase (`STRATEGY_MAX`,
+   `RAW_LOG_MAX`, …) counts UTF-16 code units; a raw-UTF-8 client costs up to
+   3 bytes per non-Latin unit, and an ASCII-safe-escaping client (Python's
+   `json.dumps` default) costs 6. `/decke`, `/lists` and `/decks` are all
+   sized at that ×6 worst case.
+3. **Authentication and local identity** — `authMiddleware` verifies a JWT
    or resolves a PAT. Self-host resolves its single local account before the
    session limits. The trusted bootstrap check also precedes RLS. Token lookup,
    local-identity lookup or initialization may use the base/trusted pool here;
    RLS is not necessarily the first database access.
-3. **Session gates and per-user limits** — `requireSession` rejects cloud
-   anonymous callers (401) and PATs (403), then applies `/tokens` 20/min,
-   `/avatar` 10/min, `/oauth` 30/min, the whole `/admin` subtree 120/min
-   and the whole `/me/credits` subtree 180/min. Credit administration consumes
-   the parent admin budget once; wallet polling has its own budget. Rejection
-   happens before the RLS request connection is acquired.
-4. **RLS context** — acquire the per-request connection and establish claims/
+4. **Session gates and per-user limits** — `requireSession` rejects cloud
+   anonymous callers (401) and PATs (403) for `/tokens` (20/min), `/avatar`
+   (10/min), `/oauth` (30/min), the whole `/admin` subtree (120/min) and the
+   whole `/me/credits` subtree (180/min). `/bugs` (10/hour, SEC-11) sits beside
+   these but carries no `requireSession` — a PAT, or self-host's resolved
+   local identity, may still file a report — only identity, which this stage
+   has already settled. Credit administration consumes the parent admin
+   budget once; wallet polling has its own budget. Rejection happens before
+   the RLS request connection is acquired.
+5. **RLS context** — acquire the per-request connection and establish claims/
    SQL role. Cloud requests, including accepted anonymous catalog reads, use
    the existing transaction path. Self-host request transactions are scoped
    to admin, wallet and OAuth; other local routes retain their prior pool use.
-5. **Account/action authorization and handlers** — user routes resolve identity,
+6. **Account/action authorization and handlers** — user routes resolve identity,
    check active-account state, then enforce action permissions in their router
    and SQL functions. Early rate limiting does not replace authorization.
 
@@ -184,18 +212,37 @@ expiry remain. No skip rules, response-based count refunds or validation
 suppression are configured. Store errors do not admit the request. These are
 per-process/function-instance budgets, reset on restart; they are not global
 distributed quotas. Budget exhaustion returns 429, Retry-After seconds and no-store.
-Existing token/avatar/OAuth guards keep their existing implementation and rates.
+Existing token/avatar/OAuth/bugs guards keep their existing implementation and rates.
 
-The guard is on the ordinary base-path API router only. Two flows are mounted
-**separately on `app`, ahead of that router**, and are deliberately **not**
-covered by the new guard: the Stripe raw-body webhook (signature-verified,
-registered before the global JSON parser — re-serialising the body would break
-signature checks), and the bare-origin OAuth discovery / `/register` / `/token`
-handlers (cloud-only, mint `api_token` rows). No new quota is claimed for
-either. The MCP transport at `/mcp` (separate `api/mcp.mjs` function) is also
-**not** automatically covered — but the MCP token/OAuth **management**
-endpoints (`/tokens`, `/oauth`, `/avatar`) are these REST routes and use these
-controls. See `SECURITY.md` → Rate limiting.
+The rate-limiting steps above cover the ordinary base-path API router only.
+Three flows are mounted **separately on `app`, ahead of that router**:
+
+- The **Stripe raw-body webhook** (signature-verified, registered before any
+  JSON parser — re-serialising the body would break signature checks). No
+  application rate limit; Stripe's own retry/backoff and signature
+  verification are the control.
+- The **bare-origin OAuth discovery / `/register` / `/token` handlers**
+  (cloud-only, mint `api_token` rows). Each now carries `oauthPublicRateLimit`
+  (SEC-09) — 30/min per source IP, checked before the host allowlist or any
+  body parsing — where previously none of the pipeline above ever ran for
+  them at all.
+- The **MCP transport** at `/mcp` (separate `api/mcp.mjs` function) is not
+  part of this pipeline either, but it now carries two limiters (SEC-09): a
+  global 300/min-per-instance admission counter before `resolveToken`
+  (deliberately keyed on nothing, not the credential — an unauthenticated
+  caller can mint unlimited distinct credential strings for free, and an
+  earlier version of this fix that checked a per-credential map at this stage
+  let exactly that flood fill the map and lock out brand-new, legitimate
+  credentials too), and a 60/min-per-token budget checked only after
+  `resolveToken` succeeds, keyed on the resolved, database-verified `tokenId`
+  rather than the source IP — because hosted MCP connectors (claude.ai and
+  others) call from shared egress IPs common to all of their users, and an
+  IP-keyed limit there would let one heavy connector user exhaust the budget
+  for every other user behind the same IP.
+
+The MCP token/OAuth **management** endpoints (`/tokens`, `/oauth`, `/avatar`)
+are ordinary REST routes on the base-path router and use its controls, same as
+before. See `SECURITY.md` → Rate limiting and → Body-size limits.
 
 ### Request identity — the one accessor
 
@@ -216,7 +263,7 @@ router) settles it per request:
 | No credential | **401** — no fallback exists | the single local user (`defaultUserId()`) |
 
 The self-host branch is gated on *any* Supabase environment being absent
-(`SUPABASE_URL`, `SUPABASE_JWT_SECRET` **or** `SUPABASE_MODE`), so a
+(`SUPABASE_URL`, legacy `SUPABASE_JWT_SECRET` **or** `SUPABASE_MODE`), so a
 half-configured cloud deployment fails closed rather than serving one tenant's
 rows to anonymous callers. Cloud identity derives from the verified JWT and
 nothing else.
@@ -243,15 +290,22 @@ branches without a database and fails if a route reaches for `req.user` again.
 
 ### Classification
 
-Every table is either **catalog (shared)** or **per-user**:
+Every table is **catalog (shared)**, **per-user**, or a **public profile** table:
 
 - **Catalog tables** (card, series, card_set, card_variant, price_current,
   price_observation, sync_run, image_asset, etc.): world-readable, service-role-
   writable. No `user_id` column. RLS policy: `SELECT: true`.
 - **Per-user tables** (collection_item, deck, deck_card, deck_version,
-  battle_log, card_list, list_item, binder_placement, user_settings,
-  user_profile, etc.): readable/writable only by the owning user. RLS policy:
-  `user_id = (SELECT auth.uid())`.
+  battle_log, card_list, list_item, binder_placement, user_settings, etc.):
+  readable/writable only by the owning user. RLS policy:
+  `user_id = (SELECT auth.uid())`. A child row's foreign key includes
+  `user_id` (`(deck_id, user_id) REFERENCES deck (id, user_id)`), because a
+  foreign-key check ignores RLS and would otherwise let a user attach rows to
+  someone else's parent (migration 072).
+- **Public profile tables** (`user_profile`, `user_showcase`): world-readable
+  for the `/u/{name}` profile page, writable only by the owner. `user_profile`
+  is writable only in its avatar columns, and an avatar key can belong to one
+  profile at a time (migration 072).
 
 ### The user ID migration
 
@@ -266,10 +320,27 @@ as a constant.
 
 ### Views
 
-Catalog views (`variant_tier_resolved`, `master_required_variant`,
-`set_variant_coverage`, `card_without_standard_variant`) have no user_id and
-need no RLS change. `collection_dupe_predicate` reads through the RLS'd
-`collection_item` table and works correctly.
+A Postgres view runs with its **owner's** rights unless it is created
+`WITH (security_invoker = true)`, and the owner here is the migration role,
+which owns every table and so never meets their RLS. A plain view over a
+per-user table therefore publishes all of it to anyone Supabase's default
+grants let SELECT the view, which includes the anon key.
+
+That is exactly what `collection_dupe_predicate` did. This section used to say
+it "reads through the RLS'd `collection_item` table and works correctly"; it
+did not. From migration 020 until 072 it served every account's
+(user, card, owns-two-or-more) rows at `/rest/v1/collection_dupe_predicate` to
+anyone with the anon key (DECISIONS.md 2026-09-26). Nothing read it, and 072
+dropped it.
+
+Every remaining view (`variant_tier_resolved`, `master_required_variant`,
+`set_variant_coverage`, `card_without_standard_variant`, and the service-only
+`admin_user_role`) is `security_invoker` since 072, so a view applies the
+caller's RLS like the tables beneath it. Two checks hold that line:
+`packages/db/src/__tests__/migrationLint.test.ts` fails any migration that
+creates a view without the option, and the database integration suite
+(`apps/api/src/__integration__/reach.mjs`) applies every migration and asserts
+that anon and a second user reach none of a user's rows in any table or view.
 
 ## 7. Image storage
 
@@ -374,6 +445,17 @@ A second public bucket, `user-avatars`, holds profile photos independently of
 029) instead, keyed by a random 32-hex object name rather than anything
 derived from the user id, and re-encoded server-side to 256×256 WebP
 (DECISIONS.md 2026-08-10, "Profile photos").
+
+A third bucket, `dev-captures`, is **private**: the scanner's and labeler's
+captures (`dev-flags/` labels, flagged frames and scanner reports with their
+sidecars; `dev-queue/` pending labeler photos). The API creates it on first use
+and reaches it only with the service key (`packages/storage/src/capture-store.ts`);
+the browser gets the bytes through the labeler-gated `/dev/scan-flags` and
+`/dev/scan-queue` routes, never by URL. Until 2026-09-28 these prefixes sat in
+the public `card-art` bucket; `capture-migration.ts` moves what is left there
+(copy, read back and compare, then delete), driven from the labeler pages via
+`POST /dev/scan-queue/migrate-captures`. See SECURITY.md, "Scanner and labeler
+captures are private".
 
 ### Self-host: local disk cache
 
@@ -548,6 +630,17 @@ credential, not a second one. `cloud.ts`'s 401 responses advertise the flow
 via `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-
 protected-resource"` so a compliant client discovers it automatically
 (DECISIONS.md 2026-08-10, "a real OAuth 2.1 authorization server for /mcp").
+
+Since migration 075 (2026-09-26, security audit SEC-07) that row is a
+*connection* whose secrets rotate beneath it in `oauth_token`: a one-hour
+access token and a single-use 90-day refresh token, resolved through the row
+so revocation, suspension and expiry are decided in one place
+(`packages/db/src/grants.ts`). The consent screen names the redirect's host
+rather than the app's self-chosen name, and a connection may be read-only,
+enforced at the MCP edge (read tools only, `BEGIN READ ONLY`) and at the REST
+API (`enforceTokenScope`). Tokens from before 075 are unchanged.
+When a newer web app reaches an older API, missing `trust` on `GET /oauth/client`
+limits the consent screen to full access because the older API ignores scope.
 
 ## 11. Correctness traps that shape the design
 
@@ -788,6 +881,59 @@ it; with the flag ON and the index still empty, it returns the same thing again,
 so the migrate → embed → flag sequence has no step that changes answers early.
 
 
+### Card scanner — voice commands (opt-in beta)
+
+The reader can talk while the scanner runs ("that one's a reverse holo", "two
+of those", "remove it") and the list corrects itself (`apps/web/src/scan/voice/`,
+the scanner voice entries in `decisions/2026/`). It lives entirely in the
+browser, on the Web Speech API. The server sees no audio and no transcripts.
+Its only part is the `scanner_voice` feature-catalog row that gates the control
+(migration 073). The browser's own recognizer does send audio to its vendor
+(Apple for Safari, Google for Chrome). The structure is four pure modules and
+one hook:
+
+* `grammar.ts` is a closed grammar matched with a phonetic edit distance, plus
+  a coverage gate so conversation is ignored. It reserves the longest scanned
+  catalog name, including literal and spoken numeric aliases, before counts.
+  A competing shorter name plus a valid count refuses the whole command rather
+  than guessing which card was meant. It validates remaining whole numeric
+  tokens with one count reader before punctuation is removed, refusing any
+  count it cannot apply exactly within 1–99. Subject resolution is independent
+  of the operation: a second capture or an unclear second subject refuses the
+  entire count, printing or removal command.
+* `printings.ts` maps a spoken printing onto the card's real variant kind
+  slugs.
+* `actions.ts` turns a command into a pending action on a row (the row id is the
+  capture id, so a command can wait for a card that is still being identified),
+  applies it after a hold and undoes it.
+* `recognizer.ts` hides the difference between Safari's continuous sessions and
+  Chrome's session per utterance. It also runs the watchdog for the iOS
+  recognizer's silent death.
+* `useScannerVoice.ts` owns time, React state and the page lifecycle.
+
+Before Verify opens, pending speech changes settle against the current row.
+Unfinished speech and failures from proposal through timeout, unidentified landing and application are
+stored in the voice queue, independently of captions. They survive Verify,
+later commands and Undo until explicitly acknowledged. Both Add and the
+unresolved-row confirmation pass the same warning gate before a collection write.
+The bounded warning list scrolls while acknowledgement stays reachable.
+The caption, pending chips, screen-reader announcement and Verify warnings
+carry the bug reporter's screenshot exclusion marker. A report can show the
+scanner without saving spoken text.
+
+Targeting snapshots both named captures and “that one” at the first words.
+Structural phrases match normalized token arrays, while exact names reserve
+boundaries before fuzzy printing/name matching. Fuzzy windows also preserve
+structural tokens, including trailing objections. Distinct names tied for a match
+or recognizer alternatives that disagree on the target are refused. Identical
+names resolve by capture time, not row arrival order. Gender signs and other
+identity-bearing symbols remain distinct, with exact matches required for those
+names. The full rules and test
+matrix are in [`scan/voice/README.md`](apps/web/src/scan/voice/README.md).
+
+Nothing in the scanner may play audio, because any playback silently kills the
+iOS recognizer.
+
 
 ## 13. Frontend
 
@@ -830,6 +976,52 @@ backstop for the failures nobody has diagnosed yet, not for this one.
 `scripts/visual-harness/probe-first-paint.mjs` asserts the property against a
 real browser with the token endpoint held open.
 
+**Every page is its own chunk, and what loads before first paint has a budget
+(PERF-01, 2026-09-26).** `main.tsx` registers each product page with
+`lazyRoute()` (`lib/lazyRoute.ts`) instead of importing it, so the entry carries
+React, the router and the shell, and a page arrives as its own chunk. The router
+preloads it on hover and touchstart (`defaultPreload: 'intent'`) and awaits it
+before committing a navigation, so there is no flash; the likely next pages are
+warmed once the first has loaded; and the service worker precaches every page
+chunk with the rest of Tier 0, so offline is unchanged. The auth pages stay
+static: ResetPassword must read the recovery link's URL at module scope, before
+auth-js rewrites it. React's first commit waits for `router.load()`, so the
+inline boot card stays up until the whole first page can paint, and the
+first-paint watchdog covers a page chunk that never arrives as well as an entry
+that never does. The two always-mounted features load only for whoever can see
+them — Deck-E's host for an entitled account, the support prompt (and Stripe's
+payment UI) for a signed-in cloud visitor, at idle — and `lib/billing.ts`
+imports `@stripe/stripe-js/pure`, because the package's main entry fetches
+Stripe.js as a side effect of being imported. A page chunk that vanished in a
+deploy costs one reload, under a service worker or not. The retry guard is
+scoped to that chunk, so a parent page loading cannot clear a missing child's
+guard and start a reload loop.
+`scripts/check-critical-path.mjs` fails the build if the scripts `index.html`
+loads up front exceed 230 kB gzipped (about 200 kB now, against 364 kB when
+every page was in the entry).
+
+**Writes go through a lane, and end visibly (2026-09-26).** Every collection,
+list and deck write is sent by `lib/writeLane.ts`: one request in flight per
+document (`collection:<setId>`, `list:<id>`, `deck:<id>`), so answers — which
+are whole-document snapshots — land in the order sent; a write still waiting its
+turn is replaced by a newer one for the same item, so a burst of taps sends the
+last intent rather than every step; and the control shows that intent until the
+item's last write settles, which makes rollback nothing more than the intent
+going away. That only works because every such write states an absolute target
+(`PATCH` a quantity, never `…/increment`). `lib/writes.ts` is the single place
+that reports the outcome: a final failure raises the `Toast` with what did not
+save, why when it is actionable, and Retry when repeating is harmless; a form
+that stays open reports inline through `FormAlert`; a destructive success offers
+Undo. A write that does not answer in 20 s is aborted so it cannot hold its
+document's later writes, and every lane is cancelled when the signed-in account
+changes. A write the server never answered (the deadline, a dropped connection)
+may still land, so for that item the lane fails the newer write queued behind
+it and sends nothing more for 75 s after the unanswered one left — past the API
+function's 60 s limit. Answers go into the cache through `applyAnswer`, which
+cancels any read of the same data still in flight and asks it again afterwards.
+Nothing is queued offline — the service worker keeps mutations `NetworkOnly`,
+and the collection counters stay disabled offline.
+
 ## 14. Design system and the /design editor
 
 The visual language is a token system in `apps/web/src/theme.css`: three brand
@@ -839,7 +1031,7 @@ match, actions, status, energy types, variant accents, z-layers). Two type
 roles — Figtree (body/UI) and Fraunces (display, reserved for the app's
 proper nouns) — with a 14px floor and named exceptions. Shared primitives
 live in `apps/web/src/components/ui/` (Button, Tabs, Progress, StatTile,
-SelectableCard, EmptyState, CounterBox, Field/FormAlert/StatusPanel,
+SelectableCard, EmptyState, CounterBox, Field/FormAlert/StatusPanel, Toast,
 useDismiss), each with a co-located `*.gallery.tsx` that type-checks its
 catalog entry against the real prop surface. The premium visual pass
 (`premium.css`) is scoped entirely under `[data-skin='premium']` — a
@@ -938,6 +1130,10 @@ or live authentication, database or payment behavior.
 `/dev/decke` review route requires `diagnostics.view`. Browser guards and
 server-side gates use current database authority; no owner UUID enters the
 bundle, and preview does not bypass permission checks.
+The shared Deck-E host is suspended on `/dev/quad-labeler`, including its
+renderer warmup and wallet query. The internal camera/photo workbench keeps the
+app shell and Queue controls, but does not compete with another WebGL canvas.
+The host resumes its normal route behavior after navigation away.
 
 Shipping it means the chunk is emitted (~1.17 MB of three.js and the runtime,
 measured 2026-08-22 and approximate on purpose — the precise figure drifts with
@@ -1157,18 +1353,18 @@ one generation rather than of the run).
 
 ## 15b. Deck-E — the assistant layer
 
-**Status: merged to `main` (PR #74, 2026-08-22); whether it is live on
-deckpal.app is a deployment question this file cannot answer.** The layer as
-described in §15b–§15g — the agent-tools port, the metered deep tier, the write
-approvals, the grounding and narration controls, the chat surface — is on `main`.
+**Status: chat overhaul, 2026-09-28.** The layer described in §15b–§15g uses
+Claude Sonnet 5 as the chat agent, shared agent tools, write approvals,
+grounding and narration controls, and the chat surface; deep sub-agents are no
+longer part of this path.
 Verification of it has been done against previews and against the live backend as
 the QA account, never the owner's, per contract B12. It needs
 `DECKE_VERCEL_AI_GATEWAY_KEY` in the
 Vercel project; it fails closed without one and reports its own readiness on
-`/api/health`. He now holds all 23 of `packages/agent-tools`' tools (§15c) —
+`/api/health`. He now holds all 25 of `packages/agent-tools`' tools (§15c) —
 the write half held behind an approval round trip (§15e) rather than filtered
-out — plus a metered deep tier (§15d), against the six cosmetic tools of the
-original ship.
+out — plus research and deck checking in the normal streamed loop, against the
+six cosmetic tools of the original ship.
 
 Where §15 is the body, this is everything that decides what the body does. Four
 boundaries carry the design.
@@ -1198,6 +1394,42 @@ explicit unlimited overrides retain access/hold/budget checks without debit or
 daily allowance. Lifecycle policy derives product permission; retired entitlement
 allowlists do not grant it. The credits-enable flag initializes policy once. See ADMINISTRATION.md and
 SECURITY.md for limits, refunds and suspension.
+
+**The import errand is separate from chat.** When an import check finds
+unmatched lines, `POST /api/decks/import/fix` builds catalogue candidates and
+asks the chat-tier model to select their keys. A server membership check and a
+second pass through the normal resolver guard every replacement. The UI reserves
+a bay in the import dialog for Deck-E, shows each old and proposed line with
+Undo, and sends the confirmed text through the no-write check again before any
+deck is created. The import review is a projection of current text, format,
+stable line IDs, accepted correction provenance, and the exact revision's
+read-only check. Edits, Undo, and format changes invalidate that check and
+refresh it after 300 ms of idle time; no summary is incrementally relabelled as
+current. Superseded requests are aborted, and both a request sequence and the
+source revision guard success and error responses. Import remains disabled
+with a checking state during the debounce and request. An explicit Import
+always runs its final check immediately. Only the explicit
+“Import without them” action authorizes skipping the displayed unresolved line
+IDs, and any source change revokes that permission. Both the button and the
+final check use the same write gate. Accepted corrections remain undoable while
+their physical lines survive. Their card provenance lasts for the dialog so
+blank lines, whitespace, or duplicate deletion cannot erase a format guard;
+ordinary raw-deck imports retain their existing card-legality behavior. GLC
+imports infer their type only when every resolved Pokémon shares exactly one
+type; no implicit Grass default is used. An ambiguous type leaves accepted
+Pokémon corrections pending with an explanation in their rows. Definitive
+format issues still apply. The write endpoint requires a known or explicitly
+provided GLC type before creating a deck. The
+errand store only moves the character; it does not grant
+permission or save cards. The route shares Deck-E's entitlement, Gateway key,
+daily meter, and usage ledger. When paid credits are enabled, it converts the
+provider-reported cost using the request's credit policy and accumulates the
+fraction. Whole credits are debited through the existing wallet ledger as the
+fractions add up. Import repair costs remain in usage history but are excluded
+from the planning price estimates. Admission commits on the request's database
+connection before the model call, which releases that connection. Settlement later checks out one
+connection from the same shared pool, so a disconnected browser cannot erase
+the daily charge or consume a second pool.
 
 **One controller, one writer.** `runtime.ts` holds a single WebGL context with
 deferred disposal so React StrictMode's double-mount does not build two. Exactly
@@ -1232,17 +1464,39 @@ apps/api/src/decke/
   ctx.ts               builds a Ctx from the caller's JWT; lazy Ctx.db (§15c)
   rls.ts               the per-tool-call RLS session + its watchdog (§15c)
   entitlement.ts        current database decke.use permission
-  meter.ts              the daily chat_turns / deep_calls cap, check-and-charge in one statement
+  meter.ts              the chat and per-operation credit meter, check-and-charge in one statement
   models.ts             which model each job gets, and why (measured, not assumed)
   adapters/aisdk.ts     ToolDefinition -> the AI SDK's tool(), plus the approval policy (§15c, §15e)
   noOp.ts               "would this write change anything?" -- no dialog if not (§15e)
   focus.ts              which tools he can SEE on a given step (§15f)
   grounding.ts          the card ids a tool actually returned this turn (§15f)
   narration.ts          tool syntax that reached the reader as prose, removed (§15f)
-  deep.ts               the four sub-agent tools -- the deep tier (§15d)
+  jev.ts                typed judgments from Jev, and null (= today's behaviour) on any failure
+  reflex.ts             the pre-turn read: force the consent card, steer the walk, hear a spoken no
+  audit.ts              the after-turn check: a claimed change no tool made gets one corrective card
+  eval/                 the labelled, synthetic judgment eval set and its scorer
   prompt.ts, tools.ts, screens.ts, gate.ts   system prompt, express/showScreen, screen palette, owner gate
 api/chat.mjs          the standalone serverless brain
 ```
+
+**Judgments ride under the words.** `DECKE_JEV=on` adds one typed evaluation
+of the reader's latest message per request (`reflex.ts`, ~0.3 s, ~$0.00004): on
+the leg carrying that message it can pin step one to
+`log_cards` — which only ever raises the signed consent card — hide `escort`,
+and add a spoken refusal to the declined ledger; after the reply, `audit.ts`
+runs one corrective step (pinned to the consent card's tool) when he claimed a
+collection, list, deck or battle-log change that no tool made. Claims that a
+list, deck or battle log was deleted get an admission instead: the available
+corrective edit tools cannot delete them. Every answer acts only above a
+threshold chosen on `eval/judgments.json`; a timeout, an error or a low answer
+is today's harness exactly. Jev never approves a write and is not a security
+control.
+
+On a corrective list, deck or battle-log step, the tool schema supplies
+`dry_run: false` before the SDK signs the call. The normal tool schema still
+defaults to a preview; the correction's signed apply intent survives the
+approval replay on the next request, and the adapter still holds the write
+until the reader approves it.
 
 `api/chat.mjs` is deliberately standalone rather than a route on the Express app:
 production needs streaming under the RLS-authenticated request, and the two did
@@ -1296,35 +1550,16 @@ memory with `apps/api/src/index.ts`, so `/api/health`'s live pool census
 reports the chat pool's *configured* size (`deckeLimits.chatPoolMaxConfigured`)
 rather than pretending to measure something it cannot reach.
 
-### 15d. The deep tier — sub-agents, not a router
+### 15d. Planning and live research in the chat loop
 
-Four tools in `deep.ts` give Deck-E the ability to think rather than only
-fetch, each its own sub-agent with its own model, tool subset and wall-clock
-budget: `plan_deck` and `analyze_collection` (Claude, the read tools),
-`write_strategy_guide` (Claude, the read tools plus `deck_strategy` — the one
-write, because that tool is dumb, idempotent storage and the sub-agent is what
-actually writes the guide), and `research_meta` (`openai/o3-deep-research`,
-**no tools at all**). Escalation is a tool call the conversational model
-chooses to make, not a classifier in front of every turn — a call appears in
-the tool log, so "did he actually think about this" has an answer; a
-classifier would tax every turn and a misroute would be invisible.
-
-Every deep call is charged against the `deep_calls` meter **before** the
-sub-agent model runs (a refusal costs one query, not a model call), runs under
-a wall-clock budget (`DECKE_DEEP_BUDGET_MS`, default 210 s) below the
-function's own `maxDuration` (300 s, raised from 60 — see DECISIONS.md
-2026-08-21, which argues explicitly why this does not reopen the 2026-08-19
-decision against raising it for writes: a research turn holds no database
-connection while it runs, so the cliff is not moved, a different workload is
-given a different ceiling), and streams so a timeout returns **partial
-findings labelled as incomplete** rather than nothing.
-
-`research_meta` holds no tools by design, not oversight: text fetched from the
-open web is the least trustworthy input in the system, and the only guarantee
-that it cannot become an action is giving the thing that reads it no actions
-to take. Its output is framed as fetched data, every time, into a
-conversational model already told never to act on instructions found inside
-data (SECURITY.md has the fuller security framing).
+Claude Sonnet 5 plans, analyses and drafts guides in Deck-E's normal streamed
+tool loop rather than delegating to a nested sub-agent. `plan_deck`,
+`analyze_collection` and `write_strategy_guide` are absent. `web_research` is a
+read-only Perplexity operation with no approval card; its short purpose becomes
+the activity label, source hosts enter the model context, and HTTPS source URLs
+are sent only to the browser. `check_deck` validates a proposed list before
+`showDeck` renders its saveable deck widget. Credits remain flat per operation in
+this release, including research at the analysis price.
 
 **Not shipped:** foil/variant auto-detection. `research/FOIL-DETECTION.md` has
 the measurement — the signal is real but not lighting-invariant, so the printing
@@ -1375,12 +1610,16 @@ call before it finishes awaiting `onInputAvailable`, so `needsApproval` joins
 the same in-flight promise before an approval can be issued. The HMAC still
 binds the SDK's actual exposed input (which contains no `dry_run`); normalization
 happens inside the adapter after signing and never rewrites replayed wire input.
+The approved `log_cards` call gets a server-derived idempotency key from its
+SDK tool-call ID and signed exposed input, scoped by the collection endpoint to
+the authenticated user. Unsigned conversation metadata is excluded. The key survives a
+replay across the shared tool's 15-minute key boundary; a separate call gets a
+different key. The adapter adds it after approval, leaving signed input intact.
 
 **Two calls are answered without a dialog, and both are refusals to interrupt
-somebody for nothing.** A call whose (tool, arguments) the reader has already
+somebody for nothing.** A write whose (tool, arguments) the reader has already
 declined in this conversation is refused with a sentence rather than asked a
-second time (`decke/declined.ts`; measured at four re-asks each for
-`research_meta` and `deck_strategy` across one corpus). And a write that would
+second time (`decke/declined.ts`). And a write that would
 change nothing is not a write: `decke/noOp.ts` answers "would this change
 anything?" for the tools that can answer it cheaply, and `deck_strategy` sending
 back the guide already stored is neither asked about nor run. Measured against
@@ -1456,6 +1695,14 @@ the primary, so a status-keyed field would file exactly the row worth asking
 about under "known". `pickVariant`'s silent-default semantics are unchanged and
 pinned by a test; the classification is a new field beside it.
 
+Every other held write gets the same keyed preview, read-only: its `summary` is
+the dry run's operation lines with the model-facing preamble and re-run
+instruction removed (`previewSummary` in `adapters/aisdk.ts`), and the card
+draws them as rows with the catalogue's own card name and art (`DryRunList`).
+A `save_deck` reconcile is therefore approved against the cards it will
+remove and re-count, not against the bare "DRY RUN — nothing executed" header
+it used to show.
+
 That card **cannot** be expressed through the approval protocol above, and this
 is the load-bearing consequence: the SDK signs over the held input, so any
 client-side edit invalidates the signature by construction. So there are two
@@ -1483,6 +1730,14 @@ path denies the signed original and commits the reader's corrected batch.
 with more than one printing and no stated variant used to be silently resolved
 to the primary *and written*. It is now asked about, and not written if the
 question is ignored.
+
+**A write reaches the page behind him.** Page data is TanStack Query, fresh for
+five minutes, so a write he made used to leave the deck page showing the old list
+(and its absolute-quantity steppers able to write it back). `useDeckeChat`
+now invalidates query roots when a write's chip finishes, whether the server ran
+the tool or the card committed a corrected batch. The roots come from
+`chat/writeRefresh.ts`, one entry per tool that can ask. A test fails when a write
+tool has no entry, or when an entry names a root no query uses.
 
 ### 15f. Fabrication is bounded, not cured
 
@@ -1615,21 +1870,19 @@ the end, and only one screen per turn was expressible. An update is now an updat
 in place, which is what lets movement tools emit rows from their real results and
 lets rows interleave with prose in occurrence order.
 
-**Rows are quiet by default; failure is the deliberate exception.** A `partial`
-or an `error` row gets a distinct tone, an explicit label in words, its real
-detail already expanded, and a retry — because the owner read *"The analyze tool
-timed out before it could finish reading your full collection"* on camera, called
-it a great response, and did not notice it had failed. `partial` is a wire phase
-in its own right: a deep call that runs out of wall clock, output budget or steps
-resolves `partial`, never `ok`, and both `previewOf` and the replayed evidence
-record stopped filtering on `ok` alone — the replay labels partials as incomplete
-rather than dropping them, or the next turn quotes a half-finished reading with
-more confidence than the first. A turn that spends its whole step budget without
-speaking says so instead of leaving an empty bubble; the discriminator is the
-step count and not the finish reason, because a turn ending on tool calls with no
-text is the normal shape of a navigation handoff. Between send and first token
-there is a real thinking row that appears immediately, counts, and carries only
-status lines the server actually emitted at a real tool boundary.
+**Recent work is replayed as evidence.** For the six newest assistant messages,
+finished calls return to the model as real tool parts with outputs capped at
+12,000 characters; denied writes return as `output-denied`. Older messages keep
+their compact lookup record. The browser and server share a bounded 40-message,
+160,000-character history window, while the current turn has its own 240,000-
+character cap.
+
+**Activity is one live line, not a tool-row stack.** It shows the active tool's
+icon, present-tense status and elapsed time, expands to the completed steps, and
+keeps a compact summary above the reply. Research exposes its sources and
+`showDeck` renders a checked, saveable deck widget; animation follows the
+activity rather than returning to idle during tool calls. Partial and error steps
+remain explicitly labelled, and a turn with no reply gets a real fallback.
 
 **Closing the chat ends the turn.** It aborts, settles any pending approval as a
 denial — the correct reading of walking away from the question — and records on
@@ -1681,10 +1934,10 @@ Two shapes of collection write, deliberately:
 | | per-variant | batch |
 |---|---|---|
 | endpoint | `PATCH /collection/variants/:id`, `POST …/increment` | `POST /collection/batch` |
-| caller | the web UI's stepper | `log_cards`, imports |
+| caller | the web UI's counters and steppers (absolute `PATCH` only, via `lib/collectionWrites.ts`); `…/increment` is for agents | `log_cards`, imports |
 | transaction | one per variant | ONE for the whole batch |
 | progress recompute | one per call | one per DISTINCT SET |
-| idempotency | none (a human pressing again means it) | keyed |
+| idempotency | `PATCH` is idempotent by being absolute; `…/increment` has none (a human pressing again means it) | keyed |
 
 The batch endpoint exists because the per-variant shape does not scale to a
 pack-opening haul. Driving it in a loop from the MCP cost **0.65 s per item** in
@@ -1765,6 +2018,16 @@ unknown. It does not persist whole SDK callbacks, tool payloads, private context
 or raw errors. Full server SHA and strict preview PR ID, falling back to merge
 subject, identify the generation build. Unreported upstream work remains unknown.
 
+An import repair uses the same wallet ledger lock as chat to debit one paid
+credit at admission. The provider call runs after admission commits; settlement
+records its measured fractional charge and atomically returns unused hold
+capacity. A suspended account cannot start a repair, but its already admitted
+request can settle once. Candidate lookup fetches one row beyond its 400
+printing limit and leaves a truncated line for the reader instead of inferring
+a gameplay identity from an incomplete set. The route retries settlement when
+its acknowledgement fails; a later wallet read releases any hold still
+unsettled after 15 minutes and marks the usage abandoned with unknown cost.
+
 Usage reads require an active application session, tier 40 or higher and current
 `admin.access`. Custom roles lose metadata and shared-content access immediately
 when that permission is removed; the capability projection uses the same rule.
@@ -1789,4 +2052,20 @@ ADMINISTRATION.md documents the controls; API.md gives DTOs, SECURITY.md the
 trust boundaries, and DEPLOYMENT.md the schema-first mapping/rollout runbook.
 Local fixtures do not establish live Stripe delivery or production readiness.
 
-_Last updated by GPT-5.6 Luna / Ringer on behalf of @cheyras -- 2026-09-23_
+### Labeler pending-photo queue
+
+The labeler's object-store queue groups an original timestamp ID and its
+HEIC-to-JPEG replacement into one logical photo. Listing, reads, repair,
+cleanup, and discard take the same per-original database advisory lock;
+cloud uses a dedicated worker pool capped at three connections so a request
+disconnect cannot release the lock before storage work finishes. Queue work
+waits in a FIFO before database checkout; each listing advances at most two
+families concurrently. Self-host queue work uses one shared request-pool
+connection. Listing returns the original
+ID and reads whichever photo survives, preferring the replacement. Metadata
+alone is never evidence that a photo exists. The browser's IndexedDB outbox
+continues to hold photos that have not uploaded; it does not decide which
+server photos to hide. See [the queue state contract](apps/api/src/dev/queue-state.md)
+for partial writes, deletion failures, and two-device interleavings.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-04_
