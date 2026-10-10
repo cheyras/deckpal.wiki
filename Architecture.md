@@ -650,6 +650,63 @@ API (`enforceTokenScope`). Tokens from before 075 are unchanged.
 When a newer web app reaches an older API, missing `trust` on `GET /oauth/client`
 limits the consent screen to full access because the older API ignores scope.
 
+### The battle simulator — `packages/sim` (2026-10-10)
+
+`packages/sim` (`@deckpal/sim`) is a pure, seeded Pokémon TCG rules engine,
+written new in TypeScript (no reusable engine had current Standard cards and the
+properties below), with no I/O. Games are played by a CPU on both seats, not an
+LLM: the assistant reasons over the numbers and never chooses moves.
+
+- **The engine is the only judge of legality.** It is (state, choice) → new
+  state + events; the pilot can only pick from the options it lists.
+- **State is plain JSON data, half-finished effects included.** A card effect is
+  a compiled clause program, and one paused mid-way is a frame (`code`, `pc`,
+  vars) inside the state, so a game can be cloned for search, saved and replayed.
+- **One decision shape:** pick `min`..`max` of a numbered list, and the list is
+  the legal-move list.
+- **Seeded streams in the state** (one per deck, one for coins): one seed
+  reproduces a game. Every change is an event in the battle_events vocabulary,
+  so a simulated game and a parsed Live log are the same kind of stream.
+- **Cards are data**, scripts over a reviewed clause vocabulary (`src/dsl.ts`),
+  keyed by **printed text**, so every reprint with identical text resolves to one
+  script and a reworded printing never silently matches. Frames are snapshotted
+  from the catalog so tests stay pure. An unscripted Pokémon runs on printed
+  damage only; an unscripted Trainer or Special Energy cannot be played, and
+  every report names both. The 13 decks in the owner's account are scripted.
+- **The CPU never reads hidden information.** `makePilot('search')` searches its
+  own turn under a hand-tuned evaluation, with exact last-Prize checks, on
+  *determinised* copies in which everything it cannot know is resampled.
+- **Runner and report.** The batch runner plays PAIRED games (one seed, seats
+  swapped, so each deck goes first half the time; the two deals differ) and
+  reduces each game to a summary off the event stream. `stats.ts` and
+  `report.ts` turn those into Wilson 95% intervals with n, draws and time-outs
+  apart from wins and losses, and a text of at most 5,000 characters that says
+  "simulated, not real" on its first and last line. Nothing is stored and
+  simulated results are never merged with real battle logs.
+- **Where it runs.** `apps/api` is the only caller: `POST /decks/simulate`
+  (`routes/deckSimulate.ts`, 6 calls a minute per account) plays a saved deck
+  or an unsaved list against up to 8 of the caller's decks inside the existing
+  60 s `/api` function, with one 25 s budget for all matchups (under the RLS
+  middleware's 30 s connection hold). The read-only `simulate_battles` tool in
+  `packages/agent-tools` calls it for both Deck-E and the MCP server.
+  `@deckpal/sim` is built before the API in CI and `scripts/vercel-build.mjs`.
+
+Its sibling `deck_odds` is draw math only (opening hands, Prizes, cards seen by
+turn N): a seeded Monte Carlo in `apps/api/src/deck/odds.ts` behind
+`POST /decks/odds`, plays no cards, and answers in the same shape — method,
+sample, seed, margin. Together the two bring the catalog to 27 tools (16 read,
+11 write).
+
+Plan, rules calls and the accuracy checks:
+[`roadmap/plans/battle-sim/PLAN.md`](https://github.com/cheyras/deckpal/blob/main/roadmap/plans/battle-sim/PLAN.md).
+How a card is implemented (gap analysis → vocabulary review → script from
+printed text → scenario test → round-trip → rulings citation):
+[`packages/sim/CARDS.md`](https://github.com/cheyras/deckpal/blob/main/packages/sim/CARDS.md).
+Decisions: 2026-10-10 "Battle simulation first", "Battle simulator:
+simulate_battles for both assistants" and "Deck odds: a draw-math tool for both
+assistants". Deferred on the owner's say-so: match play on a board UI, Deck-E as
+an opponent, difficulty and personality.
+
 ## 11. Correctness traps that shape the design
 
 These are verified findings that a reasonable implementation would otherwise get

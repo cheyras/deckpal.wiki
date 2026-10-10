@@ -199,15 +199,30 @@ function and is not covered by that REST guard; the token's own RLS scoping
 
 ## Tools
 
-24 tools: `health`, `collection_summary`, `collection_log`,
+27 tools (16 read, 11 write) once `deck_odds` and `simulate_battles` both
+ship (2026-10-10; 25 before them): `health`, `collection_summary`, `collection_log`,
 `collection_value`, `card_price_history`, `search_cards`, `get_card`,
-`set_progress`, `decks`, `save_deck`, `delete_deck`, `deck_strategy`,
+`set_progress`, `decks`, `check_deck`, `deck_odds`, `simulate_battles`,
+`save_deck`, `delete_deck`, `deck_strategy`,
 `add_battle_log`, `battle_logs`, `deck_history`, `edit_battle_log`,
 `delete_battle_log`, `lists`, `edit_list`, `delete_list`, `log_cards`,
 `set_cart`, `mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
 contract.
 
-**Where they live.** In production, the 24 tools are defined once in the shared
+**Deck questions with numbers (read-only, 2026-10-10).** Both take a saved deck
+(id or name) or an unsaved list in `check_deck`'s shapes, so a change can be
+tested before it is saved, and both are seeded, so asking twice gives the same
+answer. `deck_odds` is draw math: opening-hand, Prize and seen-by-turn-N odds
+from a seeded shuffle of the kept hand, with a 95% margin per value and the
+exact value where one exists; it plays no cards. `simulate_battles` plays the
+deck against up to 8 of your decks (default: up to 6 of your other decks) with
+a CPU pilot on both sides (`@deckpal/sim`), in paired games with seats swapped,
+and reports win rates with Wilson 95% intervals and n, setup speed, Prize-takers
+and loss patterns, and every card the engine only approximates or cannot play.
+Its first and last line say the games are simulated by a bot, not real results,
+and nothing is stored.
+
+**Where they live.** In production, the tools are defined once in the shared
 `packages/agent-tools` workspace package (`packages/agent-tools/src/tools/*.ts`,
 `@deckpal/agent-tools`) and surfaced through **two adapters**: the MCP adapter
 (`apps/mcp/src/adapters/mcp.ts`, the only file that knows MCP exists — it walks
@@ -311,4 +326,4 @@ rather than guessed at.
 
 MCP `log_cards` retains `dry_run: true` by default; explicit `false` applies changes. Only DeckPal chat uses apply-intent `log_cards`, signed approval, and read-only `preview_card_changes`; clients must not assume the chat schema for MCP. No new MCP alias is defined.
 
-_Last updated by GPT-5.6 Luna / Ringer on behalf of @cheyras -- 2026-09-23_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
