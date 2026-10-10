@@ -247,5 +247,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 | 2026-10-09 | Claude Opus 5.5 (reviewed by a fresh-context Opus 5.5 agent) | @cheyras | Orientation fallback for sideways and upside-down captures ([PR #290](https://github.com/cheyras/deckpal/pull/290), merged as c8b61e0d). When the upright vector answer is not decisive, `/scan/embed` turns the input tensor 1-3 quarter turns from one decode and takes a turn only if it is decisive, with no new turn after 3 s of the request. On the fine-tuned model that gave +3 decisive right answers of 256 with 0 wrong; the zero-shot model gained one right and one wrong, so it is gated to `deckpal-card-b32-v1` and stays inert until #288 ships. |
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Deck-E battle logging fixed (#291): every tool in view from step one, settle rule, paste backstop, whole-log extraction, dry-run preview |
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Battle simulator: @deckpal/sim rules engine, 13 account decks scripted, search CPU, simulate_battles + deck_odds tools |
+| 2026-10-10 | Claude Opus 5.5 | @cheyras | Deck-E harness v2: PRs #293 and following, in progress and in review (not merged) |
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
