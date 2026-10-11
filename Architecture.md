@@ -536,7 +536,7 @@ served by `apps/images`. Sync jobs run via cron or any scheduler.
 ## 10. The agent tool layer — one definition, two front-ends
 
 **`packages/agent-tools` (`@deckpal/agent-tools`) is the single definition of
-what an agent may do in DeckPal.** 27 tools (16 read, 11 write, 4 of those
+what an agent may do in DeckPal.** 28 tools (17 read, 11 write, 4 of those
 also destructive), each a `ToolDefinition`: a zod input schema, `annotations`
 (`readOnlyHint` is required in the type, not optional as MCP's own SDK has
 it — a tool that forgets to state it fails to compile rather than defaulting
@@ -610,7 +610,7 @@ a set's name.
 
 ### MCP server — live and multi-user
 
-`deckpal-mcp`'s 27 tools are served to any signed-up user at
+`deckpal-mcp`'s 28 tools are served to any signed-up user at
 `https://deckpal.app/mcp` (`apps/mcp/src/cloud.ts`), authenticated per-user by
 a personal access token (`dsk_…`, SHA-256 hashed, shown once at creation,
 revocable from Profile). Each call resolves the token to a `user_id` and runs
@@ -1447,8 +1447,8 @@ one generation rather than of the run).
 **Status: routed assistant harness, 2026-10-10.** The layer described in
 §15b–§15g uses Claude Haiku 5.5 for triage and Quick work, Claude Sonnet 5.5
 for Standard work, shared agent tools, pathway guidance, write approvals,
-grounding and narration controls, and the chat surface. Claude Opus 5.5 is
-reserved for reader-consented Deep Think, whose consent path is not wired yet.
+grounding and narration controls, and the chat surface. Claude Opus 5.5 runs
+only as reader-consented Deep Think (§15d).
 Verification of it has been done against previews and against the live backend as
 the QA account, never the owner's, per contract B12. It needs
 `DECKE_VERCEL_AI_GATEWAY_KEY` in the
@@ -1578,7 +1578,9 @@ apps/api/src/decke/
   tiers.ts              code-owned pathway floors, escalation and effort
   pathways/             per-job instructions and their names.ts routing metadata
   models.ts             TIERS: Quick Haiku 5.5, Standard Sonnet 5.5,
-                        Deep Opus 5.5 (reserved, not yet wired)
+                        Deep Opus 5.5 (Deep Think, consent-gated)
+  deepThink.ts          Deep Think eligibility, offer/grant tokens, the two Opus routes and the balance floor (§15d)
+  consult.ts            Quick asks Sonnet 5.5 one question with a brief it writes (§15d)
   adapters/aisdk.ts     ToolDefinition -> the AI SDK's tool(), plus the approval policy (§15c, §15e)
   noOp.ts               "would this write change anything?" -- no dialog if not (§15e)
   focus.ts              every real tool on every step; only a spent meter cap can hide one (§15f)
@@ -1676,10 +1678,61 @@ The pathway table in `pathways/names.ts` is the quality/cost dial. `deck_build`,
 `collection_plan`, `lists`, `price_value`, `card_rules`, `research`, `navigate`,
 `small_talk` and `general` start Quick/Haiku. Quick navigation and small talk use
 low effort; the other Quick pathways use medium. Standard uses medium and the
-reserved Deep tier uses high. Signals such as dissatisfaction or correction,
+Deep tier uses high. Signals such as dissatisfaction or correction,
 carried guard failures, repeated tool errors and Deep interest raise Quick to
-Standard; none can enter Deep without reader consent, and that consent flow is
-not wired yet.
+Standard; none can enter Deep without reader consent.
+
+**Deep Think** is that consent flow. It exists only on a deployment that signs
+approvals (`DECKE_APPROVAL_SECRET`; unsigned, the tool is not in the set and
+nothing routes to Opus) and only for metered credits: a paid wallet, priced, or
+an unlimited account, unpriced. The daily allowance, credits off and flat v1
+pricing never see it. Deck-E offers it when the pathway rubric says the job
+merits depth (`wantsDeep: offer`) or the reader asks for deeper analysis
+(`requested`); either way the turn stays on Standard until he agrees. The offer
+is the `deep_think` tool, which raises the ordinary signed approval card. Beside
+that card the server streams a `data-decke-deep-offer` part keyed to the call:
+an offer token, and for a paid wallet its estimate ("About low-high credits",
+rendered by `deepThinkCard.ts` above the model-written why/plan; a model never
+writes the number). "Use Deep Think" stays disabled until the wallet balance read
+after the card went up has landed, and becomes Top up when that balance is below
+the estimate's high end.
+
+A request reaches Opus by exactly two routes, both in `deepThink.ts` and both
+read before admission because they size the hold:
+
+- **The approval leg** (`deepApprovalLeg`): the final message ENDS with an
+  `approval-responded`, approved `deep_think` part — the one shape ai@7's
+  `collectToolApprovals` hands to `validateApprovedToolApprovals`, whose HMAC
+  check (approval id, call id, tool name, input) throws before any model call.
+  An approved part anywhere else, or an `output-available` part carrying an
+  approval, is never validated by the SDK and is never authority here. The
+  SDK's HMAC covers the call, not the turn, so the part must also carry the
+  offer token: an HMAC under a key derived from the same secret over user,
+  conversation, exchange (the browser's per-turn id), a digest of the reader's
+  latest message, call id and approval id. An old turn's genuine approval
+  replayed into a new turn fails it.
+- **A later leg of that turn** (`deepGrantThisTurn`): `deep_think`'s execute —
+  which runs only after the SDK accepted the signature — mints a grant (HMAC over
+  user, conversation, exchange and latest-message digest, 15 minutes) into its
+  output, and emits its own start/ok row ("Used Deep Think"). The browser turns
+  the answered approval into that finished result on the next leg
+  (`settleApprovedCalls`), which both pairs the call with a result and carries
+  the grant; a grant from another turn, user or conversation, a tampered one or
+  an expired one does not verify.
+
+Both routes outrank the browser's route echo (`turnDecision`): every Deep leg is
+a continuation, and the echo can never carry Deep itself. Only those routes add
+migration 083's hold multiplier (bounded 1-10; Deep asks for 8x the 25-credit
+hold); settlement is still the actual Gateway cost and the unused hold returns.
+A paid reader whose spendable credits are below the HIGH end of the estimate
+answers on Standard with a one-line note (`settleDeepDecision`): the cap is only
+checked when a model operation starts, so one 32k-token Opus step could
+otherwise overshoot a small hold into the overage buffer. Once a turn has any
+`deep_think` answer, and throughout a Deep run, the offer line and the tool leave
+the model's view for that request (constant per request), and a Deep run has no
+`ask_user` (its answer would be a new turn without the grant; the tool result
+tells Opus to state assumptions instead). "Keep it quick" sends its own reason
+(`[[KEEP_QUICK]] …`) and the turn answers on Standard.
 
 Effort is a top-level Anthropic provider option beside
 `thinking: { type: 'adaptive' }`. Putting effort inside `thinking` is not an
@@ -1696,6 +1749,19 @@ tool results the reusable prefix. A live Gateway probe on 2026-10-10 observed
 cache reads for both Haiku 5.5 and Sonnet 5.5; that verifies this route through
 the Gateway, not a claim that two models share a cache (they do not).
 
+**A Quick turn can buy judgement one question at a time (2026-10-10).** On the
+Quick tier only, Deck-E holds `consult` (`consult.ts`): one question plus a brief
+he writes — for a game review, the `battle_digest` text and the reader's own
+words — sent to Claude Sonnet 5.5 at medium effort with no tools and no
+conversation. It runs at most twice per request, inside `observeUsageModel` so
+it is metered on the reader's request like every other model call, and under the
+turn's abort. Its answer returns to Deck-E, not the reader, and is never passed
+to `grounding.observe`: every card id in it came from his own brief. The tool is
+removed on Standard and Deep by `toolsForTier`, decided once per request from the
+routed tier so the tool list (and Anthropic's cached tools prefix) never changes
+between steps; a consult that then says nothing is still an empty answer, since
+`SERVER_SET` in `api/chat.mjs` excludes it.
+
 The selected conversational tier plans, analyses and drafts guides in Deck-E's
 normal streamed tool loop rather than delegating to a nested sub-agent.
 `plan_deck`,
@@ -1705,6 +1771,20 @@ the activity label, source hosts enter the model context, and HTTPS source URLs
 are sent only to the browser. `check_deck` validates a proposed list before
 `showDeck` renders its saveable deck widget. Credits remain flat per operation in
 this release, including research at the analysis price.
+
+**A revision saves as a version of the deck it revises** (2026-10-10). `showDeck`
+takes an optional `deck_id` (and a `version_note`). The server resolves the id
+among the reader's own decks, as the reader (`ownedDeck` in
+`apps/api/src/decke/deckCheck.ts`), and only then adds `base: { id, name }` to the
+deck block — a server-only field that `showScreen`'s schema cannot carry and
+`sanitizeScreen` strips. With a `base`, the widget leads with "Save as new
+version" and an editable note, through `POST /decks/save` with `newVersion: true`
+(the route checks ownership again, keeps printings and pins, and always lands a
+changed list as the next version); "Save as a separate deck" remains the
+secondary action. Without one — a brand-new deck, or an id that is not the
+reader's — the widget saves a new deck through `/decks/import`, exactly as
+before. Either save is the reader's own click, so no approval card; the next
+turn is told what was saved (`savedDeckRecord`).
 
 **Not shipped:** foil/variant auto-detection. `research/FOIL-DETECTION.md` has
 the measurement — the signal is real but not lighting-invariant, so the printing
@@ -1781,7 +1861,8 @@ the header takes the unchanged code path. `SECURITY.md` lists the routes.
 **Two calls are answered without a dialog, and both are refusals to interrupt
 somebody for nothing.** A write whose (tool, arguments) the reader has already
 declined in this conversation is refused with a sentence rather than asked a
-second time (`decke/declined.ts`). And a write that would
+second time (`decke/declined.ts`; a pasted battle log is keyed by the game it
+carried, so declining one paste never refuses the next). And a write that would
 change nothing is not a write: `decke/noOp.ts` answers "would this change
 anything?" for the tools that can answer it cheaply, and `deck_strategy` sending
 back the guide already stored is neither asked about nor run. Measured against
