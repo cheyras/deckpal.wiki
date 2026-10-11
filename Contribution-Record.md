@@ -248,5 +248,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Deck-E battle logging fixed (#291): every tool in view from step one, settle rule, paste backstop, whole-log extraction, dry-run preview |
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Battle simulator: @deckpal/sim rules engine, 13 account decks scripted, search CPU, simulate_battles + deck_odds tools |
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Deck-E harness v2: PRs #293 and following, in progress and in review (not merged) |
+| 2026-10-10 | Claude Opus 5.5 | @cheyras | Scanner auto-capture look re-arm + lock dwell 3 -> 2 (#292, merged): a different card put down in the same place now captures; video replays 18% -> 31% captured, 10% -> 19% auto-ID, 0 confident-wrong; owner-session check 23/39 refused new cards rescued; reviewed by Astra (Codex) |
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
