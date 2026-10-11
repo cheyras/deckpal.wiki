@@ -24317,6 +24317,23 @@ Measured on the replay probe, routed arm, n=2 per scenario, fixture tools, 2026-
 - The privacy page's processor list names Perplexity, which is still true. The 2026-09-27 decision's wording ("`sonar-pro` with `sonar` as fallback") now describes the old configuration.
 - `modelCheck.test.ts` pins sonar as the research primary and sonar-pro as absent.
 
+## 2026-10-10 — Deck-E's deck widget saves a revision as a new version of the reader's deck
+**Decided by:** @cheyras, on an audit of the deck widget; built by Claude Opus 5.5.
+
+**Decision:** `showDeck` takes an optional `deck_id` and `version_note`. When the server finds that deck among the reader's own (`ownedDeck` in `apps/api/src/decke/deckCheck.ts`: the reader's token, RLS, strict match), it adds `base: { id, name }` to the deck block. The widget then leads with "Save as new version" and an editable note (prefilled with Deck-E's), with "Save as a separate deck" as a quiet secondary action. The version save goes through `POST /decks/save` with `newVersion: true`. That route already resolves every card first, writes in one transaction and keeps printings and pins, and it re-checks ownership (`404` otherwise). `newVersion` always lands a CHANGED list as the next version, even on an unplayed version; a list the deck already matches writes nothing; the response carries `bumped`. Without a `base` — a brand-new deck, an id that is not the reader's, or no way to check — the widget is exactly what it was: "Save to my decks" through `/decks/import`.
+- `base` and `versionNote` are server-only. `showScreen`'s schema has no field for them, `sanitizeScreen` strips them, and `sourceSync.test.ts` names them as the only renderer fields the schema lacks.
+- The next turn is told which version the save landed on, or that nothing changed (`savedDeckRecord`), and the chat notice says the same (`savedLine`).
+- Also fixed: `api/chat.mjs` passed `toolCtx` to the shared `checkDeck(ctx, …)`, and `toolCtx` has no `api`. `apps/api/src/decke/deckCheck.ts` now takes the turn's options and builds the tool `Ctx` (`withToolCtx`), the path `check_deck` already used.
+
+**Why:** The audit was right on every point, checked in the code. The prompt tells Deck-E to show every revised deck with `showDeck`, and the widget's Save (`deckSave.ts`) could only import a NEW deck. So "make a v2 of my Dragapult deck based on my results", saved from the widget, became a twin, and the version history, version notes and battle logs stayed on the original. Only the approval-held `save_deck` with a `deck_id` versioned the deck. Forcing the bump follows the 2026-09-26 revert ruling: amending in place is for stepper noise, and a whole revision the reader saves on purpose would otherwise erase the only copy of an unplayed list. The ownership check is on the server twice because the Save has no approval card: the reader's click is the consent, so which deck it writes over is the thing a model must not be able to choose. Separately, reproduced: the shared `checkDeck` given chat's `toolCtx` throws "Cannot read properties of undefined (reading 'send')". `showDeck` catches that and answers NOT SHOWN, so as wired the widget could not render at all. `tools.test.ts` never saw it because it hands `buildTools` a fake `checkDeck`; `deckCheck.test.ts` now calls the real one over HTTP in chat's shape.
+
+**Implications:**
+- Deck-E passes `deck_id` only if told to. The prompt and pathway texts belong to other branches, so they need one line: when `showDeck` shows a revision of one of the reader's decks, pass that deck's `deck_id` and a one-line `version_note`.
+- The version save keeps the deck's name and format; the shown list's name and format are not sent. A count change on a card the deck holds as two printings is refused whole, as for `save_deck`, and the widget shows the API's sentence.
+- A retry after a lost response finds the deck already matching and reports "already matches · v3" rather than "Saved v3"; no twin version is made.
+- `POST /decks/save` responses gained `bumped`, and the mutation batch stores it. Replays of results stored before this change answer `false`.
+- Proof: `reach.mjs` (real Postgres) covers v1 kept on an unplayed save, a pinned printing surviving, a battle log staying on v2, the unchanged no-op and its replay, the old amend rule, and another account's `404`. `tests/browser/deckeDeckWidget.mjs` (`decke-deck-widget` suite) covers Chromium 1440 and 390 and WebKit 390.
+
 ## 2026-10-10 — Deck-E says what it has found between batches of lookups, nudged by one system line after three silent data steps
 **Decided by:** @cheyras (interim progress between groups of tool calls); built by Claude Opus 5.5 and Claude subagents.
 
@@ -24845,5 +24862,100 @@ Corrected, over all 21 labelled videos:
   overlap. Re-score old runs with this version before comparing them.
 - A confident-wrong that survives this scorer is either a real mistake or a
   ground-truth error. Look at it with `--show-wrong` before acting on it.
+
+## 2026-10-11 — Scanner detector: the presence head is refit on labelled video frames
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The shipped `lc050.onnx` keeps its original presence head and
+gains a second one beside it. The output is the larger of the two:
+
+    has_obj = max(sigmoid(original Gemm), sigmoid(refit Gemm))
+
+- **What the refit head is:** a 256->1 head over the same pooled feature
+  (`head.has_obj_refit.weight` / `.bias`). It is a class-balanced logistic
+  regression (L2 0.01) on LC050's own features.
+- **What it was fitted on:**
+  - the 20 labelled video-bench videos (CC BY);
+  - the owner's phone frames: phase 0b session 2's flagged frames and
+    snapshots, labelled by scene, and every lock and capture frame of the three
+    owner sessions.
+- **What else changed in the model:** nothing. Every original node and
+  initializer is byte-identical, the corner outputs are bit-identical, and
+  `hasObj` can only rise.
+- **Reproducing it:** `scripts/scan-bench/video/presence_head.py` (`collect`,
+  `collect-phone`, `report`, `export`) with `phone_frames.ts`. It reproduces the
+  shipped file byte for byte from cached features.
+- **Provenance and credit:** `scan-assets/SOURCES.md` records both checkpoints'
+  sha256 and attributes the CC BY videos.
+
+**Why:** On the pack-opening videos, the original head put only 31% of frames
+that show a card over the gate's acquire threshold (0.8). The head averages
+over the whole input, so busy tables, mats and sleeves out-vote the card. The
+tracker never sees a quad the gate kept shut, so the card is never captured.
+
+**Why not replace the head.** The first version of this PR did, with a head
+fitted on video frames alone. Astra's review caught that it lost the case the
+scanner was built for, the owner's phone camera. F028, a sleeved card lying on
+a wooden table, fell from hasObj 1.000 to 0.085. Of 618 phone frames, 30 that
+the original head saw as cards dropped below the hold threshold, so those cards
+would never lock.
+
+Fitting one head on video and phone frames together still lost phone frames,
+92% against the original's 95.9%. A single linear head cannot hold both. The
+max keeps the original's answer wherever it was confident, and adds the
+refit's where the original was blind.
+
+**Measured.** Every refit below was held out: each video, and each phone
+group, is scored by a model whose refit never saw it.
+
+Phone and video frames at or above the acquire threshold, as share of card
+frames / share of no-card frames:
+
+| | original | refit alone | max (shipped) |
+|---|---|---|---|
+| phone frames (618) | 95.9% / 16.9% | 92.1% / 7.2% | **97.0%** / 19.3% |
+| video frames (2372) | 31.2% / 4.7% | 69.8% / 2.5% | **72.4%** / 6.5% |
+
+The shipped max model is never below the original on any phone frame. On
+F028, F030, F032, F055 and F059 it gives exactly the original's 1.000, 1.000,
+1.000, 1.000 and 0.993.
+
+Through the shipping capture policy (`replay.ts` on main at #306, scored with
+`score_video.py` and the fine-tuned identity model's main tier, as live):
+
+| | captured | auto-ID | strays | confident-wrong |
+|---|---|---|---|---|
+| original | 134/463 (29%) | 74 (16%) | 25 | 0 |
+| max, refit held out | **219/463 (47%)** | **108 (23%)** | 42 | 1 |
+
+- **The one confident-wrong:** BO1Wa-evt6k at 59 s, a plain Air Balloon named
+  as the me01-166 Ultra Rare printing. That is the identity model's mistake, on
+  a card the detector now lets through.
+- **With #288's wide tier:** auto-ID goes from 80 to 121, and confident-wrong
+  stays at 1.
+- **The extra strays are other cards, not hallucinations.** In H4FjFjvLhbg, 6
+  of the 9 are Yu-Gi-Oh cards and Japanese card backs, plus a TCG Live code
+  card and a booster pack. None was named confidently, so each asks the reader.
+
+**Implications:**
+
+- `integration-frames.test.ts` now asserts presence on the owner's labelled
+  frames through the shipping preprocessing, with three checks:
+  - no labelled card frame falls below the hold threshold;
+  - the five tabletop frames acquire;
+  - no fewer frames acquire than under the original head.
+
+  It fails on the video-only head and passes on both the original and the
+  shipped model.
+- `offline-harness.ts` now loads THIS checkout's `lc050.onnx`. Before, it
+  loaded another worktree's copy, so these tests could not see a change to the
+  model.
+- The shipped model has SEEN these 20 videos and these phone frames. Measure
+  any of them with a model refit without them (`export --exclude`), never with
+  the shipped file.
+- More capture means more of the identity model's own mistakes reach a
+  confident answer, and more non-Pokémon cards reach the reader. Watch the
+  video bench's confident-wrong and stray counts when either model changes. A
+  card-back gate would take out the backs.
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-11_
