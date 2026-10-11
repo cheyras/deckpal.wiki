@@ -24225,6 +24225,22 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - Runs inside the existing 60 s `/api` function; any `maxDuration` increase is an infrastructure change for the owner (B9).
 - Deferred, on the owner's say-so: match play against the AI, Deck-E as an opponent, difficulty/personality, a board UI. Rights in card text inside a paid product need a deliberate decision before match play ships.
 
+## 2026-10-10 — Battle simulator accuracy: replay real logs, pin official rulings as tests
+**Decided by:** @cheyras ("They really need to be accurate... I'm hesitant to agree that we're done"); built by Claude Opus 5.5.
+
+**Decision:** The simulator's correctness is checked against things it didn't write. Two checks join the existing ones (rule tests, card scenario tests, the text round-trip, the data diff, random-play fuzz, the damage audit of real logs, the hidden-information invariance tests):
+
+- **Full replay of real games** (`packages/sim/src/replay/replay.ts`). Every action in a PTCG Live battle log has to be one the engine offers at that moment, every choice inside it is answered from the log's detail lines, and the engine's damage, damage counters, Special Conditions, Knock Outs, Prizes and winner are compared with the log's. What the log hides is filled in without inventing visible state: decks are the cards the log shows plus filler cards; each draw, Prize card and coin flip is matched when the engine makes it (`Env.replay` hooks); a filler in a hidden hand becomes the card the player plays; ambiguous same-named Pokémon are resolved by backtracking. A card the engine doesn't script has its logged effect applied instead, and differences on it are tagged as coverage gaps rather than rule errors. The owner's ten fixture logs run under a ratchet (`replay.test.ts`): none may show a rule mismatch, each must replay at least as far as recorded, and each names the unscripted cards it may take from the log (so a card that loses its script fails the test rather than being supplied by the log). Nine replay start to finish; hns-05 stops because the opponent's Lurantis ex is unscripted.
+- **Official rulings as tests** (`rulings.test.ts`, plus `rules-audit.test.ts` and `cards-ghost.test.ts`). Each ruling the TPCi Rules Team has issued for a scripted card is one test quoting it, with its date. A ruling that settles a general reading is applied to every script it touches, not only the card it was asked about.
+
+**Why:** The engine's own tests can only confirm the rules as its author read them. A real game is an oracle that disagrees when the engine is wrong: the first replay pass found an engine bug no other check had (the `when` condition of Tool, Energy and Stadium effects was never evaluated, so Shadowy Darkness Energy protected an Active Pokémon), and a card-identity bug (a Weakness written "x2" made the Mega Lucario ex promo a different, unscripted card). The 2026 rulings sweep changed six behaviours. The biggest was the general "up to X": 1 to X on a Trainer or an Ability, 0 to X only on an attack (TPCi 2026-02-19).
+
+**Implications:**
+- A new Live log fixture needs a `REPLAY_FLOOR` entry (its floor and the cards it may take from the log). Raise floors and shrink the list as card coverage grows; never loosen one without a written reason.
+- Live's display quirks are handled where they were seen, and listed in the replay module's header: detail lines credited to the wrong player, a passive Ability's "used" line, a failed Confused attack with no "used" line, an unprinted Confusion heads flip. A new quirk shows up as a divergence, not a silent pass.
+- Rulings tests cite the Compendium (https://compendium.pokegym.net); `CARDS.md` §6 lists the general rulings every script follows.
+- Not checked: the opponent cards in the logs that the engine doesn't script. Their effects come from the log, so the replay verifies the engine around them, not them.
+
 ## 2026-10-10 — Battle simulator: paired comparison mode (compare_with)
 **Decided by:** @cheyras (goal: really quickly verify that a deck could be better than before); built by Claude Opus 5.5.
 
@@ -24281,6 +24297,27 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - Research quality is sonar's. The 2026-08 measurement called it "thin: one card on a list question" next to sonar-pro's "real findings, real numbers". A stronger engine is a measured follow-up, not part of this fix. The likely candidate is a Claude model with Anthropic's web search tool through the Gateway, which would also keep research queries with the provider that already writes the reply. It needs a probe before it replaces sonar.
 - The privacy page's processor list names Perplexity, which is still true. The 2026-09-27 decision's wording ("`sonar-pro` with `sonar` as fallback") now describes the old configuration.
 - `modelCheck.test.ts` pins sonar as the research primary and sonar-pro as absent.
+
+## 2026-10-10 — Deck-E starts every request on Claude Haiku 5.5, which names the job; code picks the model, a pathway guides the work, and a card asks what only the reader knows
+**Decided by:** @cheyras (direction, tier name, consent rule, eval budget, triage on every message); built by Claude Opus 5.5 directing Codex workers.
+
+**Decision:** Every new message is triaged by Claude Haiku 5.5 (`decke/triage.ts`: one forced `triage` tool, thinking off, 2.5 s, a deterministic heuristic on any failure), which names the request's pathway (`decke/pathways/names.ts`: battle_log, battle_review, deck_build, deck_iterate, collection_plan, lists, price_value, card_rules, research, navigate, small_talk, general) and its signals. Code, not the model, picks the tier (`decke/tiers.ts`): the pathway floor (Standard for deck_build, deck_iterate and battle_review; Quick for the rest), raised to Standard on a dissatisfied or correcting reader, a guard that fired last turn, two or more tool errors last turn, or a request for depth. Quick is Claude Haiku 5.5, Standard Claude Sonnet 5.5; Deep (Claude Opus 5.5) is named **Deep Think**, always offered with its cost on a card, and is wired in its own change. Effort is per tier (Quick: `low` for small talk and walking somewhere, `medium` for tool work; Standard `medium`), sent as a top-level Anthropic option with adaptive thinking. The system prompt is three blocks: a stable core (15.8k chars, was 29.6k; cached), the pathway's guidance (cached), and the date/route/landmarks (uncached); a cache breakpoint moves to the newest message each step. Deck-E can ask 1–4 multiple-choice questions on a docked card (`ask_user`); the answers return as the reader's next message. The corrective leg and the paste backstop run on Standard; a Quick turn that ends in a refusal with no text is retried once on Standard. This replaces the single-model part of the 2026-09-28 decision (Sonnet 5.5 for every request); the rest of that decision stands.
+
+**Why:** The owner wants the everyday request to be cheap and the spend saved for requests that benefit, with Deck-E approaching each kind of job like someone who knows it (2026-10-10). Research (roadmap/plans/decke-harness-v2/PLAN.md §2): Claude Haiku 5.5 ties Sonnet 5.5 on bounded tool work (τ²-Airline 74.9% vs 74.7%, OpenRouter) but trails it on judgment (GDPval 1620 vs 1840; every task-measured comparison users published favoured Sonnet), so judgment-heavy pathways keep a Sonnet floor; small models fill rubrics reliably but grade their own competence poorly (Anthropic measured Haiku 5.5 consulting an Opus advisor on 0 of 198 questions), so code decides; Anthropic's Haiku 5.5 guide says a long system prompt at low effort "is more likely to skip a search, stop early, or skip a check", hence the slim core and per-job blocks; Haiku/Sonnet 5.5 distrust user words inside tool results, hence answers as a message. Measured on the replay probe (16 scenarios, fixture tools, 2026-10-10): routed 12/16 at $0.028 a scenario on the first run, Sonnet 5.5 alone (default effort) 10/14 at $0.049; Quick-tier jobs (prices, rules, lists, collection plans, navigation, small talk) cost $0.001–0.003 against $0.01–0.04; 56% of turns ran on Haiku. Two Haiku misses (logging an in-person game before asking; an undated meta answer) were fixed in the pathway text and pass 2/2 on re-run; the remaining "failures" were grader bugs, fixed. Gateway pass-through verified live: message cache reads on Haiku and Sonnet, Gateway cost on every call, thinking off and forced tool choice on Haiku.
+
+**Implications:**
+- `models.ts` `TIERS` and `PATHWAY_META` floors are the dials; move a pathway's floor with evidence from `scripts/decke-replay-probe.mjs --arms routed,<model>@<effort>`.
+- Effort nested inside `thinking` is silently stripped by `@ai-sdk/anthropic`; `chatWiring.test.ts` pins the top-level shape.
+- The 2026-08-21 objection to a router (a classifier tax on every message, invisible misroutes) is answered by a ~$0.0001, ~1 s Haiku call and one structured `[deck-e] route` log line per request (tier, pathways, effort, reasons, triage source, latency).
+- Navigation guidance now lives in the navigate pathway; the core keeps a one-line-per-tool summary. Pathway texts are templates (goal, branches, definition of done, traps), not scripts.
+- Haiku 5.5 bills a whole request at $0.50 / $2.50 per MTok once its prompt passes 100K tokens (vs $0.10 / $0.50 below); a long deck-building turn on Quick could cross it — those pathways start on Standard anyway.
+- One route per turn, not per HTTP leg: the first leg streams a transient `data-decke-route` part and the browser sends it back as `tierRoute` on every continuation (approval, ask answer, browser tool), so a turn never changes model or pathway mid-way (`decke/routeEcho.ts`). The echo is unsigned by design — it can only choose Quick or Standard for the caller's own turn, on credits the caller pays at actual cost; `tier: 'deep'` is never a valid echo. A continuation with no valid echo is re-triaged with a Standard floor (`continuationFloor`).
+- Triage's own Gateway spend is recorded under the advisory operation key `triage` (`runAdvisoryUsage`), separate from the turn's tool operations.
+- `ask_user` ends the step: a step that asked the reader is final (`askedThisStep`), and no audit, paste backstop or corrective leg runs after it (`askedReader`) — the reader's answer is the next message.
+- The Standard refusal retry never runs on a leg that resumes an approval (the SDK executes approved writes before step 0, so a restart would write twice); when it does run it streams a second route part so the rest of the turn stays on Standard. The echo's `effort` is ignored and re-derived on the server.
+- Follow-up legs (corrective, paste backstop) are built from the SDK's `responseMessages`, which include the result of a write approved on that leg; the older `steps[].response.messages` construction dropped it and sent a tool call without its result.
+- Pathway texts do not mention Deep Think until the change that wires it ships; asking for depth meanwhile gets the fuller treatment on Standard.
+- Follow-ups in flight: Deep Think (consent card, larger credit hold, migration 083), battle logs v2 (in-person games, archetypes, analyses, migration 084), progress-update display and a consult tool.
 
 ## 2026-10-10 — Deck odds: a draw-math tool for both assistants
 **Decided by:** @cheyras (the feature); Claude Opus 5.5 (the design), on behalf of @cheyras
@@ -24354,6 +24391,53 @@ A gate is measured on one vector space and means nothing on another.
   the repo (dangling links included), a card's duplicate inner contours, and an
   unknown CLIP checkpoint. The guard is not a defence against someone racing
   the script to swap a link after the check.
+
+## 2026-10-10 — Reprint guard: a Celebrations Classic card twins one original, by set, name and number
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Each of the 25 Celebrations Classic Collection cards is joined to
+exactly ONE original. The match is on that original's set, collector number and
+name. `scripts/scan-bench/cel25cc-originals.json` now carries an `originalSet`
+for each card, and `art_families.py` refuses to build unless each card matches
+exactly one catalogue card. This corrects the reprint guard decision of the
+same day ("a picture shared by several printings names the card, not the
+printing"), which joined these cards by name and number alone.
+
+**Why:** Matching on name and number alone also caught every later printing of
+the name at that number. CC002 (Charizard, which prints 4/102 like Base Set)
+was twinned with Base Set 2's Charizard 4/130 and with ex14-4. CC001
+(Blastoise 2/102) was twinned with Base Set 2, Secret Wonders (dp3), Crystal
+Guardians (ex14) and Platinum (pl1). Ten such extras in all: 35 twins for 25
+cards.
+
+That cost two things:
+
+- **A key that settles the printing was overruled.** A printed key reading
+  4/130 was left open against a reprint that prints 4/102. Astra found this in
+  its review of #294.
+- **Different pictures were treated as one.** Seven cards with their own art
+  joined the reprint's same-art family through the twin: 30th-024, dp3-2,
+  ex14-2, pl1-2, ex14-4, sm3-93 and ex11-17. So a vector answer for any of them
+  was wrongly reported as `printingOpen`.
+
+The cost was a question and never a wrong answer, so the guard stayed safe.
+But it asked when it did not need to.
+
+The original sets come from two sources. The Celebrations card list
+(pokemon.com, `25th_web_cardlist_en.pdf`) gives each card's name and printed
+number. Each reprint shows its original's set symbol. Every original set was
+already in the table, so no card lost its real twin.
+
+**Implications:**
+
+- `printedTwins` covers 25 originals, one per Classic Collection card. The
+  families cover 2427 cards, down from 2434. Seven cards left their families;
+  no family was split or merged otherwise.
+- Adding a card to `cel25cc-originals.json` now means stating its original set.
+  The build stops on a card that matches zero or several catalogue cards,
+  rather than guessing.
+- Regression: `printing-guard.test.ts`. None of the former extras is a twin any
+  more, and 4/130 resolves confidently to base4-4 with the shipped tables.
 
 ## 2026-10-10 — Scanner: a picture shared by several printings names the card, not the printing (reprint guard)
 **Decided by:** Chey (via Claude Opus 5.5)
@@ -24647,4 +24731,4 @@ Corrected, over all 21 labelled videos:
 - A confident-wrong that survives this scorer is either a real mistake or a
   ground-truth error. Look at it with `--show-wrong` before acting on it.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-11_
