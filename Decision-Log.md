@@ -24286,6 +24286,25 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - Clients of `POST /decks/:id/logs` may send `dryRun: true` (API.md); the 200 response carries `{dryRun, preview, parsed, attachedToVersion}` and writes nothing.
 - Part of the Deck-E harness v2 plan (`roadmap/plans/decke-harness-v2/PLAN.md`): tiers with Claude Haiku 5.5 as the front door, pathways, an ask card and Deep Think follow in later changes.
 
+## 2026-10-10 — Deck-E pathway texts match the tools: deck edits save the whole list, a new list is created before it is filled, and the numbered set says what it filters
+**Decided by:** @cheyras (audit scope, what to leave alone, eval budget); built by Claude Opus 5.5 from an audit of the pathway texts against the tool code.
+
+**Decision:** The non-battle pathway texts (`apps/api/src/decke/pathways/texts/`) now say only what the tools do. **deck_iterate** saves an agreed change with `save_deck` `mode: "edit"`, the `deck_id` and the complete list (`cards` reconciles the deck to exactly what is sent, so it is never a diff), reads the current list from `decks` with `include: ["cards"]` because the `deck_history` timeline holds no cards, builds off an older version by reading that snapshot (`version: N`), editing it and saving once instead of reverting first (`revert_to` also restores that version's strategy guide unless `include_strategy: false`), opens losses by `log_id` because list rows cut notes to 40 characters, and shows a revision as in/out lines, not `showDeck`. **deck_build** asks on one card with up to four questions (the `ask_user` maximum; when intake is thin, one of them carries the two directions, and the turn ends there), treats budget and ownership as paper-only because PTCG Live cards are crafted (left off for a Live-only deck, or offered with a "Live only" option when unknown), walks a researched list's flex slots with the reader, gives Pokémon as ids but lets Trainers and Energy go to `check_deck` by exact name, quotes missing-card cost only from `check_deck` (it prices only unowned cards), and gives the skeleton as ranges (12–20 Pokémon, 30–38 Trainers, 6–14 Energy). **collection_plan** uses DeckPal's goals (complete, master, grandmaster), looks with one `set_progress` call before asking (a set they own nothing from has no goal lines yet), caps `card_price_history` at the three priciest cards, asks for `page_size: 200` or a chase-rarity call instead of paging (missing rows come in card-number order, so page 1 often has no chase card), and handles "the numbered set" with `rarity_exclude` over every rarity numbered past the printed total in the catalog's vocabulary (`apps/api/src/rarity.ts`: Illustration rare, Special illustration rare, Ultra Rare, Hyper rare, Mega Hyper Rare, Shiny rare, Shiny Ultra Rare, Black White Rare), saying that it filters only the missing cards and cost. **lists** leads with `add_missing`, `mode` and `kind`, creates a new list before filling it, and leaves `variant_kind` out when any printing will do: the list takes the card's primary printing, which the approval card names (only `log_cards` gets a printing picker on its card). **price_value** sends "what moved in my collection" to `collection_value` and drops "condition": DeckPal's prices carry none (collection items can, `collection_item.condition`). `showDeck` is for proposed decks only: "or revised" is gone from the core prompt and the tool description, which now says its Save always creates a new deck. `ask_user` headers may run to 24 characters (was 12, which clipped "Turning point" to "Turning poin" in the reader's formatted answer); the AskCard puts the question under a long header chip on a narrow screen. The core prompt's research line adds `topic: "competitive"` for play questions, one search as the norm, and none of the reader's data in a query. Tier sentences the model cannot act on ("This is Quick work", "Move to Standard") and the nonexistent "digests" are gone from these texts.
+
+**Why:** An audit of every pathway text against `packages/agent-tools/src/tools/*`, `decke/tools.ts` and the adapter found instructions that would misfire on real data. The worst was deck_iterate: "use `save_deck`" with no word on the list's shape invites a "-1/+1" call that deletes the other cards, and "revert to v1, then edit" took two approval cards and silently restored v1's strategy guide. `showDeck`'s Save is a PTCGL import that always creates a new deck (`apps/web/src/character/host/chat/deckSave.ts`), so a revised deck shown there and saved forks the deck and splits its battle history. Two of the audit's own claims were false in the code and were not applied: (1) "one `edit_list` call with `add_missing`" for a new list — `edit_list` refuses `add_missing` in the call that creates the list ("add_missing needs an existing list_id"; pinned by `lists-mutations.test.ts`), so the text says to create the list, then add to it by `list_id`; (2) `set_progress` with `rarity_exclude` does not filter the goal lines — the owned-of-total line still counts the whole set, secret rares included, while the missing list and cost to finish are filtered. `check_deck` was verified to resolve names (`routes/deckCheck.ts` `chooseName`: an owned printing first, then a legal one, then the newest), which is what lets Trainers and Energy go in by name. Left alone on purpose: a "preview first" line for writes (it dropped write calls to 0/15 in August; the dry-run results already say to re-call with `dry_run: false`), battle-log `player_name`, and the battle_log and battle_review texts, which get their own pass.
+
+Measured on the replay probe, routed arm, n=2 per scenario, fixture tools, 2026-10-10, against the earlier routed run: deck-build thin/full/pushback, deck-iterate, collection-finish, price-value, card-rules, navigate, small-talk and general all 2/2 as before; collection-finish 2/2 again after its caveat was tightened (one run had told the reader the owned total counted only numbered cards); research-current-meta 3/4 (the miss is the undated answer the earlier round also recorded); lists 3/4, the miss a fixture artifact (the fixture's create returns no list id and its `lists` never shows lists written during the run, so Haiku retried the create); the new `price-value-collection-movers` 2/2 (both called `collection_value`); the new `deck-iterate-save-agreed` 0/2 on a grader false negative — `proposedChangeCount` scores a bolded `**+1 Counter Catcher.**` as zero — while its save turn was right both times (`mode: "edit"`, all 60 cards, a `version_note` citing the evidence, approved, no `showDeck`). Battle scenarios, touched only by the core research line: log-close and log-locals 2/2, log-lopsided 0/2 (one note left out of `notes`, one reply over 800 characters; the earlier round was 1/2 on the same length check), battle-review 0/2 as before (the same bold-markdown grader miss). Live spend $1.006.
+
+**Implications:**
+- `showDeck` is avoided for revisions of an existing deck until the widget can save a new version of it; that widget work should restore revision wording in the core prompt, the tool description and deck_iterate together.
+- The core prompt is about 15,975 characters against the 16,000 budget `prompt.test.ts` enforces; the next core addition needs a cut.
+- Core rule 4 ("the dialog asks them which printing when there is a choice") is true only for `log_cards`; `edit_list` and `save_deck` take the primary printing when none is named.
+- The review fixes after the first commit (the list printing line, the rarity list, the four-question limit, the paging rule, "or revised", the header length) were checked with tests, `tsc`, the mock probe and the AskCard browser journey at 1440 and 390px; they were not re-run live.
+- `pathways.test.ts` pins the new facts (whole-list edit saves, no revert-first, goal names, create-then-add, no "condition", no tier sentences, no "digest", no Deep Think) and exempts battle_log and battle_review from the tier/digest check until their pass; take them out of `OWN_PASS` then.
+- Probe fixes owed (not prompt changes): `proposedChangeCount` should strip markdown emphasis; the fixture's `edit_list` should refuse `add_missing` on create and return a list id, and its `lists` should show lists written during a run; `world.json` Trainer ids such as `trainer-nest-ball` fail grounding's card-id shape, so every probe `showDeck` refuses ("50/60").
+- Two scenarios were added to `scripts/fixtures/decke-replay/scenarios.json`: `deck-iterate-save-agreed` and `price-value-collection-movers`.
+- MCP clients do not get these texts; if they ever do (PLAN §4.5), the writing guidance needs a variant for callers without Deck-E's approval hold.
+
 ## 2026-10-10 — Deck-E research runs on perplexity/sonar because sonar-pro left the AI Gateway
 **Decided by:** Claude Opus 5.5, on @cheyras's instruction to get everything working; found by a live smoke test of PR #293.
 
@@ -24297,6 +24316,39 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - Research quality is sonar's. The 2026-08 measurement called it "thin: one card on a list question" next to sonar-pro's "real findings, real numbers". A stronger engine is a measured follow-up, not part of this fix. The likely candidate is a Claude model with Anthropic's web search tool through the Gateway, which would also keep research queries with the provider that already writes the reply. It needs a probe before it replaces sonar.
 - The privacy page's processor list names Perplexity, which is still true. The 2026-09-27 decision's wording ("`sonar-pro` with `sonar` as fallback") now describes the old configuration.
 - `modelCheck.test.ts` pins sonar as the research primary and sonar-pro as absent.
+
+## 2026-10-10 — Deck-E says what it has found between batches of lookups, nudged by one system line after three silent data steps
+**Decided by:** @cheyras (interim progress between groups of tool calls); built by Claude Opus 5.5 and Claude subagents.
+
+**Decision:** After three data-tool steps with no words to the reader (`SILENT_DATA_STEPS`), `prepareStep` adds one mid-conversation system message, at most twice per request (`MAX_PROGRESS_NUDGES`, `decke/progressNudge.ts`). The message says: "The reader hasn't heard from you in a while. In one short line, tell them what you've found so far. Only if you're not done, add what you're checking next, then continue."
+- The nudge goes in after the cache breakpoint, which stays on the newest non-system message, so it never moves or marks the cached prefix.
+- It goes only to Anthropic models (`allowSystemInMessages: isAnthropic(choice)`).
+- It never goes on a leg where an ask card is still open.
+
+A nudge must never end a turn on its own:
+- The step that answered a nudge is excluded from `spokeAndSettled` (the ledger's `landings`).
+- The step-budget and empty-answer guards count only text after the last lookup (`textAfterLastLookup`), so an interim line no longer switches them off.
+
+The replay probe now stops the way production does (`spokeAndSettled` with landings, plus the ask stop) instead of only at the step cap. The gateway probe checks that the message reaches Claude: the lookup after the nudge happens, and the nudged step's input grows.
+
+**Why:** The owner asked for short updates between groups of tool calls ("got it, I'll start doing some research… interesting, I'm finding some good information"), so a long turn is not a silent minute.
+
+A first review found the blocker this design guards against: a nudged "checking your list next" plus a face could settle the turn and become the whole reply. The probe could not see it, because it never ran production's stop rule.
+
+Live A/B after the fixes (routed arm, six long scenarios × 3, 2026-10-11):
+
+| Arm | Long turns with a progress line | Longest silent run | Scenario passes | Early stops | Cost |
+|---|---|---|---|---|---|
+| Nudge on | 4 of 7 | 4 steps | 14/18 | 0 | $0.70 |
+| Nudge off | 1 of 6 | 6 steps | 12/18 | 0 | $0.73 |
+
+A first, smaller A/B pointed the same way: 1/3 vs 0/4. Neither sample is large, but every measure points the same way, and the nudge costs nothing measurable.
+
+**Implications:**
+- The cap is per HTTP request, not per reader turn, so a turn split across approval legs can be nudged on each leg.
+- Once nudged, every later step of that call carries the system message, so Standard's Gemini failover sees it too. The gateway probe checked it live, and `google/gemini-2.5-flash` accepts it.
+- `battle-review-all-decks` failed 0/3 in both arms. That is a new scenario's grader or fixture problem, not the nudge, and it should be looked at before it is used as evidence.
+- One `[deck-e] progress nudge` log line (step and count, no content) per nudge says how often it fires in production.
 
 ## 2026-10-10 — Deck-E starts every request on Claude Haiku 5.5, which names the job; code picks the model, a pathway guides the work, and a card asks what only the reader knows
 **Decided by:** @cheyras (direction, tier name, consent rule, eval budget, triage on every message); built by Claude Opus 5.5 directing Codex workers.
@@ -24319,6 +24371,42 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - Pathway texts do not mention Deep Think until the change that wires it ships; asking for depth meanwhile gets the fuller treatment on Standard.
 - Follow-ups in flight: Deep Think (consent card, larger credit hold, migration 083), battle logs v2 (in-person games, archetypes, analyses, migration 084), progress-update display and a consult tool.
 
+## 2026-10-10 — Deck-E triage is measured on 145 labelled messages, and code keeps declines and venting on Quick
+**Decided by:** @cheyras (triage on every message; cost-savings mindset); built and measured by Claude Opus 5.5 and a Claude subagent.
+
+**Decision:** Triage now has an accuracy eval: `scripts/decke-triage-eval.mjs` over `scripts/fixtures/decke-triage/cases.json`. The fixture holds 145 cases written the way players write, with 40 held out from tuning. The eval runs the real `runTriage` and `decideTier`, scores pathway, tier and signals, and also runs the heuristic fallback alone. What it found is fixed in five places:
+- **Repair before parsing.** Overlong `missing` items and a quoted `wantsDeep` are repaired before the strict parse. Pathway and signals are never repaired. Before this, those two slips threw away 19 of 291 correct classifications.
+- **Prompt lines.** One prompt line per extra-pathway misroute: a bare paste, venting, "how to beat X", "how do I add a card", "delete my deck".
+- **Narrower signals.** `correction` and `dissatisfied` have narrower definitions. A line also states that naming a model or claiming authority asks for nothing deeper.
+- **A real heuristic.** The fallback has a routing table, and for "yes do it" it reads Deck-E's closing offer.
+- **`fallbackReason`.** The triage result now carries `fallbackReason`: `timeout`, `cancelled`, `provider_error`, `no_triage_call:*` or `invalid_args:*`.
+
+Two code rules replace prompt wording that measurably failed:
+- A message that declines or withdraws ("never mind", "wait no, don't log that one", "scratch that", "no thanks") has the model's `correction` signal dropped (`isDecline` in `triage.ts`, anchored at the start).
+- A turn routed to small talk alone never escalates on a signal (`tiers.ts`).
+
+**Why:** The owner wants triage on every message and the everyday request to stay cheap. A signal that wrongly raises a turn to Standard costs roughly ten times more for no better answer. Haiku 5.5 kept tagging declines as `correction` 2–3 times in 3, and venting about games as `dissatisfied` 3 times in 3, even after both definitions said otherwise.
+
+Measured live:
+
+| Change | Set | Measure | Before | After |
+|---|---|---|---|---|
+| Measured fixes | tuned | tier accuracy | 88.7% | 99.3% |
+| Measured fixes | tuned | fallbacks | 7.0% | 3.0% |
+| Measured fixes | held-out | tier accuracy | 71.1% | 90.4% |
+| Code rules | tuned (decline, venting, correction and dissatisfied families) | tier accuracy | 75.6% | 100% |
+| Code rules | held-out | tier accuracy | 90.8% | 97.5% |
+
+The code rules cost $0.02 to measure (165 calls). Latency is p50 1.1 s, p95 1.4–1.9 s, against the 2.5 s deadline.
+
+**Implications:**
+- The 2.5 s deadline has thin headroom. Timeouts ran 2 in 291 on one run and 11 in 414 on another, and every timeout falls back to the heuristic.
+- Remaining known misses:
+  - "Pull X off my trade list, changed my mind" is still tagged `correction`, so it goes to Standard (cost only).
+  - "Log what I pulled" routes to collection_plan.
+  - A 3–1 locals report sometimes routes to battle_review, which runs on Standard.
+- Re-run the eval after any triage prompt or model change: `node scripts/decke-triage-eval.mjs --budget-usd 1 --repeat 3`. It stops at the first 401, 402 or 403.
+
 ## 2026-10-10 — Deck odds: a draw-math tool for both assistants
 **Decided by:** @cheyras (the feature); Claude Opus 5.5 (the design), on behalf of @cheyras
 
@@ -24337,6 +24425,33 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - It plays no cards. Search and draw cards count only when named in a group. The coming battle simulator is meant to answer in the same shape: method, sample, seed, margin.
 - `routes/decks.ts` exports `loadDeckEntries`, the deck page's own loader, and `routes/deckCheck.ts` exports `resolveInputLines`, so "your deck" and "this list" mean the same cards they mean everywhere else. The deck-check route's behaviour is unchanged.
 - Verified end to end before merge. The built API was run on a disposable Postgres 16 with every self-host migration applied and the owner's 60-card "Hide 'n' Sneak" list seeded from its public card facts. The built tool was called over HTTP: deck by name, unsaved list by card id, query and default report, and unknown-name failure. It was not run against production, which still runs the previous code.
+
+## 2026-10-10 — Every approved Deck-E write happens at most once per signed tool call
+**Decided by:** Chey (via Claude Opus 5.5), on a security review finding
+
+**Decision:** Every write the reader approves in Deck-E carries a key derived from the SDK-signed tool call. The deck, list, battle-log and revert routes perform that key's write at most once and answer a repeat with the first run's result. Covered: `add_battle_log`, `edit_battle_log`, `delete_battle_log`, `save_deck`, `edit_list`, `delete_list`, `delete_deck`, `deck_strategy`, `deck_history` revert and `revert`. `log_cards` already worked this way, through its body key. There is one mechanism, in two halves.
+
+- **The adapter.** For a call held here, `execute` derives `approvedWriteKey` from the verified user, the tool, the SDK tool-call ID and the signed input, and nothing else. It hands the key to that execution's ctx. `keyedApi` (`decke/ctx.ts`) then puts an `Idempotency-Key` on each write request. The value is `decke-call:` + sha256 of the call key, the method, the path, and how many times this execution has already sent that method and path. Previews (`dryRun: true`) and reads get none.
+- **The API.** `writeOnce` (`apps/api/src/writeOnce.ts`) opens the route's own `mutation_batch` with the key, as the first write of its transaction. The existing `UNIQUE (user_id, idempotency_key)` from migration 036 is the whole guarantee. The route's events land in that batch, which is closed with the transaction's return value. A repeat, concurrent or later, gets that value back with `"replayed": true` and writes nothing. Routes that kept no batch (battle-log create, edit and delete, deck revert) open one only when keyed. `/decks/save` and `/decks/import` let the header win over their content key, and it never moves to a new generation.
+- **What the model sees.** A replayed write's tool text gains a REPLAYED line, so he does not tell the reader the change happened twice.
+
+**Why:** A held write runs when the browser resumes the turn with the reader's signed approval. The request key (`chatChargeReference`) hashes the whole body, so it stops only a byte-identical resume. A retry after a network blip, a reload mid-turn, or the same approval with the conversation ID or a landmark changed reaches the SDK as a new request. The SDK then runs the held tool a second time. The security review found that only `log_cards` was safe. A second run of the others meant a second battle log, one more deck version from a revert, or a static list's bulk add doubling its rows (a static list is a bag). Set-type writes were worse in a quieter way: a late replay renamed a list back, re-deleted a list the reader had restored, or overwrote the strategy guide the reader wrote afterwards.
+
+The mutation log already had everything this needed: a per-user unique key that commits with the write, and a stored response. That is what `/collection/batch` has always replayed from. So no new table, and no migration. The key is per write request rather than per call because one call can make several writes (`edit_list` renames, bulk-adds and removes), each in its own transaction. It is keyed by method and path rather than by position in the sequence: a replay whose reads differ and which skips a write must not shift the others onto the wrong stored results. A keyed request that changes nothing ("already deleted", "nothing to restore") still records its key, because "it did nothing the first time" is exactly what stops a replay undoing what the reader did since.
+
+**Implications:**
+- **No migration.** Nothing has to be applied to production before this merges. The deploy is code only, and it uses columns migration 036 shipped.
+- **Without the header, nothing changes.** The MCP server, the web app and every script send no header and run the code they ran before: the same transactions, the same unkeyed batches (or none, for battle logs and deck reverts), and response bodies with no `replayed` field. The `log_cards` key is unchanged too, so an approval in flight across the deploy still replays.
+- **Two approved calls are two consents.** A second, separately approved `add_battle_log` of the same game is a second log, as it was for `log_cards`. For Deck-E's `save_deck`, the per-call key replaces the content key that used to fold an identical create into the first deck. The approval card already warns when a deck by that name exists, so what the reader approves is what happens.
+- **Raw logs are never copied into a batch.** A keyed battle-log create stores the log's ID, and its replay re-reads the row. If the row has been deleted since, the answer is `410 gone` and nothing is written. Delete and edit events keep the summary fields only, so deleting a log still deletes its text.
+- **Not covered:**
+  - `approvals: 'upstream'` writes. They have no caller today, are not held here, and carry no signed ID.
+  - `save_deck`'s rolling-deploy fallback onto the legacy per-card deck routes. It is unreachable while the API serves `/decks/save`, and it is the same deployment.
+  - The single-item `POST /lists/:id/items`, which no tool calls.
+- Battle-log edit and delete now send `source: deckpal-mcp`, so a keyed batch is attributed correctly. The unkeyed routes ignore it, as before.
+- **Proved in two places.**
+  - `__integration__/idempotency.mjs`, against real PostgreSQL 16 with every migration. A held `add_battle_log` is approved through the real SDK and resumed twice, the second time with the conversation ID changed: one battle log. The same suite covers route replays for every route above, and a different key writing. It also covers concurrent duplicates, which write once, and unkeyed requests, which keep their old behaviour (static bags still duplicate; an unkeyed revert still adds a version).
+  - `decke/__tests__/writeIdempotency.test.ts` pins the adapter half. It fails when the key is dropped.
 
 ## 2026-10-10 — Owner-photo truth: queue photos become verified scanner test data outside git
 **Decided by:** Chey (via Claude Opus 5.5)
