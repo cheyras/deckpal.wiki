@@ -24210,6 +24210,50 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
   - keep full-resolution crops in telemetry so OCR changes can be measured.
 - **`resolvedBy` gains `name+denominator`;** the client records and displays it and branches on nothing new.
 
+## 2026-10-10 — Battle simulation first: a greenfield TypeScript rules engine, cards as data, a non-cheating CPU
+**Decided by:** @cheyras (direction: simulation first, not LLM-driven, rules-accurate); Claude Opus 5.5 (engine design), from a research plan the owner commissioned.
+
+**Decision:** The battle-intelligence work is re-ordered around simulation (`roadmap/plans/battle-sim/PLAN.md`; `BATTLE-INTEL-SPEC.md`'s Wave order is superseded). A new package, `packages/sim` (`@deckpal/sim`), is written new in TypeScript rather than forked: the engine is the only judge of legality and the pilot can only pick from the options it lists. The state is plain JSON data including half-finished effects (compiled clause programs with `pc` and variables in the state), every decision is "pick `min`..`max` of numbered options", randomness is seeded streams inside the state, and every change is an event in the battle_events vocabulary. Card behaviour is data over a reviewed clause vocabulary (`src/dsl.ts`), keyed by printed text so reprints resolve to one script; frames are snapshotted from the public catalog so tests stay pure. The CPU player searches its own turn under a hand-tuned evaluation and never reads hidden information (search runs on determinised copies). The first payoffs are two read-only assistant tools, `deck_odds` and `simulate_battles`, usable from Deck-E and the DeckPal MCP.
+
+**Why:** The owner wants deck questions answered with real data — "stack a deck against a bunch of archetypes … simulate a whole bunch of battles … verify that a deck could be better than before" — by "an actual simulation, almost like two CPU players playing chess … working with the real rules of the game". The August spec put simulation last, behind a knowledge layer and a board UI. The fork-vs-new gate it set is answered by the research: no reusable engine has current Standard cards and is trustworthy (RyuuPlay, MIT: ~900 cards, nothing newer than early Sword & Shield; twinleafgg: current cards but no licence file, 11 card-test files, no seed, and effects held in memory outside the state; TCG ONE's open card scripts stop at gen 8; the 2026 competition engine is licensed for the competition only). The three properties the roadmap requires — survive a restart mid-game, repeat under a seed, a legal-action list — are missing from the RyuuPlay design as shipped, and every current card would be new work either way.
+
+**Implications:**
+- Accuracy is proven, not asserted: rule tests per rulebook row, a scenario test per card, random-play invariants (zones, prize monotonicity, damage multiples, limits, determinism, clone and JSON round-trips), a text round-trip, and a Live-log audit. Both owner decks (45 cards) are scripted and tested at this commit.
+- Recorded rule calls: double Active Knock Out → the player whose turn is next takes Prizes and promotes first (Compendium, 2018); mutual mulligans cancel; Prizes are taken from the top of the shuffled pile; a both-win tie is recorded as a draw. Metallic Hammer's +150 applies with nothing to discard (Compendium #2352).
+- Data quirks handled in scripts, not the catalog: TCGdex marks Mega-era Special Energy as "Normal" (`fix.specialEnergy`); Tera has no frame marker (`fix.tera`); ACE SPEC status is not in the frame (`fix.aceSpec`).
+- Simulation results are never merged with real-game statistics and always carry n, intervals, a bot-quality caveat and the list of approximated/unplayable cards.
+- Runs inside the existing 60 s `/api` function; any `maxDuration` increase is an infrastructure change for the owner (B9).
+- Deferred, on the owner's say-so: match play against the AI, Deck-E as an opponent, difficulty/personality, a board UI. Rights in card text inside a paid product need a deliberate decision before match play ships.
+
+## 2026-10-10 — Battle simulator: paired comparison mode (compare_with)
+**Decided by:** @cheyras (goal: really quickly verify that a deck could be better than before); built by Claude Opus 5.5.
+
+**Decision:** `simulate_battles` / `POST /decks/simulate` take an optional second version of the deck — `compare_with` (a saved deck id or name), or `compare_cards` / `compare_ptcgl_text` (an unsaved whole list, labelled by `compare_name`). The subject is A, the second list B. Each opponent is played by both versions on the SAME seeds and seats (common random numbers: the same pair seed, who goes first, the opponent's shuffle stream and the opponent pilot's seed), in lockstep (`runPaired` in `packages/sim/src/compare.ts`), so a budget that runs out leaves both versions with the same seeds. The number reported is Δ = mean(score B − score A) per paired game, score = win 1, draw/time-out ½, loss 0 (a game either version lost to an engine error drops out of the pairing), with a 95% t-interval whose standard error is cluster-robust over seeds (each seed's two seat-swapped games are one cluster; df = seeds − 1); over several opponents the clusters are pooled, each game weighing the same. The text leads with a `VERDICT:` line that says "B is better" / "A is better" only when that interval excludes 0 with at least 6 seeds (`MIN_VERDICT_PAIRS`), else "no clear difference at this n"; then the overall and per-opponent Δ, the card counts that differ, each changed card's early-play split in each version, coverage for A, B and the opponents, and the standing caveat, within 5,000 characters.
+
+**Why:** "Is v5 better than v4?" is the question the owner actually asks, and two separate runs answer it badly: their Wilson intervals overlap for any realistic edit, and most of the variance they carry (the opponent's draws, the coin, the bot's tie-breaks) is shared by both versions and cancels when the games are paired. In the first real run (Hide 'n' Sneak vs the same list −1 Gwynn +1 Ultra Ball, vs Toolbox Slowking, 24 strong-pilot games each) only 4 of 24 paired games came out differently; the paired interval was [−13, +9] points where each version's own Wilson interval spanned about 36 points. A t-interval rather than a bootstrap because the clusters are few (often under 15) and the per-seed differences are bounded; the minimum of 6 seeds stops a lopsided handful of games from producing a zero-width interval that "excludes 0".
+
+**Implications:**
+- The 25 s budget is shared by both versions, so each gets about half the games of a plain run; with the strong pilot and 6 default opponents that is roughly one seed per opponent and therefore never a verdict. The tool description tells the model to name 1–3 opponents and consider `speed: 'fast'` for comparisons.
+- Neither version is a default opponent; `compare_with` naming the subject itself is a 400.
+- Known looseness: with the same pair seed the subject is dealt the same shuffle against every opponent, which correlates clusters across opponents a little, so the OVERALL interval may be slightly narrow; per-opponent intervals are unaffected.
+- The structured report (`kind: "deckpal.simulation.comparison"`) carries both versions' full single-run reports (`reportA`, `reportB`) beside the paired numbers.
+
+## 2026-10-10 — Battle simulator: simulate_battles for both assistants
+**Decided by:** @cheyras (goal: stack a deck against a field of archetypes, simulate many battles quickly, get real data an LLM can reason about); built by Claude Opus 5.5.
+
+**Decision:** One read-only agent tool, `simulate_battles`, registered in `@deckpal/agent-tools` right after `check_deck`, so the MCP server and Deck-E both get it. It calls `POST /decks/simulate`, which plays a saved deck (id or name) or an unsaved `check_deck`-shaped list against up to 8 of the caller's decks (default: 6 of their other decks) in `@deckpal/sim` and returns `{ text, report }`. Games are PAIRED: each seed is played twice with the seats swapped, so each deck goes first in exactly half the games; the two games share a seed but not their deals (each seat shuffles from its own stream), so they stay independent. All matchups share one 25 s budget; pairs are played whole, an opponent reached after the budget is spent is reported as 0 games played, and the report says when the budget rather than `games` decided the count. The text (≤ 5,000 chars) gives every rate with its Wilson 95% interval and n, counts draws, time-outs and engine errors apart from wins and losses (win rate = wins / decided games), names every card the engine only approximates or cannot play, says "SIMULATED … not real games" on its first line and carries the standing caveat on its last. Default seed 1, so a re-run replays the same games and two versions of a deck compared with the same seed share their random numbers. The CPU pilot is the engine's `makePilot('search')` when it exports one, else `RandomPilot` — and the report calls the random placeholder out by name.
+
+**Why:** The owner wants Deck-E and claude.ai to test a list or a change against a gauntlet and get numbers back that a model can reason about. A model reads numbers literally, so the honesty has to be in the format, not left to the model's discretion: an unqualified "62%" from 24 bot games would be repeated as a real win rate. Pairing removes the going-first edge as a source of noise without correlating the deals (identical deals in both games of a pair would make the Wilson interval too narrow). The route reads every deck first and then releases its pooled RLS connection (`res.locals.commitAndReleaseRls`) before any game is played, so a run holds no connection; 25 s, counted from the request's arrival and enforced as a hard per-game deadline, keeps it under the 60 s API and MCP function limits. Because the engine is synchronous CPU on a shared Fluid event loop, an in-process gate allows one run per account and two per instance (429 `simulator_busy` with Retry-After), decks are bounded to 40–70 cards and games to 3,000 decisions, and the runner yields to the event loop between pairs.
+
+**Implications:**
+- Nothing is stored: simulated games are a computation over decklists, never battle logs, and never presented as real-game statistics.
+- Frames for the engine come from `fingerprintInputs` (deck/db.ts) plus the catalogue id and regulation mark (`apps/api/src/sim/frames.ts`) — the exact `card` shape of `GET /cards/:cardId`, with no second copy of that SQL. Ad-hoc lists resolve through `check_deck`'s resolver (`resolveCheckLines`, now exported).
+- `POST /decks/simulate` is rate-limited to 6 calls a minute per account (`simulateRateLimit`).
+- `@deckpal/sim` is built before the API in CI and in `scripts/vercel-build.mjs` (apps/api imports its `dist/` at runtime); CI runs `pnpm --filter @deckpal/sim test`.
+- The connector now serves 26 tools (15 read, 11 write). The public landing page and llms.txt still say 25 and do not name the tool: `landingCopy.test.ts` bans "simulat" as not generally released, and the simulator ships with a placeholder pilot. Updating that copy (count, the Decks line, and the ban) is the owner's call when the simulator is announced.
+- Card impact ("played by own turn 2 vs not") is an association, not a cause, and is shown only for cards with enough games on both sides of the split.
+- Open: the per-opponent budget is an even split of what is left, so one slow matchup can starve the ones after it of games (each still reports its n).
+
 ## 2026-10-10 — Deck-E logs a pasted battle: every tool in view from step one, a backstop, the whole log, an honest preview
 **Decided by:** @cheyras, on a production diagnosis of the owner's failed battle logs; built by Claude Opus 5.5 directing Codex workers.
 
@@ -24398,5 +24442,45 @@ They also pin peak concurrency (8 sidecar reads, 2 locked rechecks), the retry a
 - The output and structured result for complete, master and grandmaster are unchanged. The unit tests pin the stored goals' text verbatim, and they pass against the pre-change renderer too.
 - The membership predicate is SQL, so `apps/api/src/__integration__/numberedSet.mjs` (wired into `scripts/test-db-integration.mjs`) proves it on real PostgreSQL with every migration applied. It covers numbered against secret rares and a TG card, variants collapsing to one row at the cheapest printing, a set with no printed total, the overview, and an owned secret rare not moving the count.
 - The web app has no numbered bar. If it gets one, the bar should read the same predicate rather than store a fourth goal row.
+
+## 2026-10-10 — Video bench scores only the labelled window, and a capture of two cards shown together may name either
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** `scripts/scan-bench/video/score_video.py` changes in two ways.
+
+1. **It scores only captures inside the ground truth's `window`**, with the
+   usual lead and lag slack. A replay runs the whole video, but a ground-truth
+   file can label only part of it.
+2. **A capture that two appearances' OWN windows both hold counts for
+   whichever of the two cards it names.** Own windows are the appearances
+   themselves, not their slack. Before, such a capture always went to the
+   appearance with the nearest midpoint. A slack window still excuses nothing.
+
+**Why:** The 14 newly labelled videos seemed to show PR #292's policy making
+13 confident-wrong captures, against 5 for the policy before it. Checked one by
+one, none of the 13 was a wrong answer:
+
+- **12 came from one video, `H4FjFjvLhbg`.** Its ground truth labels
+  296-636 s of a longer video. Every capture outside that stretch counted as a
+  "stray", and as "confident wrong" when the matcher was sure: 27 strays, out
+  of cards nobody had labelled. The old policy's 5 were the same artefact.
+- **The 13th was `Gc9d5_87odU` at 231.25 s.** The capture plainly shows Petilil
+  091/086, which is what the matcher named. Petilil was being held beside
+  Pawniard, and the scorer picked Pawniard by midpoint.
+
+Corrected, over all 21 labelled videos:
+
+| policy | captured | auto-ID | strays | confident-wrong |
+|---|---|---|---|---|
+| before #292 | 62/463 (13%) | 35 (8%) | 16 | 0 |
+| #292 (shipping) | 134/463 (29%) | 80 (17%) | 25 | 0 |
+
+**Implications:**
+
+- Numbers measured before this change are not comparable on videos whose
+  ground truth has a `window` shorter than the video, or whose appearances
+  overlap. Re-score old runs with this version before comparing them.
+- A confident-wrong that survives this scorer is either a real mistake or a
+  ground-truth error. Look at it with `--show-wrong` before acting on it.
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_

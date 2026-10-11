@@ -257,4 +257,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Look re-arm carries a capture's four quarter turns, so a sideways capture still matches its card. The re-arm is measured on the owner's sessions ([PR #306](https://github.com/cheyras/deckpal/pull/306), in review, not merged). |
 | 2026-10-10 | Claude Opus 5.5 | @cheyras | Scanner detector: an optional second look for low presence, off by default, and an aimed virtual phone for the video bench ([PR #307](https://github.com/cheyras/deckpal/pull/307), merged as 5bde6c96). Reviewed by Astra (Codex). |
 
+| 2026-10-10 | Claude Opus 5.5 | @cheyras | Video bench scorer ([PR #308](https://github.com/cheyras/deckpal/pull/308), merged as 626cd532). Captures are scored only inside the labelled window, and a capture taken while two cards are shown together may name either one. The 13 "confident-wrong" on the new videos were all scoring artefacts. Over 21 videos, #292's policy captures 29% and auto-identifies 17%, with 0 confident-wrong. Reviewed by Astra (Codex). |
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
