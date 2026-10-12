@@ -199,15 +199,29 @@ function and is not covered by that REST guard; the token's own RLS scoping
 
 ## Tools
 
-27 tools (16 read, 11 write) once `deck_odds` and `simulate_battles` both
-ship (2026-10-10; 25 before them): `health`, `collection_summary`, `collection_log`,
-`collection_value`, `card_price_history`, `search_cards`, `get_card`,
-`set_progress`, `decks`, `check_deck`, `deck_odds`, `simulate_battles`,
-`save_deck`, `delete_deck`, `deck_strategy`,
-`add_battle_log`, `battle_logs`, `deck_history`, `edit_battle_log`,
-`delete_battle_log`, `lists`, `edit_list`, `delete_list`, `log_cards`,
-`set_cart`, `mutation_history`, `revert`. See `apps/mcp/SPEC.md` in the repo for the full
-contract.
+28 tools (17 read, 11 write), plus three capability-gated `decke_improvement_*`
+readers shown only to a token holding the Deck-E improvement capability. The
+list is no longer written by hand anywhere: [`apps/mcp/TOOLS.md`](https://github.com/cheyras/deckpal/blob/main/apps/mcp/TOOLS.md)
+is generated from the server's own `tools/list` (`pnpm mcp:tools-doc`), with
+every argument, default and annotation, and a test fails when it or any doc's
+tool count drifts. [`apps/mcp/README.md`](https://github.com/cheyras/deckpal/blob/main/apps/mcp/README.md)
+covers connecting (Claude, Claude Code, ChatGPT, any client with a token),
+tokens, read vs write, and example sessions. See `apps/mcp/SPEC.md` for the
+design contract.
+
+**What a client is told about each tool (2026-10-12).** Annotations follow the
+MCP spec: every tool advertises `openWorldHint: false` (the spec default is
+true) and `annotations.title`; every write states `destructiveHint` in the
+spec's sense ("anything but purely additive" — 10 of the 11, all but
+`add_battle_log`) and `idempotentHint`. Every write previews first (`dry_run`
+defaults to true) except `deck_strategy`, which says it writes at once.
+Opponent screen names and card names from pasted logs are printed as quoted
+values when they do not look like ordinary names, raw logs are fenced as
+third-party text, and the server instructions say such text is data, never
+instructions. List-shaped reads page (raw battle logs 3 a page, one list's
+items 100, the deck index 100, one operation's changes 50); `pnpm mcp:audit`
+measures every tool's size and result against a seeded database, and the
+database CI job enforces budgets.
 
 **Deck questions with numbers (read-only, 2026-10-10).** Both take a saved deck
 (id or name) or an unsaved list in `check_deck`'s shapes, so a change can be
@@ -326,4 +340,4 @@ rather than guessed at.
 
 MCP `log_cards` retains `dry_run: true` by default; explicit `false` applies changes. Only DeckPal chat uses apply-intent `log_cards`, signed approval, and read-only `preview_card_changes`; clients must not assume the chat schema for MCP. No new MCP alias is defined.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-10_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-12_
