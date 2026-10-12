@@ -536,8 +536,9 @@ served by `apps/images`. Sync jobs run via cron or any scheduler.
 ## 10. The agent tool layer — one definition, two front-ends
 
 **`packages/agent-tools` (`@deckpal/agent-tools`) is the single definition of
-what an agent may do in DeckPal.** 28 tools (17 read, 11 write, 4 of those
-also destructive), each a `ToolDefinition`: a zod input schema, `annotations`
+what an agent may do in DeckPal.** 28 tools (17 read, 11 write), plus three
+capability-gated `decke_improvement_*` readers served only over MCP, each a
+`ToolDefinition`: a zod input schema, `annotations`
 (`readOnlyHint` is required in the type, not optional as MCP's own SDK has
 it — a tool that forgets to state it fails to compile rather than defaulting
 into whatever reads the flag), and a handler written against `Ctx` alone
@@ -547,7 +548,25 @@ the same host (`apps/mcp/SPEC.md` §3), so write logic — upsert, `collection_e
 append, `recomputeSetProgress`, one transaction — stays defined exactly once
 in `apps/api/src/routes/*`, however many surfaces call it.
 
-The 13th read is `card_price_history` (added 2026-09-12): a read-only OHLC
+"Destructive" means two things here. A definition's `destructiveHint` is
+DeckPal's meaning, "can destroy data that is not otherwise recoverable": the
+three deletes and `revert` carry it, and Deck-E's approval rule keys on it,
+asking before every such call, previews included. MCP's `destructiveHint` is
+broader (anything but a purely additive write) and defaults to true when
+omitted, as `openWorldHint` does. The MCP adapter (`wireAnnotations` in
+`apps/mcp/src/adapters/mcp.ts`) therefore advertises DeckPal's flag OR the
+definition's `overwriteHint`, explicitly on every write, `openWorldHint: false`
+everywhere, and mirrors the title into `annotations.title` for clients older
+than protocol 2025-06-18 — so an MCP client sees 10 of the 11 writes as
+destructive while Deck-E still asks only before the four. The adapter also
+drops zod's `$schema` line from advertised schemas (2020-12 is MCP's default
+dialect) and cuts any single result over 100,000 characters with a visible
+note; that is a backstop, since the list tools page on their own.
+`pnpm mcp:audit` measures `tools/list` and every read's result against a
+seeded database, with the budgets enforced in the database CI job, and
+`apps/mcp/TOOLS.md` is generated from the registry by `pnpm mcp:tools-doc`.
+
+`card_price_history` (added 2026-09-12) is a read-only OHLC
 price-history tool that delegates to the existing `GET /cards/:cardId/prices`
 endpoint through `ctx.api.get` — no schema change, no new credential, no direct
 Postgres touch — and carries the endpoint's verbatim MAY/MAY NOT rollup
@@ -1646,7 +1665,7 @@ one out on the tool's *first* query (`openRlsSession()` in `rls.ts`, the same
 `BEGIN; SELECT set_config('request.jwt.claims', …); SET LOCAL role =
 'authenticated'` shape §5's `withUserContext` and the MCP server's own RLS
 session use) and releases it the moment the tool call returns. Roughly half
-the 23 tools never touch Postgres at all — writes go through the REST API — so
+the tools never touch Postgres at all — writes go through the REST API — so
 an eager session would spend a pooled connection on tool calls that run no
 query. An ordinary conversational turn with no data tool touches the database
 not at all.
@@ -2321,4 +2340,4 @@ continues to hold photos that have not uploaded; it does not decide which
 server photos to hide. See [the queue state contract](apps/api/src/dev/queue-state.md)
 for partial writes, deletion failures, and two-device interleavings.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-11_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-12_
