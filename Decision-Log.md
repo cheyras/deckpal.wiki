@@ -25634,6 +25634,26 @@ Separately, and regardless of which option is chosen: re-key the OAuth endpoints
 
 **Implications:** this file changed no code. Findings 1–5 are candidates for follow-up work; 1 and 4 change auth and need the owner's yes.
 
+## 2026-10-12 — MCP: keep separate write tools, and docs that are true
+**Decided by:** @cheyras (owner ruling 2026-10-12), on the options recorded in `2026-10-12-mcp-tool-surface-and-write-safety.md`. Written up by Claude Opus 5.5.
+
+**Decision:** Three rulings.
+
+1. **Keep add, edit and delete as separate MCP tools.** Option A of the tool-surface audit (one write tool per entity, 28 tools to 24) is declined. `add_battle_log`, `edit_battle_log`, `delete_battle_log`, `save_deck`, `delete_deck`, `edit_list` and `delete_list` stay as they are.
+2. **Name the battle simulator on the landing page.** `simulate_battles` is served to every connected AI today, so the public tool lists (llms.txt and /connect) include it, and `landingCopy.test.ts` no longer bans the word. The card scanner, Deck-E and replay stay banned there, because those really are gated or unreleased.
+3. **All documentation, the landing page and the OG image must be true.** The landing's tool count is now checked by a test, the same way the docs' counts already were.
+
+**Why:**
+- Separate tools: the audit measured the saving at about 700 to 950 tokens (4 to 6% of `tools/list`). Against that, merging renames seven tools for every connected client and for Deck-E, makes the merged battle-log tool's annotations destructive (so an add would warn and need approval), and loosens the schemas. The saving does not pay for a breaking change.
+- The simulator: hiding a tool that every connected AI can already see made the public tool list wrong, not the simulator secret.
+- True docs: the landing said 26 tools while the server served 28, the OG image said 21, and two read-only audits found dozens of present-tense claims in the docs that the code no longer backs (sign-in methods, credit pricing, the scanner, the self-host steps, paths, routes and counts).
+
+**Implications:**
+- `apps/mcp/src/__tests__/docs.test.ts` now also checks the "N tools (R read, W write)" and "Read only gives your AI the N tools" claims in `apps/web/src/routes/landing/copy.ts`, and the "N tools over MCP" pill in `scripts/gen-og-image.mjs`, against the live `tools/list`. Adding or removing a tool fails that test until the landing and the OG card follow. The card is a JPEG: after changing the script, rebuild the web app, run `node scripts/gen-og-image.mjs`, and commit the image with its re-measured `MANIFEST.json` entry.
+- `landingCopy.test.ts` checks that the /connect tool groups and llms.txt list the same tools, each once, and that the count matches the quoted one.
+- What the docs now say about writes is what is true today: every write previews by default except `deck_strategy`; battle-log edits and deletes cannot be undone; a `save_deck` edit to a deck version with no battle logs overwrites it in place. A separate change may alter the last two; the docs will follow it then, not before.
+- Dated records (`decisions/`, `roadmap/`) are history and were not rewritten.
+
 ## 2026-10-12 — MCP tool surface and write safety
 **Decided by:** Chey (via Claude Opus 5.5) — asked for a measured cleanup of the MCP server's tool surface: context cost, write safety, cost of trying, and docs that match the code. Everything under **Options** is open for the owner, because each changes a tool name, removes a tool, changes a required argument or changes a default a client relies on.
 
@@ -25817,4 +25837,85 @@ The README called DeckPal "open-core" and "the open core is AGPL-3.0". "Open cor
 - **Deck-E behaviour is unchanged**: it reads the same definitions and the same `destructiveHint`. The capped outputs, quoting and `revert` strictness apply to it too.
 - **Access**: the demo and read-only options are in `2026-10-12-mcp-demo-and-read-only-access-options.md`.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-12_
+## 2026-10-12 — Read-only personal access tokens
+**Decided by:** @cheyras (chose read-only tokens, 2026-10-12): "Read-only tokens only". Built by Claude Opus 5.5.
+
+**Decision:** Option B of "MCP demo and read-only access options" (same date). A personal access token made in Profile → Agent access can now be read-only.
+
+- **UI.** **New token** offers the consent screen's choice and wording: **Read and change** (the default) or **Read only**. Both screens render one shared component (`ScopeChoice`) over `SCOPE_OPTIONS`, so they cannot drift. The token list already labelled a `read` row **Read only**; hand-made tokens now reach that label too.
+- **API.** `POST /tokens` takes an optional `scope: "full" | "read"`.
+  - Absent means `full`, so existing clients are unchanged.
+  - Anything else present is a `400`, the rule the OAuth consent decision already used.
+  - The `201` response's `token.scope` and every `GET /tokens` row carry the scope.
+- **Database.** Migration `085_read_only_tokens.sql` grants `authenticated` INSERT on `api_token.scope`. 075 had granted only `(user_id, name, token_hash, prefix)`, and `POST /tokens` inserts as the signed-in user, so the column could only ever take its default.
+  - **INSERT only.** UPDATE of `scope` stays revoked, so no token can be widened from read to full.
+  - **Self-host.** The file is behind a `pg_roles` guard, like 075, and does nothing on plain Postgres, where the API inserts as the table's owner.
+- **Enforcement.** Unchanged and shared with OAuth. A read token is `scope = 'read'` on its own `api_token` row, so the same three layers refuse its writes: only `readOnlyHint` tools are listed (`adapters/mcp.ts`), the MCP transaction is `BEGIN READ ONLY` (`rls.ts`), and the REST API answers `403 insufficient_scope` (`enforceTokenScope`). That refusal's sentence now names both ways back to full access: reconnect, or create a new token.
+- **Never full in place of read.** Three guards keep a read-only request from ever minting full access:
+  - `createToken` refuses `read` before 075 exists.
+  - The route answers `503` and mints nothing until 085 is applied, and logs `migration 085_read_only_tokens is not applied` once per instance.
+  - The web app revokes, without showing the secret, any token an older API mints full after it asked for read.
+
+  A full token is inserted exactly as before, without naming `scope`, so it never depends on 085.
+
+**Why:**
+- **Strictly a reduction in risk.** It lets someone hand a client read access without handing it write access. Until now the only read-only path was OAuth, and OAuth is not available to header-only clients such as scripts, headless Claude Code, or claude.ai's *Request headers* beta.
+- **The grant gives nobody anything new.** Inserting `'full'` is what an insert without the column already did; `'read'` is less; 075's CHECK refuses any third value. 027's own-row INSERT policy and 064's mint-boundary trigger still apply. `expires_at`, `oauth_client_id`, `oauth_redirect_uri` and `decke_improvement_read` stay ungranted.
+- **It unblocks Option A.** A published demo token must be `read`, and this lets one be made through the product rather than by hand-written SQL against production.
+- **Why a column grant.** It is the smallest change that works. A SECURITY DEFINER mint function would have moved the whole mint, including the MAX_ACTIVE_TOKENS cap and the improvement capability, out of the route that already serialises them.
+
+**Implications:**
+- **Deploy order.** Production needs 085 applied **before** this code merges. It changes no environment variable or infrastructure setting. Confirm it with `SELECT has_column_privilege('authenticated', 'public.api_token', 'scope', 'INSERT')`. If the code ships first, only read-only minting is refused (503); full tokens and every existing credential are unaffected.
+- **Scope is fixed at mint.** To change it, create a new token and revoke the old one.
+- **Hand-made tokens still never expire,** read-only included.
+- **Tests:**
+  - `apps/api/src/__tests__/tokens.test.ts` and `tokensRoute.test.ts` (pure): accepted, defaulted and refused scope; the pre-075 and pre-085 refusals; the list.
+  - `apps/api/src/__integration__/oauth.mjs`, run by `admin.mjs` cloud mode on real PostgreSQL. Before 085 the route refuses a read token. After it, a read token minted through `POST /tokens` resolves `read` and is refused every REST write. The test also pins `authenticated`'s exact INSERT/UPDATE column grants on `api_token`.
+  - `tests/browser/agentAccess.mts` (suite `agent-access`): the form and list at 1280 and 390px.
+- **Docs.** `apps/mcp/README.md` (the Tokens table), `DEPLOYMENT.md` (the token steps and the 085 note), `SECURITY.md`, `apps/mcp/SPEC.md` §3b and `API.md` describe the new behaviour. The wiki was not touched in this change.
+- **Still open.** Options A and C and the rate-limit finding in the options file are unchanged.
+
+## 2026-10-13 — OAuth token limits keyed on the verified grant
+**Decided by:** @cheyras ("the OAuth rate limit to be fixed", 2026-10-12), design after three Astra review rounds, by Claude Opus 5.5. This is finding 1 of `2026-10-12-mcp-demo-and-read-only-access-options.md`, which is left as it was.
+
+**Decision:** `/token` is limited in two layers, and the budget that matters is keyed on the grant being presented, not on the sender. `/register` and discovery stay per source IP. Limits are in `OAUTH_LIMITS` (`apps/api/src/rateLimit.ts`), mounted in `apps/api/src/oauthServer.ts`.
+
+| Where | Limit, per instance |
+|---|---|
+| `/token`, layer 1: per source IP, first, before any body parser | 6,000 a minute (a ceiling) |
+| `/token`, layer 2: a live grant | 30 a minute per connection (or per authorization code) |
+| `/token`, layer 2: a secret that matches nothing | 120 a minute per source IP |
+| `/register` | 60 a minute per source IP |
+| both `.well-known` documents, one bucket | 1,200 a minute per source IP |
+
+Layer 1 bounds the database work one address can cause. It is not the budget a client normally meets: 6,000 is ten times the busiest minute of 12,000 connections refreshing hourly behind one IP. Layer 2 runs in the handler after the grant schema check and before either grant transaction. `peekGrantKey` (`packages/db/src/grants.ts`) does a read-only SELECT of the presented secret, with no lock and no write. A live refresh token gives `connection:<api_token id>` (a used refresh token still gives its key, so reuse detection in `refreshConnection` still runs). A live unused authorization code gives `code:<first 32 hex of its hash>`. Anything else gives null. `oauthGrantWait` then charges a live grant against its own budget, and a null against the source IP's invalid-grant bucket. A refusal happens before the transaction, so nothing is rotated or consumed and the client's retry with the same refresh token still works.
+
+Three details came from Astra's third round. The lookup keys only LIVE grants: a refresh token whose connection is revoked, expired or suspended gives null, because revoked connections' unused refresh tokens stay stored and could otherwise be presented by the thousand as distinct keys. A replay that will revoke the connection (a used refresh token, presented for its own client, outside the 60-second race grace) always passes, whatever the budget, because it is the reuse signal `refreshConnection` revokes on and a spent budget must not suppress that tripwire. Any other presentation of a used token (another client's id, or inside the grace) is refused without revoking anything, so it stays metered like any request (round four). And a full grant store admits a new key instead of refusing it: its keys can only be presented by their holders, so a full map must not lock out everyone else's valid grants.
+
+There is no global ceiling and no per-`client_id` budget. A refused request gets `429`, `Retry-After`, `Cache-Control: no-store` and an RFC 6749 §5.2 body: `{"error":"temporarily_unavailable","error_description":"Too many requests. Try again in N seconds."}`. Token lifetimes, grants and consent are as they were, and every other route keeps DeckPal's own error shape.
+
+**Why:**
+- **The bug.** Until 2026-10-12 all four routes shared 30 a minute per IP. Hosted MCP connectors (claude.ai, ChatGPT) do discovery, registration, the code exchange and every refresh from the provider's own egress IPs. An access token lasts an hour, so every connection refreshes about once an hour, and a few dozen users in the same minute used up the bucket for everyone behind that IP. The refusal was `{"error":{"code":"rate_limited"}}`, which no OAuth client can parse, so it read as a failed refresh and the user saw a disconnect.
+- **The bar.** Nothing may let one party lock out other clients more easily than the old per-IP limit did. Astra reviewed three designs, and each reproduced as a lockout:
+  1. **A global `/token` ceiling** (3,000 a minute per instance). It is one bucket that any sender can empty for everybody, even with requests a later limiter refuses.
+  2. **A per-`client_id` budget** (600 a minute). A `client_id` is public, so anyone can empty a named client's budget without holding a grant, and that client is then refused from every IP.
+  3. **A per-IP budget at hosted-connector size** (600 a minute). Any other sender behind the same egress IP can empty it: 600 unsupported-grant requests naming client A refused client B's first request from the same IP.
+- **The verified grant fixes all three.** A refresh token or code is a secret. Only its holder can present one that matches a live grant, so only the holder can spend that grant's 30 a minute. A guess matches nothing and is counted only against the sender's IP in a bucket that refuses requests that were going to fail as `invalid_grant` anyway, so a neighbour's garbage on the same IP cannot refuse a valid grant. 30 a minute per connection is far above the one refresh an hour a client makes.
+- **`temporarily_unavailable`.** RFC 6749 §5.2 lists no rate-limit code for the token endpoint. `temporarily_unavailable` is RFC 6749's own code for "temporary overloading or maintenance". It is defined for the authorization endpoint, but `/token` already answers its own 503 with it, so a client that handles one handles both. `slow_down` belongs to device-flow polling (RFC 8628), and `too_many_requests` is the MCP SDK's own non-standard code. It is not `invalid_grant` or `invalid_client`, the codes that tell a client to throw its tokens or registration away.
+
+**Implications:**
+- **Accepted limit.** One sender can still refuse others on its own egress IP by exceeding the 6,000 a minute ceiling there. A flood spread across many IPs can load the database, as it always could. There is deliberately no global ceiling, because a global ceiling hands a lockout lever to any one sender. Per instance, like every limiter in this codebase: each serverless instance counts for itself, and the figures are sized as if one instance served everything.
+- **One extra read.** Every `/token` request that passes layer 1 does one indexed SELECT before its transaction.
+- **Stores of their own.** Each bucket keeps its keys in its own bounded store (10,000 keys, refusing new keys rather than evicting live ones), so a flood at one endpoint cannot fill the map another needs.
+- **Still maintained middleware.** The per-IP limiters are `express-rate-limit` on the existing bounded store, the same choice `2026-09-13-use-maintained-express-limiters-before-request-rls-acquisition.md` made. No new environment variable.
+- **Verified locally.** `apps/api/src/__tests__/rateLimit.test.ts` pins it:
+  - A 3,000-request garbage flood from one IP naming client B leaves B answered by the handler on the same IP and on another IP.
+  - One IP is refused on request 6,001. `/register` and discovery limits hold at their numbers.
+  - Every limiter runs before the parsers.
+  - `oauthGrantWait` gives a connection 30 a minute without touching another connection behind the same IP, and an IP's 120 invalid grants never refuse a live grant from that IP.
+  - `peekGrantKey` only SELECTs, never locks or writes, keys a refresh token on its connection and hashes a code.
+  - The handler calls `peekGrantKey` then `oauthGrantWait` before any `withTx`.
+- **Not verified.** Whether claude.ai's and ChatGPT's clients retry a `temporarily_unavailable` 429 after `Retry-After` or show a disconnect. Their real egress-pool sizes. Nothing here contacted production.
+- **Docs:** SECURITY.md, DEPLOYMENT.md, ARCHITECTURE.md, API.md and apps/mcp/SPEC.md describe these limits.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-14_
