@@ -319,9 +319,21 @@ refuses rather than half-applying where an exact undo is impossible (the
 original change hit the zero floor, or something later asserted an absolute
 quantity), and it says why. The revert is itself logged, so it can be reverted.
 
-Deleting a list or a deck is reversible too: it moves to *Recently deleted* on
-the Lists and Decks pages, keeps its version history and battle logs, and is
-kept until you choose **Delete forever**.
+Deleting a list, a deck or a battle log is reversible too: it moves to
+*Recently deleted* (on the Lists and Decks pages, and under a deck's battle
+logs) and is kept until you choose **Delete forever**.
+
+**Since 2026-10-12** ([PR #349](https://github.com/cheyras/deckpal/pull/349)):
+
+- A deck's card list and every battle-log add, edit and delete are recorded with
+  their full before/after state, so `revert` puts an earlier list back as a new
+  version (even an edit that amended an unplayed version in place) and undoes
+  battle-log changes. `delete_battle_log` takes `restore` and `purge`;
+  `battle_logs` takes `deleted: true` to list the bin.
+- The other writes a retry would double (`add_battle_log`, a deck revert, a list
+  create or bulk add, a forced `revert`) carry a retry key too: the same request
+  within 30 minutes (up to an hour) returns the first result.
+- `deck_strategy` previews a rewrite by default over MCP; `dry_run: false` saves.
 
 ## Cart links
 
@@ -340,4 +352,4 @@ rather than guessed at.
 
 MCP `log_cards` retains `dry_run: true` by default; explicit `false` applies changes. Only DeckPal chat uses apply-intent `log_cards`, signed approval, and read-only `preview_card_changes`; clients must not assume the chat schema for MCP. No new MCP alias is defined.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-12_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-17_
