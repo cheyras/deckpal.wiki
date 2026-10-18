@@ -26283,4 +26283,66 @@ Separately, Haiku showed batch ids to the player. A result that hands an id over
 - Phase 7 (Deck-E) should route game reviews to a gatherer plus a writer rather than to Sonnet alone.
 - Spend per full eval run is about $1.60. Results live in `evals/analysis/runs/` (gitignored) and are summarised in `RESULTS.md`.
 
+## 2026-10-17 — The battle digest lists the effects in play that change the rules
+**Decided by:** Chey (via Claude)
+
+**Decision:** The simulator's replay insights gain `ruleEffects` (`packages/sim/src/replay/ruleEffects.ts`), and `battle_digest` prints them as "effects in play that change the rules".
+
+**1. What qualifies.** Every Stadium played, every Ability of a Pokémon that came into play, and every Tool attached, whose text changes any of the following:
+- Weakness or Resistance;
+- what attacks cost;
+- whether Tools work;
+- how much damage is done;
+- whether damage or effects land;
+- Retreat Costs;
+- HP.
+
+The kind is read from the OPERATIVE wording of the card's text (`ruleKinds`), never from a list of card names. "The Weakness of … is now" counts; a text that only mentions Weakness (Adversity Policy) does not. "(before applying Weakness and Resistance)" orders a damage change, so it does not count as a Weakness change. A Retreat Cost change is not an attack-cost change. A card nobody has thought about yet is caught by what it does.
+
+**2. The evidence for each effect, from the log.** Evidence is claimed only by an effect that was its OWNER's and IN PLAY at that point in the event order (Astra, #351):
+- a Stadium from each time it is played until another replaces it;
+- an Ability while a Pokémon of that name is in play (played, evolved into, or searched onto the Bench; until Knocked Out or evolved);
+- a Tool while it is on a Pokémon in play.
+
+When two effects could equally explain one fact, neither claims it.
+- **Weakness:** Weakness that Live applied to a target that does not print it is credited to the attacker's effects in play.
+- **Damage:** breakdown lines that name the effect, two copies shown as "30 ×2".
+- **Tera:** the Tera Pokémon in play while a rule naming Tera Pokémon was up.
+- **Tools:** Tools on the board while Tools were switched off.
+- **Prevention:** effects that "did not affect" a Pokémon with a prevention Ability, credited to the side whose turn it was not (both players can have a Shuppet). Also, attacks into a damage-preventing Pokémon that did no damage.
+
+**3. How the digest shows them.** Effects with evidence get a line each, with the turn they came into play (and the turn a Stadium was replaced). The rest share one line: in play, but nothing visible in the log.
+
+**Why:** In the analysis eval (`evals/analysis/RESULTS.md`), P2 (every surprise has a mechanism) scored low in every configuration, Sonnet included. The digest printed "Weakness to Psychic: 160" on a Dragapult ex that prints no Weakness. It never said Nighttime Mine was raising Phantom Dive's cost, or that Jamming Tower had switched off an Air Balloon. The owner asked for a system, not a rule per card: this is one rule for the class.
+
+**Implications:**
+- It is measured AFTER deploy: a preview deployment cannot run the tools (the MCP function's internal API calls meet deployment protection), so the eval runs against production once merged, and the change is reverted if P2 does not rise on the held-out games as well as the owner's. The section is additive output, so a revert loses nothing.
+- The eval sends `VERCEL_PROTECTION_BYPASS` (never printed) as the bypass header when set, for previews that can serve tools.
+- The replay is computed per request from the stored raw log (`routes/decks.ts`), so every existing log gets the section at once. The renderer still accepts a payload without `ruleEffects` (an API deployed before the tools), and prints it as before.
+
+## 2026-10-17 — The rule-effects digest is kept provisionally
+**Decided by:** Chey (via Claude)
+
+**Decision:** The rule-effects section of `battle_digest` (#351) stays live for now. It is re-measured with a second run of configs A and B before Phase 7 builds Deck-E's review path on the digest. If the repeat does not show held-out P2 above its baseline in at least one config, with the overall score back inside the baseline range, it is reverted. Revert means taking the `ruleEffects` render out of `battleReplay.ts`; the sim's data can stay.
+
+**Why:** The #351 decision promised a revert unless P2 rose on the held-out games as well as the owner's. One post-deploy run (`evals/analysis/RESULTS.md`) meets that rule only in part.
+
+For keeping it:
+- Two covered points rose in both configs: `jamming-tower` (held-out hns-36) and `fairy-zone-340`.
+- `crustle-mechanism` rose in A; B was already at full marks.
+- B's held-out P2 rose from 50 / 50 to 60.
+- A's owner P2 rose from 56 / 50 to 72.
+
+Against it:
+- A's held-out P2 (40) did not rise above its baseline average (40).
+- The Nighttime Mine point the change also covers (`mine-tera`) did not improve: A went 0.5 / 1 → 0.5, and B stayed at 1.
+- B's overall score (72) fell below both baseline runs (78, 76), mostly on P3 and P4, which the change does not address.
+- Points outside its scope fell in some configs: `codebreaking-seek`, and B's `dark-weakness`.
+
+One run cannot separate a side effect of the longer digest from run-to-run variation. Most covered points moved the way a class fix should, one of them on a held-out game, so the change is kept while that question is settled, not declared a success.
+
+**Implications:**
+- The repeat run costs about $1. It needs the owner's go-ahead, because Phase 5's ~$5 approval is spent: $4.80 so far.
+- A digest change is not counted as proven by one run again. Two runs after the change are the bar, matching the two baseline runs.
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-17_
