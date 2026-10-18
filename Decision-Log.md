@@ -26249,7 +26249,7 @@ Separately, Haiku showed batch ids to the player. A result that hands an id over
 ## 2026-10-17 — Analysis eval baseline: Haiku gathers and Sonnet writes; the gaps are in the digest
 **Decided by:** Chey (via Claude)
 
-**Decision:** The first results of the analysis eval (Phase 5) are recorded in `evals/analysis/RESULTS.md`. They set the direction for the next change. Two full runs (9 cases × 3 configs, QA account, $3.85 in all) agree within 6 points on the summary rows (overall, must items, owner and held-out games). The per-principle rows rest on few rubric points and move more; P1 is a single point.
+**Decision:** The first results of the analysis eval (Phase 5) are recorded in `evals/analysis/RESULTS.md`. They set the direction for the next change. Two full runs (9 cases × 3 configs, QA account, $3.83 in all) agree within 6 points on the summary rows (overall, must items, owner and held-out games). The per-principle rows rest on few rubric points and move more; P1 is a single point.
 
 **1. For game reviews, a Haiku 5.5 gatherer feeding one Sonnet 5.5 writer is the shape to use.**
 
@@ -26345,4 +26345,51 @@ One run cannot separate a side effect of the longer digest from run-to-run varia
 - The repeat run costs about $1. It needs the owner's go-ahead, because Phase 5's ~$5 approval is spent: $4.80 so far.
 - A digest change is not counted as proven by one run again. Two runs after the change are the bar, matching the two baseline runs.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-17_
+**Update 2026-10-18: the repeat run, and the owner's call.**
+- **The repeat (A and B, all 9 cases, $1.07 including one resumed case) agreed with the first:**
+  - A overall 66 / 67 against 61 / 59;
+  - B held-out P2 60 / 60 against 50 / 50;
+  - B overall 72 / 73 against 78 / 76.
+- **The condition for keeping the section was not met:** B's overall score did not return to its baseline range. Under the rule above, that meant revert.
+- **The owner overrode the revert to try a fix for B.**
+- **What fell:** B's loss is in its held-out P4. `boss-targets` fell from partial to missed in both runs. In that case's digest (hns-36) the content was otherwise the same, with the same attacks, board and card lines. Other digests did shrink under the size cap; owner-99's dropped from 15 to 19 omitted card descriptions.
+- **The fix:**
+  - the section moves after the board, under a neutral header ("effects in play that changed the rules");
+  - only effects with evidence are listed, the rest counted.
+
+  Placed first, under "a surprising number usually comes from one of these", it likely pulled the writer's reasoning towards mechanisms.
+- **Next:** this placement is measured with two B runs after deploy. If B's overall is still below its baseline range, the section is reverted.
+
+**Outcome 2026-10-18 (#354 measured):**
+- **B after the placement fix, two complete runs (9 of 9 cases judged):** overall 78 / 77, back inside the 78 / 76 baseline range. Held-out P2 70 / 70, above the 50 / 50 baseline.
+- **The keep condition is met, and the section is kept.**
+- **What it does not prove:** #354 changed placement, header wording and filtering together, so the runs show the recovery, not which change caused it.
+- **Precaution for future digest sections:** a new section goes after the game's own facts, under a neutral header, and is measured on the writer config (B).
+- **Spend:** $7.20 recorded across all eval runs.
+
+## 2026-10-18 — Attacks whose text carries into the next turn are shown as windows in the digest
+**Decided by:** Chey (via Claude)
+
+**Decision:** The rule-effects list (`packages/sim/src/replay/ruleEffects.ts`) gains a fourth source, Attack, and a kind, `next_turn`.
+
+**Which attacks count.** An attack whose text says "During your opponent's next turn" or "During your next turn" (Shellnado Spin, Shadow Bind, Mega Brave) opens a window. The window runs from the attack to the end of the turn the text names. It is read from the wording, never from the attack's name.
+
+**Evidence for an opponent's-next-turn window.** What the opponent attacked during it:
+- into the Pokémon that set it up: "T3: Fezandipiti ex attacked it with Cruel Arrow";
+- or around it: "T7: PlayerA attacked Latias ex, not Mega Slowbro ex".
+
+**Evidence for an own-next-turn restriction.** None; it is listed as in play and counted.
+
+**Left out.** Copied attacks (Seek Inspiration, Night Joker), because the log does not always say whose text was copied.
+
+**Rendering.** The window shows in the same "effects in play that changed the rules" section, after the board, as "(Attack Shellnado Spin)".
+
+**Why:**
+- After the rule-effects digest (#351, #354), the mechanisms points that no config caught were in attack text. In owner-94 `shellnado-dodge` scored 0 in every run: the player used Boss's Orders onto Latias ex rather than attack into a Mega Slowbro ex that would hit back for 12 counters.
+- The digest printed Shellnado Spin's damage and nothing about the turn after. One rule for the class covers every attack that reaches into the next turn.
+
+**Implications:**
+- Measured like #354: two config-B runs after deploy, against the post-#354 runs. It stays only if B's overall score stays inside its baseline range.
+- The eval spend for that is the owner's call. About $7.20 has been spent so far.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-18_
