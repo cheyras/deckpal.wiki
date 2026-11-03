@@ -26489,4 +26489,31 @@ Left as they are, because they break no rule: the CPU choosing to go first (a le
 - Time-called games now count as wins and losses in `simulate_battles` (reason `'time'`). Only the rare level stalemate stays a `'turn limit'` time-out.
 - `rules_lookup`'s winning, self-KO and durations entries now say "tie, decided by a tiebreaker game with 6 Prize cards", and describe Checkup timing and time being called.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-10-26_
+## 2026-10-26 — Knowledge notes are reviewed in Administration and in Dev tools
+**Decided by:** Chey (via Claude)
+
+**Decision:** The review screen for knowledge notes (Phase 6, part two) is one component (`routes/admin/Knowledge.tsx`), mounted in two places:
+- **Administration:** the "Knowledge notes" tab at `/admin/knowledge`, for admins.
+- **Dev tools:** the "Knowledge notes" entry at `/dev/knowledge`, for anyone else holding `knowledge.review`.
+
+Both routes require `knowledge.review` and nothing else. The screen does not use `useAdminQuery`, which requires `admin.access`.
+
+On the screen, a reviewer:
+- sees what is waiting, approved or rejected;
+- reads each note's cards, statement, quote, full source link and automatic-check flags;
+- approves (a reason is optional);
+- or rejects (a reason is required).
+
+Each decision is final and audited (#358).
+
+**Why:**
+- The owner asked for an administration surface that "users/admins of a certain reasonable tier" can reach. #358 lets a contributor role (tier 30) be given `knowledge.review`.
+- `/admin` requires `admin.access`, which a contributor can never hold (the tier ceiling). A tab only under Administration would make that grant useless.
+- Contributors already reach Dev tools.
+
+**Implications:**
+- The source link opens in a new tab with `noopener noreferrer nofollow` and is printed in full, so the reviewer sees where it goes first. All proposer text renders as text.
+- The browser suite covers the screen at 1280 px: text stays text, flags show, a rejection without a reason is not sent, and decided notes move to their tab.
+- The chunk is precached like the other Administration screens. Only dev-only routes are excluded from the precache.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-03_
