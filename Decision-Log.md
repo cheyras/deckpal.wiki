@@ -27027,6 +27027,31 @@ The changes that made the step change call no AI: index freshness (#388) and the
 - **Retesting:** changing the prompt, the model or the parser changes the scanner. Re-run the benchmark with `--ocr vlm:` first.
 - **The number strip is still small:** at 480×670 the model reads the name right about 95% of the time and the number 78–82%. Identical-art reprints, which only the number separates, are the largest remaining miss class. Higher capture resolution is the lever for them.
 
+## 2026-11-26 — A card the scanner already took is offered again with a tap, not re-captured by a flip rule
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** When the lock is a card the duplicate policy refuses (`regions.ts`, the per-track refractory, `rearm.ts`), the hint says **"Already scanned"**.
+- After `REPEAT_OFFER_MS` (1 s), the hint becomes a button: **"Tap to scan again"**. It runs a real manual capture, read and identified like any other.
+- There is no automatic "it was flipped" rule.
+- Every detect tick now goes into a numbers-only `tick-trace` record (`flags.ts recordTick`), posted every 10 s. Each row holds the tracks, the verdict, and the lock's look distance to the capture behind a refusal and to its own previous lock look. The scan-flags endpoint accepts that one record type without an image.
+
+**Why:** The owner's 2026-11-26 session raised two problems.
+- With two copies of one card in a stack, flipping to copy 2 never captured it.
+- Different cards often would not fire until he pointed away and back. The hint read "Got it — hold on…" the whole time, which looks like a scanner about to fire.
+
+**Why no automatic flip rule:** the owner asked for one, but nothing the scanner sees separates an identical copy put down in the same place from the same card still lying there. Look, hash and embedding are identical by construction. Every transition signal measured fires on ordinary handling of one card:
+- **A finer look** (grey grids 16–48 wide, high-passed, NCC) on the labelled refusals of owner sessions 1–3: same-card similarity spread over 0–0.96 from blur and misregistration, so it cannot say "different".
+- **A track jump** (centroid moving ≥ x card-lengths between observations), on 20 ground-truth videos: same-card jumps outnumber real swaps at every threshold (59 vs 25 at 0.2).
+- **The look leaving and coming back** after a capture, on 5 stack-flip videos: 2 fires, both on the same card, and 0 true ones. The footage has no identical copies, so the true side is unmeasured.
+- **The tracker keeps one track id across a real swap** on the fast stack-flip video (46OLXH5): the quad jumps about 30% after a coasting tick. So identity cannot come from the tracker either.
+
+A rule built on these would generate duplicates. Once second copies are a normal flow, a duplicate looks like a real second copy and commits a wrong quantity. A tap costs one touch per extra copy, never captures silently, and also rescues a different card the look could not tell apart: about a third of refused new cards sit within `REARM_NEW_MIN` of the capture behind them (owner-rearm.ts).
+
+**Implications:**
+- **Unchanged:** `REARM_NEW_MIN` stays 1.0 until the seven-video bench re-measures 0.9. Its own record prices 0.8 at ten more duplicates per hundred.
+- **The trace is the instrument for revisiting this.** Replaying the next field session's traces says whether any flip signature fires on real copies and not on one card handled. Until then, any automatic rule runs in shadow only.
+- **What "Already scanned" shows:** the card just captured, still in hand, shows it once its capture is done. The button holds back for a second so reaching for the next card does not flash an offer.
+
 ## 2026-11-26 — Quad labeler: agent suggestions you agree with or nudge, never labels
 **Decided by:** Chey (via Claude Opus 5.5)
 
@@ -27102,5 +27127,54 @@ Learned from the owner's labels and written into `RULEBOOK.md`:
   - The floor assumes the 960 px stream every recorded phone capture used. A lower-resolution camera reads less at the same fraction. The gate stays a fraction of the frame so the ask is the same on every device.
   - The real-camera answer is a field session: cards captured by hand at several distances, OCR on their full-resolution crops, against `cardSide`. That decides whether 0.60 moves.
 - **Video bench:** footage cannot come closer when told to. `farTracks` in a replay's summary counts the cards the gate held, the gate's cost on a video that a phone would mostly not pay.
+
+## 2026-11-26 — Scanner keeps names OCR mangles in reach: dropped or glued ex, raw badges, DLR, 25 vector neighbours
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Five changes to how a read reaches the catalogue. No confidence rule changes.
+- **Dropped suffix:** at the name-family rung, a read with no rule-box suffix keeps the suffixed cards of its name. "Oricorio" now also offers Oricorio ex (`narrowByNameFamily`, resolve.ts). A read that does carry `ex` is not widened, and the number rungs keep the strict best tier.
+- **Glued suffix:** an `ex`/`gx` read glued to the name ("Latiasex") reaches the name at tier 1 (`nameTier`).
+- **Raw badge text:** when the device cannot resolve the set badge but read a number and denominator beside it, it sends the badge as read (`badgeText` → `setCode`). The server's matcher scans one glyph wider and vetoes on the denominator.
+- **DLR:** Delta Reign (me06, /103) joins the printed set codes. This touches `codes.ts`, `printed-set-code.json` and migration 091 for `card_set.prints_set_code`.
+- **25 vector neighbours:** the device asks for 25 instead of 5 (`EMBED_K`), so the image orders the printings of the name it read. `fuse.ts` still reads only the top two, so no confidence moves.
+
+**Why:** The owner's 2026-11-26 session: "it will completely correctly read the name ... and still passes it to me to select ... a few times the correct set wasn't there", and once "it read the numbers correctly ... but didn't read the little tag".
+- **Oricorio ex:** read as "Oricorio". Tier 0 kept 17 plain Oricorio and dropped all three Oricorio ex, so the true card was never offered.
+- **Latias ex:** read as "Latiasex", which matched no Latias at all.
+- **Delta Reign:** yesterday's badges read `DLR044/103` and matched no row.
+- **Short badge reads:** a `PFL` badge read as `PL` (`PL018/094`) failed the device's exact-length window.
+
+Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11-26):
+- **Overall:** auto-ID 229 → 231 of 276. Confident-wrong 0 → 0. Picker top-5 81% → 82%.
+- **Today's captures:** 11 → 13 of 15. Latias ex and Oricorio ex now resolve, and both remaining misses have the truth in the picker.
+- **DLR cards (11-25):** now resolve by badge+number rather than number+denominator.
+- **Older datasets:** unchanged.
+
+**Implications:**
+- **Still unsolved:** Dragapult ex me02.5-160 and the stamped Water Energy mee-003 share their art with other printings, and their bottom strip was unreadable in the one captured frame. Only the printed set code and number decide them. That is the multi-frame strip re-read, which is next and must not feed the number rungs unguarded (see the plan review).
+- **Migration 091** has to be run on production (`pnpm --filter @deckpal/db migrate`). Until then the startup consistency check logs one DLR line. The badge lookup itself reads the JSON and works without it.
+- **CROSSWALK.md** lives in the untracked plan folder, so DLR is recorded here and in the JSON, not there.
+
+## 2026-11-26 — The scanning bin lists newest first; review counts copies up and never shows a confirmed card again
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:**
+- **Scanning bin:** Step 1's card list (under the camera) is **newest first**, with no sort control. It keeps the top in view when a scan lands, unless the reader has scrolled away. The rows already there slide down to make room (FLIP against layout positions).
+  - The Verify screen keeps the 2026-09-07 default ("first scanned on top") and its sort control.
+- **Swipe review stack:** the stack is one list keyed by entry. A confirmed card flies off on its own layer and is removed without its animation ever being cancelled. The card behind, as the same DOM node, grows into the front.
+  - "Wrong" opens the correction picker in place.
+  - A drag can take the card mid-animation.
+- **Running owned count:** "You'll have" counts the earlier copies of the same printing in this scan (`feed.ts runningOwned`). Three copies read 0→1, 1→2 and 2→3, each labelled "copy n of 3".
+
+**Why:** The owner's 2026-11-26 session reported three problems:
+- **The swipe:** "I swipe the card away, and then the same card comes back in from that right edge as the next card ... very disorienting ... it almost made me unconfident in what I was seeing". `flingOut` cancelled its fill-forwards animation on finish, so the node snapped back to the drag's release pose for at least a frame before React swapped the next entry in at centre.
+- **The counts:** "3 Oricorios ... all of them said 0 to 1 ... it wasn't clear did that last one count at all". Every row quoted the same pre-session snapshot, even though commit folds them all into +3.
+- **The bin:** "it doesn't really keep up with the most current one. I think the most current one should just probably be at the top and push the others down". The bin is two or three rows tall, sorted oldest first, and never scrolled, so each new scan landed out of sight.
+  - **Jumps:** its FLIP diffed screen rects saved after the animations started, so a scroll or a slide still in flight made rows leap.
+
+**Implications:**
+- **Recorded check:** `tests/browser/scanReviewMotion.mts` mounts the real components over fixture rows, records a video, and samples every animation frame of a button confirm and a drag confirm. The run fails if the confirmed card ever moves back or lingers, if the bin is not newest first, or if the copies do not count up.
+- **A desktop bug the recording found:** a mouse drag on the card image started the browser's native image drag and cancelled the pointer after one move. The card wrapper now prevents `dragstart`.
+- **Not done here:** the camera's courier/stack hand-off and row height changes when a printing list loads. The owner should judge those on a phone first.
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-26_
