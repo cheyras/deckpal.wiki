@@ -26905,4 +26905,108 @@ limit to 30 minutes because it spends build minutes on waiting; the image remove
 - Supersedes the browser-cache half of 2026-09-26's "Browser CI job: cache Playwright browsers"; its
   concurrent build+check half is unchanged.
 
+## 2026-11-25 — Scanner auto-capture waits for a sharp frame
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** An automatic capture now fires only on a sharp frame of the locked card.
+- **The measure:** the engine reports `EngineState.sharpness`, the Laplacian variance of the luma in the middle of the locked quad on the working image (`engine/sharpness.ts`).
+- **The rule** (`ui/focusGate.ts`), checked on every lock tick through `decideAutoCapture`:
+  - A tick fires when it scores at least 300 and at least 0.7 of the track's sharpest tick in the last 2 s.
+  - Once the track has been locked 1.2 s, a tick within 0.85 of that best fires anyway. A low-texture card, such as a basic energy or a card behind a hazy toploader, is still taken, on its best frame.
+- **What the reader sees:** while the gate holds, the hint reads "Hold still — focusing…".
+- **What is not gated:** manual captures. A tick with no measurement never holds.
+- **Telemetry:** lock and capture events now record `sharpness` and `focusWait`, so the floor can be re-measured from the field.
+
+**Why:** In the owner's 2026-11-25 session on deckpal.app, 5 of 17 auto-captures were blurred, and none of the five identified. The old policy asked only that the lock was steady, and steady is not sharp: the camera hunts focus after a card arrives, and a hand still drifts.
+- **Measured in this space** (canonical 416 frame, quad shrunk 20%): the five blurred captures scored 101–259 and the twelve sharp ones 375–1403. Every blurred one waits under the gate and every sharp one fires at once.
+- **Jitter does not separate them.** A blurred Azurill had 5.9 px of jitter, which points to focus blur rather than motion.
+- **One case shows the gain directly.** A Hypno captured blurred at 155 was captured sharp at 508 by the same track 0.85 s later.
+- **Why not one fixed threshold on the captured crop:** on earlier live captures a fixed threshold would have refused 10 crops, 6 of which identified fine. Sharpness depends on the card and the sleeve, so the gate is relative to the card's own best frame, with a timeout.
+
+**Implications:**
+- **Speed:** a sharp card fires on the same tick as before. A blurred or still-focusing card waits for focus, up to 1.2 s.
+- **Calibration:** the floor comes from one session, and drawImage's downscale may score frames somewhat differently from the offline measure. The recorded `sharpness` is how the next session re-measures it.
+- **Not fixed here:** a card held so close that it extends past the detector's square still locks onto its inner frame (1 of 17 that session).
+
+## 2026-11-25 — Scanner: new sets are indexed by the catalog refresh, and an image answer is held while its namesakes are unindexed
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The weekly catalog refresh now gives every new card the scanner's two image indexes. A guard also stops the ladder from naming a card with confidence from the image while a same-named card sits in a set the index has never seen.
+- **`scan:topup`** (`apps/api/src/scan/topup.ts`):
+  - It lists every card missing a current dHash or a current-stamp vector and downloads that card's art (the public card-art bucket first, then TCGdex).
+  - The two existing indexers then run with `--set` and fill only what is missing.
+  - `--check` turns the job red if any card that has art still has no row.
+- **The model in CI:** the vector rows come from the shipped int8 query model, fetched by `scripts/fetch-embed-model.mjs --public` from the same object the build uses. Its sha256 is checked.
+  - `tools/embed-catalog/embed.mts --query-model-topup` accepts that file only for missing rows, never with `--force`.
+  - An fp32 `--force` run later replaces those rows.
+- **`holdForTheUnindexed`** (`resolve.ts`):
+  - It applies to an answer resolved by `vector` or `corroborated` whose lead card has a namesake in a set with no vector at the current stamp.
+  - That answer stays matched with the same list, but is no longer confident.
+  - The port answers with `unindexedNamesakes`. A card with no art in an otherwise indexed set does not count.
+
+**Why:** On 2026-11-25 the owner tested the scanner on production with Delta Reign (me06, released 2026-11-06).
+- **Production result:** 17 captures gave 6 confident and right, 1 confident and wrong, and 10 needs-you.
+- **The cause:** me06 had no dHash and no vector, because both indexers had only ever been run by hand.
+  - Every answer came from OCR reading the printed number.
+  - The wrong one was a me06 Masquerain. Its read name agreed with the nearest Masquerain the index held (sv03-007), and the ladder called that agreement `corroborated`.
+- **Offline replay of the same 17 crops** (scan-bench, labels by eye):
+
+| Condition | Confident and right | Confident and wrong |
+|---|---|---|
+| Index as production had it, old ladder | 4 | 1 (the Masquerain) |
+| Same stale index, with the guard | 4 | 0 |
+| me06 indexed | 16 | 0 |
+
+  The one capture still unnamed with me06 indexed is a motion-blurred crop with its top cut off.
+- **Full benchmark** (261 real cards, fresh index): 218 confident and right, 0 wrong, 0 false on 11 negatives, the same with and without the guard.
+- **int8 rows vs fp32 rows** for me06's 141 cards: cosine 0.984–0.995 (mean 0.990). All 17 field crops rank the same top-1 against either, and similarity moves by at most 0.021.
+- **Also built and dropped:** a second hold, where a legible printed key overrules the picture.
+  - Holding on any read number or denominator cost 12 correct answers to partial reads such as `03/1`.
+  - Limited to real catalog keys, it changed no outcome, because a resolved key already beats the picture.
+
+**Implications:**
+- **Freshness:** a set imported on Sunday is visible to the image matcher in the same run. A card that has art but no row fails the job instead of passing quietly.
+- **No new secrets:** the job uses the deployment's public config, the public card-art bucket, and the database secrets the refresh already holds.
+- **Reach of the guard:** it covers only same-named cards. An unindexed card whose nearest picture is a different Pokémon is not caught, and `--check` is the defence there.
+- **Still open:** the rest of today's misses were capture quality (5 of 17 blurred, 2 cut off), which these changes do not address.
+
+## 2026-11-25 — Scanner reads printed fields with a vision model on the server
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Every scanner capture's printed fields (name, collector number, set size, set code) are now read on the server by a vision model. The resolve ladder takes those reads over device OCR, under a stricter rule for keys the model read.
+- **The route:** `POST /api/scan/read` (`apps/api/src/scan/readCard.ts`).
+  - It sends Claude Sonnet 5.5 the capture's crop through the AI Gateway, with the prompt the benchmark measured, byte for byte.
+  - It returns the ladder's `fields`.
+  - `SCAN_READ_MODEL` picks the model, and `off` turns the route into a 404. It is metered at 60 reads a minute per user.
+- **The client** (`scan/ui/serverRead.ts`) asks at the shutter, beside the image vector.
+  - It never throws, gives up after 7.5 s, and latches a 404 for the session.
+  - The server's read wins over the device's. The device read (owner-only) is the fallback.
+  - The resolve body carries `readSource: 'vlm'`.
+- **The ladder** (`resolve.ts` `holdTheModelsKeys`, applied when `readSource` is `'vlm'`):
+  - An answer a model-read key decided stops being confident when the read name does not agree with it, or when the image vector is decisive for another card that does not share its picture.
+  - Answers the picture decided (`vector`, `corroborated`) are not held for a misread number.
+- **The benchmark** has `--ocr vlm:<replies>`, which parses with the shipped `parseCardRead`.
+
+**Why:** The owner asked for the last round of scanner work to be the one that makes most cards confidently right, noting that models are better now.
+- **The gap:** the printed key separates printings, and only the owner's phone ever read it, through a 15.6 MB on-device OCR lane that reads a 480×670 number strip poorly.
+- **Benchmark:** the scan benchmark (261 real cards, fresh indexes, the real ladder):
+
+| Printed fields from | Confident and right | Confident and wrong |
+|---|---|---|
+| Device OCR | 218 (83.5%) | 0 |
+| Gemini 3.6 Flash read (with the hold) | 225 (86.2%) | 4 |
+| Claude Sonnet 5.5 read (with the hold) | 237 (90.8%) | 1 |
+| Sonnet, full-resolution crops only | 94 of 101 | 1 |
+
+- **The owner's 2026-11-25 session** (17 me06 captures): 16 confident and right, 0 wrong. With the index stale, as production had it, the vision read still names 8 of 17 with 0 wrong, against 4 for device OCR.
+- **Why the hold exists:** a model reads a damaged strip into a plausible key where OCR leaves it out.
+  - Without the hold, Sonnet's reads gave 4 confident-wrong answers, among them `PAR` for an sv10 Arcanine and `022/198` for Dolliv `022/182`.
+  - The first version also held on a misread number. It cost 52 right answers, all name-plus-picture answers on blurred crops, so it was narrowed to key-decided answers.
+- **Haiku 5.5:** about 40× cheaper, but its reads gave 13 confident-wrong answers before the hold, and the zoomed number strip did not help any model.
+
+**Implications:**
+- **Cost and latency:** about $0.003 and 1.5–2.5 s a read. It runs in parallel with the vector (2–5 s), so a capture waits no longer.
+- **Retesting:** changing the prompt, the model or the parser changes the scanner. Re-run the benchmark with `--ocr vlm:` first.
+- **The number strip is still small:** at 480×670 the model reads the name right about 95% of the time and the number 78–82%. Identical-art reprints, which only the number separates, are the largest remaining miss class. Higher capture resolution is the lever for them.
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-25_
