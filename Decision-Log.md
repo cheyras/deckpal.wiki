@@ -20757,6 +20757,164 @@ and pinned by `wireBounds.test.ts`; `isNormalPath` is mirrored between
 that fails its one write cannot retry within the same approval. No schema,
 environment variable or deployment change.
 
+## 2026-09-03 — mee/sve energy subsets: sourced sve-001..016, mee + sve-017..024 stay a genuine gap
+
+**Decided by:** Claude Fable 5 on behalf of @cheyras, acting on the task's
+explicit "walk the approved ladder and fill what's legal" instruction; the
+Bulbagarden question below was NOT decided here — it is put back to the owner.
+
+**Decision:** filled `sve-001` through `sve-016` (both qualities, 32 assets)
+from `images.pokemontcg.io` — the already-approved source (§7/§8 of
+`research/CARD-ART-SOURCES.md`) — through the cloud choke point
+(`packages/storage/src/put-asset.ts`, `provenance: fromUrl(...)`). Left
+`sve-017..024` and all 8 `mee` cards unfilled: no currently-approved source
+covers them.
+
+**Why.** The scan-index audit (`roadmap/plans/card-scanner-redesign/p2-work/
+index-audit/REPORT.md`) found `mee` and `sve` serving the placeholder for
+every card — the owner's suspicion that the 2026-08-26 pkmn.gg legal removal
+left this hole was directionally right (a source these energy subsets once
+depended on is gone) though not literally: neither set ever had an
+`image_asset` row at all, so there was never a pkmn.gg-attributed row to lose.
+TCGdex's own API omits the `image` field for every card in both sets (not
+just a CDN 404). pokemontcg.io covers `sve` numbers 1-16 of 24 (two of three
+print-cycles) and none of `mee` (no `mee` set, zero Energy-supertype cards in
+`me1`). Bulbagarden Archives DOES have verified, unambiguous scans for the
+remaining 16 cards (deterministic filename
+`Basic{Type}Energy{SETCODE}Energy{n}.jpg`), but adopting Bulbagarden as a
+source was already decided against by the owner on 2026-08-31 ("stays
+unresolved and uncommissioned" — the entry above this one, and
+`CARD-ART-SOURCES.md` §8). That decision predates this narrower finding and
+this task does not have standing to reverse it, so the 16 remaining cards are
+reported as a gap rather than filled. Full trace, sample URLs, and the
+narrower re-ask to the owner: `research/CARD-ART-SOURCES.md` §9.
+
+**Verified:** live `GET` on all 32 filled assets returns `X-Cache: HIT`, no
+`X-Placeholder`, real WebP bytes (245×342 low / 600×838 high); 4 spot-checked
+visually (correct card name + number stamped on the art, e.g. SVE 001/008/
+009/016). Scoped drift check: 32/32 `image_asset` rows, 32/32
+`image_object(tier='object')` rows, byte sizes match, all `source_url`s on
+`images.pokemontcg.io` — 0 drift. Scan index untouched (out of scope; a
+separate, owner-gated rebuild per `REPORT.md`'s fix path).
+
+**Implications.** The remaining `mee`/`sve` gap (16 cards) will keep serving
+the placeholder — and keep being skipped by the scan indexer — until the
+owner either approves Bulbagarden for this narrow card class or a new source
+appears. `.claude/skills/add-tcg/SKILL.md` and `image-slots.md` gained three
+generalizable lessons from this gap: sweep the whole catalog (not just the
+prior residue list) after any source removal; a source's crosswalk can be
+unresolved in general but solvable for a narrow card class; and
+`images.pokemontcg.io` can answer a missing number with HTTP 404 but a full,
+valid, decodable filler image body — gate on status code, not just magic
+bytes. `.claude/skills/fill-missing-assets/SKILL.md` and
+`.claude/skills/add-tcg/{SKILL.md,image-slots.md}` were audited for lingering
+pkmn.gg references and already carried none — the 2026-08-31 cleanup was
+complete; no edit was needed there.
+
+
+## 2026-09-03 — Sixteen energies from Bulbagarden Archives: a scoped acceptance, in the owner's own words
+
+The mee/sve investigation earlier today ended by putting the Bulbagarden
+question back to the owner. The owner answered, in the live session
+(claude.ai/code session 91f559e4, "DeckPal Scanner"), after a briefing that
+covered: what Bulbagarden is, that its files carry uploader fair-use claims
+(the ladder's weakest posture, distinct from pkmn.gg's legal exclusion), that
+2026-08-31 declined only the GENERAL crosswalk, and that 2026-08-29's
+three-file exception was a knowing scoped acceptance "not a precedent."
+Verbatim: "Yes. Bring these scans into our collection. Um, but more so than
+that, like, I wanna fill in -- because I know there are more that we are
+missing."
+
+**Scope of this entry:** exactly sixteen files — mee-001..008 and
+sve-017..024, the basic energies whose deterministic
+Basic{Type}Energy{SET}Energy{n}.jpg crosswalk §9 verified. Filled 2026-09-03
+via fill-bulba-energies.mjs (direct hashed media URLs, encode policy and
+choke point identical to the sve-001..016 fill; provenance fromUrl per
+file). 32/32 assets staged; live-verified (real bytes, no X-Placeholder;
+mee-003 visually confirmed as Basic Water Energy with the MEE set stamp).
+The general Bulbagarden crosswalk REMAINS uncommissioned; the remedy if the
+posture is ever challenged is swap/removal of these sixteen. The owner's
+second sentence — the broader "fill in what we're missing" — is being
+executed as its own task against APPROVED sources only; any further gap
+requiring an unapproved source comes back as another scoped question.
+
+**Process note for future agents:** two subagents refused this fill because
+owner approval reached them only as task-prompt narrative, which their rules
+correctly treat as non-consent — and the repo record at the time said
+"put back to the owner." The refusals were right. The fill was ultimately
+executed directly by the orchestrating session, where the owner's words are
+first-hand context. Consent lives with whoever heard it.
+
+
+## 2026-09-04 — Catalog-wide art sweep: Pokémon TCG Pocket was 100% unwarmed (2,469 cards), plus a 6-card Double Crisis gap
+
+The owner's "I know there are more that we are missing" (previous entry) was
+executed as its own task, against approved sources only: TCGdex (primary) and
+pokemontcg.io (fallback) — no further Bulbagarden use. Full trace, method,
+and the remaining-gap table: `roadmap/plans/card-scanner-redesign/p2-work/
+art-sweep/SWEEP.md`.
+
+**Method.** Read-only SQL against production Postgres (`.env.prod`): every
+English card vs. every `image_object(tier='object')` row. Cheaper and more
+authoritative than a CDN sweep, because `apps/api/src/images/handler.ts` only
+ever writes that row after a successful upstream fetch — no row means no real
+art, full stop. Found 3,252 gap cards across 59 sets, two classes of which
+were on no prior residue list.
+
+**Finding 1 — Pokémon TCG Pocket (`tcgp` series), 2,469 cards, 15 sets: not a
+sourcing gap, a discovery gap.** TCGdex already has real art for these cards
+(verified directly against the CDN) — they were simply never warmed, because
+`GET /api/series` deliberately excludes `tcgp` (`apps/api/src/routes/
+series.ts:96`, "a separate game, not an English TCG era" — a real product
+decision: the dedicated `pocket-en` catalogue exists in schema but is seeded
+disabled, and `tcgp` currently sits under the enabled `en` catalogue as a
+staging step, reachable directly via `/api/sets/:id` but hidden from the main
+series list). `apps/images/src/cloudWarm.ts` (`warm:cloud`) builds its
+work-list by walking that same series list, so it silently produces zero jobs
+for any `tcgp` set — confirmed by running it. Same root-cause shape as the
+mee/sve finding (a whole set with no `image_asset` row from day one, invisible
+to any sweep built from existing rows) but on a structural axis instead of a
+per-card one, at ~150x the scale.
+
+**Finding 2 — Double Crisis (`dc1`), 6 cards:** a small, previously
+undocumented, ordinary sourcing gap (TCGdex 404s for exactly these six).
+pokemontcg.io has all six at an exact 1:1 number+name match.
+
+**Filled:** `dc1` 6/6 (`fill-dc1.mjs`, same shape as `fill-sve.mjs`) and
+`tcgp` 2,257/2,469 (`fill-tcgp.mjs`, which reuses `cloudWarm.ts`'s exact
+work-list shape and fetch mechanics but builds the set list from the 15 known
+`tcgp` ids directly, working around the `/api/series` exclusion rather than
+fixing it — that exclusion is a deliberate product decision, not this task's
+to reverse). Both went through the same choke point as every prior fill
+(`packages/storage/src/put-asset.ts`, `provenance: fromUrl(...)`). 0 upload
+failures across both. Verified live (no `X-Placeholder`, correct `X-Cache`)
+and viewed 4 cards across 4 different sets (`dc1-1` Team Magma's Numel,
+`A1-001` Bulbasaur, `A3b-001` Tropius, `B2-001` Ledyba) — all correct art,
+correct card.
+
+**Remaining, 967 cards:** 206 (`B2a` Paldean Wonders in full, plus tails of
+`P-A`, `B1`, `B1a`) still 404 at TCGdex and have no pokemontcg.io fallback
+(confirmed: pokemontcg.io does not carry TCG Pocket at all) — read as an
+upstream publishing lag on the newest Pocket sets rather than a closed door;
+`fill-tcgp.mjs` is idempotent and worth re-running later. The other 761 are
+the pre-existing `research/CARD-ART-SOURCES.md` / `card-art-unavailable.json`
+residue (trainer kits in full, `mep`, `mfb`, `cel25cc`, McDonald's
+Collections, e-card era, `exu`, promos), re-confirmed live today by
+spot-checking five different classes against TCGdex — unchanged: TCGplayer
+verifiably has much of it but is ruled out on ToS grounds, Bulbagarden's
+general named-card crosswalk stays unresolved and uncommissioned beyond the
+narrow energy-card exception already granted, and the rest has no source at
+all.
+
+**Not done, and flagged rather than assumed:** did not touch the `tcgp`
+series exclusion, the `pocket-en` catalogue's `is_enabled` flag, any schema,
+or any feature code — only image bytes through the existing choke point for
+cards that already exist live in the `card` table (this task's stated
+approved purpose). Whether TCG Pocket's current hidden-but-reachable state is
+an intentional pre-launch stage is the owner's call, not inferred here; it is
+named in `SWEEP.md` §2a so a future catalog import doesn't reproduce the same
+invisible-to-`warm:cloud` gap from scratch.
+
 ## 2026-09-26 — A claimed deletion gets an admission, never a forced edit
 **Decided by:** Chey (via Codex)
 **Decision:** Separate claimed deletion of a list, deck or battle log from other changes in Deck-E's after-turn audit. When Jev detects an unperformed deletion, Deck-E admits that nothing changed; it does not force `edit_list`, `save_deck` or `add_battle_log`, because those tools cannot delete. Collection card removals still use `log_cards`, which can change quantities and raises the signed approval card.
@@ -24896,6 +25054,33 @@ On the owner photos, the Fossil Dragonite that was confidently named as its holo
 - **Field measurement:** the lock recorder now carries `newByLook`, so a real session can count re-arms the way round 4 counted regions.
 - **To re-measure:** `node --import tsx scripts/scan-bench/video/replay.ts <ids> --out <dir>`, then `score_video.py --run <dir>`. `--lock-ticks` and `--no-rearm` replay the alternatives.
 
+## 2026-10-10 — Scanner auto-capture refuses a card back
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** A lock whose look is the English card back's never auto-captures (`engine/cardBack.ts`, applied in `scan/ui/autoCapture.ts`).
+- The back is one fixed design, so its look (the 8x11 Y/Cb/Cr grid `EngineState.look` already carries) is a template: the mean of eight real backs. A look within 0.65 of it (`lookDistance`, either way up) is a back. No extra pixels are read.
+- A tick whose look is the back's never fires. Two of a track's lock ticks in a row HOLD the track (`createCardBackHolds`), because a thumb sliding over a back moves its look off the template for a tick. One tick does not hold it: the margin to the nearest card is carried mostly by chroma, which the light's colour moves, so a single misread tick costs that tick only.
+- A held track lets go on its own rule, not the look re-arm's: its look has held still (`REARM_STEADY_MAX`, the re-arm's steadiness rule) and sits further than 0.75 from the back, either way up (`CARD_BACK_RELEASE_DISTANCE`). 0.75 is above every replayed back tick (up to 0.70, thumb on it) and below the nearest catalog card (0.770) and real crop (0.842). The re-arm's 1.0 would never release the ~1% of cards within 1.0 of the back, nor a captured card flipped to its back and back again (it is not "new" against its own capture). Released, a fresh lock fires and a repeat is judged by the re-arm as before. The verdict reports the release as `backReleased`, separate from `newByLook`, and the lock recorder carries it.
+- A track that departs takes its hold with it. The template is compared upright and turned 180°; a back lying sideways (past 45°, which the warp turns a quarter, see #306's decision) is not modelled.
+- The lock still shows and manual Capture still works. The hint says "That's the back of a card — turn it over" instead of "Got it", and the lock recorder carries `cardBack`.
+
+**Why:**
+- **The stray investigation** (2026-10-10, on the 14 ground-truth videos labelled then, before the #317 detector). The 14 ground-truth videos (`scripts/scan-bench/video`) produce 18 stray captures in 114: booster packs 9, TCG Live code cards 2, video graphics 2, an ETB player's guide 1, a card back 1, a talking head 1, and 2 that are cards outside the GT windows. Three channel end-screens also fire inside a card's scoring slack.
+- **Measured: no cheap rule separates packs or code cards from cards at zero card loss.** The positives were 776 real card crops (owner, telemetry, video) and all 20,467 catalog images.
+  - A logistic head on the full look, cross-validated by video, refused 0 of 33 packs at zero real-card loss.
+  - Aspect, saturation, sharpness, motion and the presence score all overlap. Card captures run down to 0.516 aspect, packs up to 0.914.
+  - A pack-logo detector (yellow letters with a blue outline) caught 7 of 33 packs with no card hits, and a looser setting caught 12 with 3 hits in half the catalog. On the 9 GT packs they caught 0 and 1, because most of those logos are washed out.
+  - A QR-window test scored dense card text above the code cards, and a white-body or dark-border test found no clean gap.
+- **The back separates cleanly.** Real backs sit 0.15-0.62 from the template (leave-one-out). The nearest catalog card is 0.770, the nearest real crop 0.842, and the nearest of 1,033 lock ticks on GT cards 0.850.
+
+**Implications:**
+- **Re-measured on main at 9219ef99 (#317 detector)**, the rule above, all 22 GT videos over their GT windows plus the two back clips (R20ttkcolco 320-360 s, dXzZTc85QtM 125-160 s), scored with `score_video.py`: 395 scored captures, captured 229 of 463 capturable (49%), auto-ID 123 (27%), duplicates 56, strays 32, confident-wrong 2. Every number, and every one of the 412 fired captures across the 24 replays, is identical to the branch before the hold changes; the 2 confident-wrong (RLULfTjTFSs, gUw1BTjycBU) are on videos where the gate never refused a tick.
+- **The only GT refusal is a genuine back:** ARAWSwYFz2I 26.125 s, track 11, one tick, on a track already captured, so no capture changes. It no longer holds the track (one tick), and its next two lock ticks are refused as repeats instead. The two back clips refuse the well-framed back on every lock tick and never fire on it (R20ttkcolco 341.75 s track 5, 12 ticks; dXzZTc85QtM 142.4 s track 7, 23 ticks).
+- **It removes no stray that was not a back.** On the 2026-10-10 bench the one GT back was a close-up the quad sees only part of, and partial backs do not look like the whole design.
+- **Packs and code cards are still the main strays.** Telling them apart needs a learned "is this a card face" head trained on more negatives than the ~105 there are today, or detector-level training. A threshold on these features will not do it.
+- **Japanese backs** are a different design and are not modelled.
+- **To re-measure:** `node --import tsx scripts/scan-bench/video/replay.ts <ids> --out <dir>` (`cardBackTracks` in the summary), then `score_video.py --run <dir>`.
+
 ## 2026-10-10 — Scanner detector: the second look (off by default), and an aimed virtual phone for the video bench
 **Decided by:** Chey (via Claude Opus 5.5)
 
@@ -26565,4 +26750,159 @@ The MCP server instructions and prompts (`apps/mcp/src/guidance.ts`, the third c
 - These change what Deck-E writes, so Phase 7b measures Deck-E's reviews (Haiku gathers, Sonnet writes) against the eval before anything further ships.
 - Size budgets hold: game-analysis is at 5,000 of 5,000; Deck-E's battle_log pathway at 8,297 of 9,000.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-03_
+## 2026-11-17 — Deck-E Quick consults on close games
+**Decided by:** Chey (via Claude)
+
+**Decision:** On the Quick tier, on a `battle_log` or `battle_review` route, a `battle_digest` result for a genuinely close game ends with one conditional line addressed to the model: if you are about to write this game's review and you hold `consult`, call it once first, with the parts of the digest that matter (under `CONSULT_BRIEF_MAX`, 8,000 characters) and the reader's own words as the brief and "what decided this game, and the one lesson" as the question; if you are only answering a question about the game, or do not hold `consult`, ignore this. The shared tool's text is unchanged; its `structured` echo (`digestEcho` in `packages/agent-tools`) carries the facts — `closeGame`, `endReason`, `ownerKnown`, `finalPrizes`, `lateLeadChange`, `reviewDepth`. Deck-E's adapter appends the line (`apps/api/src/decke/closeGameConsult.ts`) only when `api/chat.mjs` passes `consultOffered` from `closeGameConsultOffered(tierOffersConsult(tier), pathways)` — the predicate `toolsForTier` uses, plus the routed pathway.
+
+"Genuinely close" is narrower than the digest's own `closeGame` (which stays as it is: it drives the "Close game" badge and counts any lead change): the game did not end in a concession, the owner is known, and either the final gap was at most 2 Prizes with someone at 3 or more, or the lead changed hands after both sides had taken 3. A close game whose depth line says brief still gets the consult, and its review stays brief (the **Read** line, from the consult's answer); the battle_log pathway, the note and the `consult` tool description all say so. Any other brief game gets no consult.
+
+**Why:** The live replay probe `battle-log-digest-consult` (a close 4–6 loss on Quick) read the digest and skipped `consult` in 2 of 2 runs, so Haiku wrote the review himself. The pathway is read once, long before the digest arrives; the digest result is the last thing he reads before writing. The other options were a firmer pathway line alone (kept as well, but a prompt line is what already failed) or routing close games to Standard (triage cannot see closeness before the game is logged).
+
+The trigger was narrowed on review (2026-11-25) because a consult costs the reader credits (a Sonnet call metered at cost, up to `CONSULT_MAX_PER_REQUEST` = 2 per request) and the first version fired on cases that do not deserve one: the digest's `closeGame` calls a 1–6 loss "close" when the reader took the first Prize (the lead changed hands once), and a concession at 1–2 passes the gap test. An ownerless digest has no side to review. And the note rode on every Quick `battle_digest` call — a lookup ("what turn did I take my first Prize in game 7?") or a comparison of several games would have spent up to two consults on games nobody asked to have reviewed. Gating on the routed pathway and making the wording conditional keeps the spend on the one case the probe measured: writing the review of a game that was actually close.
+
+**Implications:** MCP output is unchanged: `toCallToolResult` never sends `structured` (SPEC entry 17a says so), and tests in `packages/agent-tools`, `apps/api` and `apps/mcp` pin that the shared text never names `consult`. The consult's limits are unchanged (at most 2 per request, metered at cost, answer never grounding). The note is part of the tool output the browser replays for `FULL_REPLAY_TURNS` later turns, which may be on Standard; the conditional wording is what keeps it from naming a tool those turns lack, and `closeGameConsult.test.ts` pins that wording. To change which games qualify, edit `isConsultWorthyClose`; to change who gets the note, `closeGameConsultOffered`. The replay probe (`scripts/decke-replay-probe.mjs`) renders `battle_digest` from its own fixture (`renderBattleDigest`), not through Deck-E's adapter, so as it stands it measures the pathway line only; to confirm the note moved the behavior, teach its fixture to append `closeGameConsultNote` for the request's tier and pathways, then run `node scripts/decke-replay-probe.mjs --arms routed --n 3 --scenarios battle-log-digest-consult --budget-usd 1`.
+
+## 2026-11-17 — Energy symbols in rules text compare as the spelled-out type
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** When rules text is HASHED (`playable_fingerprint`) or SEARCHED (`search_cards`' `text`
+filter, the REST `/search` `attack`/`ability` filters), Energy symbols are folded to the spelled-out
+type word: `{G}` Grass, `{R}` Fire, `{W}` Water, `{L}` Lightning, `{P}` Psychic, `{F}` Fighting,
+`{D}` Darkness, `{M}` Metal, `{N}` Dragon, `{Y}` Fairy, `{C}` Colorless, and the 30th Celebration
+`<span class="energy-symbol Word" …>…</span>` markup becomes the type named in its class (so an
+empty span is still its type, never ""). Every other HTML tag (`<\/?[a-zA-Z]…>`) is dropped, its
+inner text kept; a bare angle bracket in prose ("HP < 50") is not a tag and stays. One pure function
+(`canonicalEnergyText`) and its SQL twin (`canonicalEnergyTextSql`), built from the same table and
+the same two regex sources in
+`packages/db/src/energyText.ts` (`@deckpal/db/energyText`). The stored catalogue text is NOT
+rewritten, by the importer or by a migration.
+
+**Why:** TCGdex writes the same ink three ways depending on the printing — Delphox me04-013 "discard
+a Basic {R} Energy card" vs its reprint mep-074 "a Basic Fire Energy card"; Moltres 30th-011 "Fire"
+vs mep-096 "{R}". The fingerprint hashed those differently, so `search_cards` called functional
+reprints "2 DIFFERENT CARDS" and cheapest-printing advice broke for them; and a text search for
+"Basic Fire Energy" never saw a "{R}" card (Oricorio ex, Emboar, Hearthflame Mask Ogerpon…).
+
+- **Word, not symbol, is the canonical form** because only symbol -> word is unambiguous. `{R}`
+  always means Fire; the word "Fire" is also in attack names ("Fire Spin"), card names and flavour,
+  so word -> symbol would have to guess. It is also what people type.
+- **Comparison-side, not ingest-side.** Rewriting stored text would change what `get_card` and the
+  web show (the printed card has a symbol, and the sim keys card scripts by printed text), would need
+  a migration or a full re-import to reach existing rows, and would still leave the next upstream
+  spelling to drift. Folding where text is compared fixes every existing row with a recompute and
+  no data rewrite.
+- **Scope is rules text only.** Card NAMES ("Basic {R} Energy" vs "Fire Energy") and attack COSTS
+  (already words upstream) are not folded, so nothing can merge on a name, and `{X}` (a variable
+  count) and any unknown letter are left alone. Only text with no `{X}` symbol AND no HTML tag
+  returns the same string, so only its hash does not move (a test pins a pre-change hash). Text
+  with a tag moves too: 30th Celebration `<em>` reminder text now hashes the same as the untagged
+  printing, which is intended (same ink) and pinned by a test.
+
+**Implications:**
+- **The definition is self-healing; a mixed index is the real risk.** Rows hashed on the old
+  definition next to rows on the new one are NOT harmless: `buildReprintOracle`
+  (`apps/api/src/deck/db.ts`) answers reprint legality by fingerprint equality, so an old printing
+  whose legal reprint was hashed on the other definition loses that reprint and validates
+  `NOT_IN_FORMAT`. `fingerprint:index` without `--all` only fills NULL rows, so the weekly
+  `scripts/refresh-catalog.sh` used to produce exactly that mix after any `fingerprint.ts` change.
+  From this change the refresh runs `fingerprint:index --all` every time (idempotent; `IS DISTINCT
+  FROM` writes only rows whose hash moved; ~23.5k rows, the same scan `identical-prints:index`
+  already makes), so a definition change heals on the next refresh. A FINGERPRINT_VERSION column
+  was considered and not taken: it would need a migration and still a full recompute to act on.
+- **Post-merge:** to apply it before the next weekly refresh, run
+  `pnpm --filter deckpal-api fingerprint:index --all`, then
+  `pnpm --filter deckpal-api identical-prints:index`, back to back. Never the NULL-only form.
+- **What changes after the reindex.** Symbol/word (and tagged/untagged) reprints become ONE card
+  everywhere the fingerprint is read: deck validation (reprint legality and the `legal` format-pool
+  filter, `formatPoolSql`), owned-print counting (`identical_print_group`, `deck/ownedPrints.ts`),
+  and scanner family grouping (`apps/api/src/scan/catalogPort.ts`, whose family key is the
+  fingerprint). That is the intended fix, and it widens what each of those accepts as "the same card".
+- **Recommended pre-reindex check:** `fingerprint:index --all --dry-run` (writes nothing) reports
+  how many rows, and which cards, would change; expect only symbol- or tag-bearing cards. Spot-check
+  that newly merged groups that span regulation marks are genuine reprints (e.g. Delphox me04-013 /
+  mep-074, Moltres 30th-011 / mep-096). After the real run,
+  `collisionReport().namesWithSeveralCards` (the "card names are MORE THAN ONE CARD" line) should
+  drop slightly, never to 0 (the CLI exits 1 at 0).
+- The fold is upper-case-only in SQL (the catalogue's spelling) and case-insensitive in TS (search
+  terms); a parity test pins `{r}` as the known difference. A bare `{R}` search term now also
+  matches attack names containing "Fire". REST `/search` folds the term and the effect column but
+  not the attack/ability NAME column (names never carry symbols).
+- The SQL fold is gated (`CASE WHEN strpos(x,'{')>0 OR strpos(x,'<')>0 …`), so rows with neither
+  character skip the regex and eleven `replace()`s; results are identical. The database integration
+  suite (`apps/api/src/__integration__/energyText.mjs`) runs the SQL on real PostgreSQL against the
+  TS function.
+- **Duplicated table:** `@deckpal/sim` keeps its own symbol tables (`cards/clean-text.ts` SYMBOL,
+  word -> symbol, and `cards/render.ts` TYPE_SYMBOL). The sim has no workspace dependencies and is
+  not given one on `@deckpal/db` for eleven fixed pairs; change all three together.
+- `@deckpal/db/cardText` (the scanner's body-text bag) is unaffected: it already drops brace tokens.
+- Any new rules-text comparison should go through `@deckpal/db/energyText`, not its own regex.
+
+## 2026-11-23 — Privacy page legal and business answers
+**Decided by:** Chey (via Claude)
+
+**Decision:** The twelve "To decide" markers on `/privacy` (`apps/web/src/routes/Privacy.tsx`, from the
+2026-09-27 privacy page decision) are filled, and the `ToDecide` component is gone. Chey chose:
+
+- **Who runs DeckPal:** an independent developer based in Utah, USA (no company).
+- **Contact:** `support@deckpal.app`, the one address for privacy requests, account deletion and support.
+- **Zero data retention:** keep today's wording. Only TypeSafe's Jev asks for it (`apps/api/src/decke/jev.ts`);
+  the other Deck-E providers' own terms decide retention.
+- **Privacy rights:** offered to everyone wherever they live, with GDPR wording for the EU and UK.
+- **Minimum age:** 13, with under-18s told to check with a parent or guardian.
+
+The rest is worded to be true of the code today:
+
+- **Data-processing agreements:** Supabase, Resend and Stripe make theirs part of their terms; Vercel's covers
+  Pro, and deckpal.app is billed for Vercel Pro. Deck-E's AI providers are reached only through the Vercel AI
+  Gateway. GitHub and DuckDuckGo run on their own terms.
+- **Payment and usage records:** "at least 7 years", because nothing deletes them.
+- **Bug-report private copy and screenshot:** kept "until you ask us to delete them", because no job prunes them.
+- **Backups:** no day count, because the Supabase backup window was not confirmed.
+- **Change notices:** only the date at the top changes; there is no email or in-app notice yet.
+
+**Why:** The page cannot go live with markers on it, and the Claude connector directory asks for a privacy
+policy and a verified support contact. Each answer was checked against the code or a bill before it went in,
+and promises the code does not keep yet were reworded instead of made.
+
+**Implications:**
+- Account deletion is a manual job until there is a button. Deleting the `auth.users` row cascades through
+  `app_user`, but three things stay behind and must be cleared by hand to keep the 30-day promise:
+  `bug_report.reporter_email` (that table sets `user_id` to null and keeps the email, `022_bug_report.sql`);
+  rows keyed on `user_id text` with no foreign key (credit, Deck-E usage and admin tables, migrations 064, 066,
+  067, 070, 071, 081); and avatar and bug-screenshot files in Supabase Storage.
+- `support@deckpal.app` must reach a person. Mail for deckpal.app is forwarded by ImprovMX.
+- Sign-up asks no age question. The page makes no claim that it does; a neutral one is worth adding.
+- A new processor, a cleanup job for bug reports or usage records, or a change-notice email changes this page.
+
+## 2026-11-25 — Browser CI shards run in the Playwright image
+**Decided by:** Chey (via Claude)
+
+**Decision:** `browser.yml`'s eight shards run inside Microsoft's Playwright container image
+(`mcr.microsoft.com/playwright:v1.63.0-noble`) instead of installing browsers on the bare runner. The
+Playwright browser cache and both install steps (`install --with-deps` on a miss, `install-deps` on a hit)
+are gone. A small step compares the image tag with the `playwright` version in `package.json`; if they
+drift it warns and downloads only the matching browsers, with no apt step. The 15-minute shard limit stays.
+
+**Why:** From 2026-11-23 every browser run was cancelled (PRs 374, 375, 376 and a main push). The job
+logs show the shards dying inside `playwright install --with-deps chromium webkit`: the browsers took
+seconds, but apt pulled 126 MB of WebKit system libraries from the Ubuntu mirror at a crawl, 11+ minutes,
+before a single test ran. The same step took under a minute on 2026-11-15. The cache from 2026-09-26 never
+helped here: every shard of those runs missed it (PR caches are scoped to their branch, and main had no
+fresh entry), and even a hit still ran `install-deps`, the same apt download. Chey declined raising the
+limit to 30 minutes because it spends build minutes on waiting; the image removes the waiting instead.
+
+**Implications:**
+- Each shard pulls the image (Docker layers, not the Ubuntu mirror) instead of running apt. No apt step
+  remains anywhere in the browser job.
+- Two container details live in a "Prepare the container" step: the workspace is marked a git safe
+  directory (the container runs as root over a runner-owned checkout, and suites call `git ls-files`), and
+  `~/.cache/ms-playwright` links to the image's `/ms-playwright`, because `isolatedEnv` in
+  `tests/browser/support.mjs` passes only PATH and HOME to child suites and so drops the image's
+  `PLAYWRIGHT_BROWSERS_PATH`. The test isolation itself is unchanged.
+- A Playwright bump needs the image tag and `IMAGE_PLAYWRIGHT` in `browser.yml` bumped with it. Until then
+  the run still works, with a warning annotation.
+- Supersedes the browser-cache half of 2026-09-26's "Browser CI job: cache Playwright browsers"; its
+  concurrent build+check half is unchanged.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-25_
