@@ -340,4 +340,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-11-26 | Claude Opus 5.5 | @cheyras | Scan review flow. [#399](https://github.com/cheyras/deckpal/pull/399): a confirmed card flies off on its own layer and the card behind grows into place (it used to snap back first); copies of one printing count 0->1, 1->2, 2->3; the scanning bin is newest first and its rows slide on layout positions. Verified by `tests/browser/scanReviewMotion.mts`, which records video and checks every frame. |
 
+| 2026-11-26 | Claude Opus 5.5 | @cheyras | Play! Pokémon stamped printings. [#400](https://github.com/cheyras/deckpal/pull/400): the owner scanned a stamped Basic Water Energy (mee-003) and had no printing to pick, because TCGdex lists the stamp for few sets. The daily `products-tcgcsv` step now places TCGplayer's Prize Pack group (22880) on the cards it reprints as secondary (special-tier) variants, matched on number, set size and name or refused (`apps/sync/src/prices/prizePack.ts`), and the price walk prices that group by product id. Offline: 736 printings on 597 cards, 177 links. The stamp reads "Play! Pokémon Stamp". |
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-26_
