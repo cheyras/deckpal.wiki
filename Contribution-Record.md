@@ -346,4 +346,10 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-11-27 | Claude Opus 5.5 | @cheyras | Self-sourced card art. [#402](https://github.com/cheyras/deckpal/pull/402): card art no approved upstream has gets a self-sourced last rung in the cloud image tier, checked against the product's record and always re-encoded to the two slots. TCGdex replaces it as soon as it has the card (`?refresh=tcgdex`, run weekly by `art:upgrade`). `art:self-source` puts art found by hand through the same encode. |
 
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Self-sourced art fetch names its client. [#403](https://github.com/cheyras/deckpal/pull/403): TCGCSV answers 401 to Node's default `node` user agent, so the first live fill after #402 refused every card; the product-list read now sends a generic client name. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Eight sets get their TCGplayer group; stamp-only cards get their art. [#405](https://github.com/cheyras/deckpal/pull/405): `KNOWN_SET_GROUPS` (linkMatch.ts) holds hand-matched groups the name/number rules cannot find (the 2023 and 2024 McDonald's sets, Celebrations Classic Collection, the Unown Collection, two promo sets) and corrects the two DP trainer kits; those sets can now be priced. A card printed only with a stamp takes its stamped print's art. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | My First Battle and Mega Evolution Energy get their TCGplayer group. [#406](https://github.com/cheyras/deckpal/pull/406): two more `KNOWN_SET_GROUPS` entries, confirmed product by product. |
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-26_
