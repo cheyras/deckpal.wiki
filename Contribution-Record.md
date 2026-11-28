@@ -352,4 +352,12 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-11-27 | Claude Opus 5.5 | @cheyras | My First Battle and Mega Evolution Energy get their TCGplayer group. [#406](https://github.com/cheyras/deckpal/pull/406): two more `KNOWN_SET_GROUPS` entries, confirmed product by product. |
 
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Set logos the app never asked for. [#407](https://github.com/cheyras/deckpal/pull/407): 15 sets (Trainer and Galarian Galleries, Shiny Vaults, Classic Collection, Temporal Forces and more) had an approved crosswalk logo the image tier serves, but the API reported the bare NULL column so rows showed text. `setChromeUrl` reports column-else-crosswalk on the series, set and card routes. Full logo audit of all 203 sets; Delta Reign's logo awaits the owner's yes. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Card detail tabs and energy tokens. [#408](https://github.com/cheyras/deckpal/pull/408): Card / Price / TCG now head one panel with the variant header and rows inside it; energy symbols are raised tokens in card-faithful colours, with glyphs isolated in `energyGlyphs.tsx` so they can be swapped in one place. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Set tiles and the card grid. [#409](https://github.com/cheyras/deckpal/pull/409): energy sets show their printed code (MEE, SVE) instead of an icon cluster; SV-era set codes render as vector text (MEG was a 25px raster upscaled); set names wrap; the set page's mark and Actions move into the breadcrumb row; the grid virtualizer re-measures when row height changes, ending row overlap at wide desktop widths, and tile badges move off the card art. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Design-system foundations. [#410](https://github.com/cheyras/deckpal/pull/410): a 4px spacing scale and motion tokens (durations, easings) in theme.css and on /design; the nav drawer slides and has one close control; one bare-glyph CloseButton app-wide; sheets drag to dismiss on transform-only physics; content fades and blurs under sheet and header edges; page content clears the Deck-E button; the bug reporter loads lazily, keeping first paint at 220.8 kB. |
+
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-26_

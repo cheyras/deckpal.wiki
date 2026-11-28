@@ -27221,6 +27221,35 @@ Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11
 - **A desktop bug the recording found:** a mouse drag on the card image started the browser's native image drag and cancelled the pointer after one move. The card wrapper now prevents `dragstart`.
 - **Not done here:** the camera's courier/stack hand-off and row height changes when a printing list loads. The owner should judge those on a phone first.
 
+## 2026-11-27 — Card detail tabs head one panel, and energy symbols are raised tokens
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:**
+- **Tabs and their content are one panel.** On the card detail (sheet and standalone page), Card | Price | TCG is the header of a single rounded panel (`rounded-xl border border-border-default bg-surface-secondary`, the app's existing panel classes). Each tab's content is the panel body:
+  - Card: the variant table, the buy link and price note, attacks and attributes, as sections parted by hairlines.
+  - Price: the range pills and the chart.
+  - TCG: the formats, as a grouped list.
+  - The deck builder's "In this deck" tab, when present.
+- **Lists inside the panel are grouped lists.** Variant rows and format rows are rows on the panel's surface, parted by `divide-divider-subtle` hairlines. They are no longer separate cards. The variant table's column header ("Variant · Market Price · Qty") is the list's first row: same 16px inset, same grid, a rule under it.
+- **`Tabs` gains `fill`.** The underline strip can share its width equally between tabs. CardDetail uses it so the strip spans the panel's top edge. It is additive; no other caller changes.
+- **Energy symbols are tokens.** `EnergyIcon` renders a raised disc: a radial top-lit face derived from one `--color-energy-<type>` mid tone, a top specular, bottom occlusion, a 0.5px ring and a contact shadow. That is the `.btn-fill-*` light model at token scale, defined in `theme.css` and applied in both skins.
+  - The glyph ink is dark, as on the printed symbols. Darkness is the exception, because its disc is too dark to carry a dark glyph at 13px.
+- **Energy colours follow the printed cards.** Fire is red-orange, darkness a deep teal, metal a neutral silver, fairy magenta-pink, dragon olive gold. The other types moved a step toward the printed colour.
+- **Glyphs live in `energyGlyphs.tsx`, alone.** They paint in `currentColor`, and their cut-outs use `var(--energy)`. Replacing that file re-draws every energy symbol in the app; the token is untouched. `energyToken.test.ts` pins the split. The glyph artwork itself is unchanged.
+
+**Why:**
+- **Tabs:** the owner, reviewing the sheet at 428px, said the tabs and the "Variant … Qty" labels under them felt disjointed and that the tabs "should be like on the top of" something. The labels floated in the gap between the strip and a column of separate boxes.
+- **The pattern:** the tabbed card (Material's tabs in a card, Bootstrap's `card-header-tabs`, GitHub's Write | Preview box) makes the strip the container's own top edge. That says "these tabs switch this" without new chrome.
+- **Why not a segmented control:** the owner called the tabs themselves fine. Keeping the underline strip, including premium's raised active tile, keeps the app's feel.
+- **The surface:** `surface-secondary` keeps `text-muted` at AA (4.64:1). On `surface-tertiary` it measures about 3.1:1, which is why the rows did not move onto a tertiary panel.
+- **Tokens:** the owner found the flat discs out of place beside the app's raised chips, and their colours far from the cards. The old darkness slate (#4b5566) all but disappeared on a stone-700 chip.
+
+**Implications:**
+- **New tab content belongs inside the panel.** Use the `PANEL_X` inset and a `border-t border-divider-subtle` rule. Do not give it a card of its own; a surface inside the panel reads as a second container.
+- **`divide-y` needs a `divide-*` colour.** It does not take `border-*`; without one the hairlines fall back to currentColor (white).
+- **Energy colours are now card-printed.** Any other use of `--color-energy-*` (deck art, set marks) inherits them.
+- **The future traced glyphs** replace `energyGlyphs.tsx` under its stated contract: a 24×24 box, `currentColor` ink, `var(--energy)` cut-outs. `ENERGY-ICONS-NOTICE.md` is updated with them.
+
 ## 2026-11-27 — McDonald's Collection 2026 is held from TCGplayer's listing until TCGdex publishes it
 **Decided by:** Chey (via Claude Opus 5.5)
 
@@ -27259,5 +27288,136 @@ Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11
 - **Verified:**
   - Pure tests cover the list (`apps/sync/src/catalog/__tests__/supplements.test.ts`).
   - A real-Postgres CI case (`apps/api/src/__integration__/supplementSets.mjs`) covers the copies, idempotence, and a real `importCatalog` run re-keying the rows in place.
+
+## 2026-11-27 — Set chrome reports the approved crosswalk; 15 approved logos were hidden by a catalog-column gate
+**Decided by:** Claude Opus 5.5 on behalf of @cheyras (2026-11-27 feedback pass, workstream F); @cheyras reviews before merge
+
+**Decision:** The API's set chrome (`logoUrl` / `symbolUrl` on
+`GET /series/:slug`, `GET /sets/:setId` and `GET /cards/:id`) now reports the
+catalog column, else the approved set-image crosswalk entry
+(`setChromeUrl` in `apps/api/src/images/setChrome.ts`) — the same order the
+image tier resolves in. The SPA's gate (`set.logoUrl || bundledSetLogo(...)` in
+the series row and set header) is unchanged and now sees those logos.
+
+**Why:** The owner reported Crown Zenith Galarian Gallery, Silver Tempest and
+Lost Origin Trainer Gallery with no logo. An audit of all 203 catalog sets
+against the live image tier (every `/deckpal/images/sets/<id>/{logo,symbol}.webp`
+probed, every served object downloaded and measured) and against the rendered
+series pages found that **15 sets have an approved logo the image tier serves,
+which the app never displays**: `sv05` Temporal Forces, `sm3.5` Shining Legends,
+`sm7.5` Dragon Majesty, `mfb` My First Battle, `bog`, `svp`, `sve`, `cel25cc`,
+`swsh4.5sv`, `sma`, `swsh12.5gg`, `swsh12tg`, `swsh11tg`, `swsh10tg` and
+`swsh9tg`. All 15 are in the owner-approved crosswalk, and `card_set.logo_url`
+is NULL for every one of them — which is the definition of a crosswalk entry.
+The SPA only asks for a logo when `logoUrl` is non-null, so it rendered the name
+for exactly the sets the crosswalk exists to fill. The tier's `curl → 302` check
+passed the whole time; only the rendered page showed the gap.
+
+**Why not "attempt the logo for every set" (what `SetSymbolTile` does).** It was
+the first version of this fix, and CI's Deck-E scroll test caught the cost: the
+symbol tile is a fixed-size box, the logo slot is not. In the set header a
+logo-less set's failed image is swapped for its name a couple of round trips
+later, the header row reflows on a phone, and the page jumps under the reader.
+Every logo-less set (about 40 — Trainer Kits, McDonald's, promo pools) would also
+spend two failing requests per view. The server already knows which sets the
+tier can source, so it says so, and the client never asks for what does not
+exist.
+
+**Implications:**
+
+- `logoUrl` / `symbolUrl` keep their documented meaning — the upstream URL the
+  set's image is filled from — but can now be a pokemontcg.io or Bulbagarden
+  URL as well as TCGdex. Clients still load set imagery from
+  `/deckpal/images/sets/<id>/…`, never from these URLs. `API.md` says so.
+- Not self-healing for an image that only a recorded manifest source knows
+  (none today; the 30th Celebration pair is covered by `bundledSetLogo`). A new
+  source for a set goes in the crosswalk, and the API reports it from then on.
+- `/api/series`' representative-set choice (`repHasLogo`) still reads the
+  catalog column in SQL; no series is affected today.
+- Subset rows now show their parent's wordmark (the approved crosswalk files for
+  `swsh12.5gg`, `swsh*tg`, `cel25cc`, `swsh4.5sv`, `sma` are the parent's logo,
+  as the 2026-08-29 decision recorded for their symbols). `bog` and `sve` show
+  the generic Pokémon TCG wordmark and `svp` the generic PROMO star, which is
+  what their approved entries are. The owner asked (same feedback pass, E1) for
+  per-family templates — subset-of-parent, promo stack, energy row — and those
+  are being drafted for review separately; when approved they replace these.
+- **Delta Reign (`me06`) is NOT fixed by this change, and why is recorded
+  here.** Its `card_set.logo_url` and `symbol_url` are NULL. TCGdex has no logo
+  or symbol for it in any language (set API: no `logo`/`symbol` field for en,
+  fr, es, it, pt, de; asset CDN 404 for `logo.{webp,png,jpg}` in every language
+  and for `univ/me/me06/symbol.*`). The approved fallback, pokemontcg.io, 404s
+  at `images.pokemontcg.io/me6/{logo,symbol}.png` (as it does for `me5` — newer
+  sets moved to a CDN that is not approved) and its API answered 500/502 all
+  session. Bulbagarden Archives has both: `File:ME6 Logo EN.png` (1920×919,
+  sha1 `015fc7c1…`, the real "Mega Evolution / Delta Reign" logo) and
+  `File:SetSymbolDelta Reign.png` (47×27, the printed DLR mark), under the
+  wiki's fair-use tag. Bulbagarden files have only ever entered the crosswalk
+  as per-file owner acceptances ("not a precedent for the slot", 2026-08-29;
+  2026-09-03), and the crosswalk is frozen to the owner's approval, so these
+  two are put to the owner as a scoped question rather than added here. The
+  same applies to `File:SetSymbolMcDonalds Collection 2026.png` for `2026me`'s
+  symbol. If they are accepted, this change is what makes them show.
+- Residue after this change (renders the name / derived tag, by design or for
+  want of a source): logos for `me06`, `mee`, `mep`, `miscp`, `exu`, `ex5.5`,
+  `xya`, the 13 McDonald's Collection sets (trademark ruling, 2026-08-10) and
+  the 20 Trainer Kits (2026-08-29 ruling); symbols for `me06`, `2026me`,
+  `30th-c`, `mfb`, `miscp`.
+
+## 2026-11-27 — Set tiles print their code; card-tile badges move off the art
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Four changes to the series list, the set page and the card grid, from the owner's iPhone walkthrough of 2026-11-27 (workstream C):
+
+- **Set tiles draw the printed set code as vector text.** From Scarlet & Violet on, a card's set mark is its three-letter code in a black box. `SetSymbolTile` now draws that code itself (`lib/printedSetCode.ts`) instead of loading the upstream symbol image. The codes come from the scanner's table of printed codes (`scan/ocr/codes.ts`).
+  - The energy sets are included: `sve` shows SVE and `mee` shows MEE. The `'energy'` mark, a 3×2 cluster of energy-type icons, is removed.
+  - `svp` keeps its Black Star image. `mfb` and the McDonald's sets are left out because their printing is unverified.
+- **Set names on series rows wrap to two lines.** They were truncated to one line.
+- **The set page header puts the set mark and the actions on the back link's row, at every width.** From `md` (768px) the progress bar sits beside the logo. The three inline actions now appear from `md`, not `gap` (567px). Below that they are the Actions menu.
+- **The grid tile's badges move from the art to a fixed-height strip at the bottom of the footer.** These are the "+N Variants" note (or a list row's printing), the count boxes and the owned total. The footer is now 86px (`CARD_TILE_FOOTER_H`), and `GridView` sizes its rows from that constant.
+- **`GridView` calls `virtualizer.measure()` whenever the row height changes.**
+
+**Why:**
+- **Blurry codes.** The upstream symbols for these sets are 25–38px rasters of the code. `me01`'s is 25×25 and `me02`'s is 25×15. On a 3× phone the tile scales them up three to four times, and MEG smudged into "M.EG". Text drawn as text is sharp at every size and density.
+- **Energy sets.** The owner asked for the energy rows to say MEE "instead of the like list of energy symbols". The cluster was also the only tile on a series page that did not identify its set.
+- **Truncated names.** One line cut every subset name at the word that names the subset: "Crown Zenith Galaria…", "Silver Tempest Traine…".
+- **Header layout.** On a phone the mark and the Actions button wrapped onto a line of their own under the logo, leaving a row of empty page. The back link's row was already mostly empty. The owner said: "maybe not even on desktop".
+- **Badges on the art.** Card art prints its collector number, rarity, set code and weakness/retreat row along the bottom edge, and the overlays sat on top of them. An empty count box was a transparent outline with card art showing through, which read as a chip half-hidden behind the card.
+- **Overlapping rows.** The owner reported "the cards below a row are like going up and covering some of the content… especially on desktop". The cause:
+  - TanStack virtual-core does not invalidate its row offsets when `estimateSize` changes.
+  - The first render guesses a 200px tile and caches a 383px row pitch.
+  - When the measured width keeps the same column count, the rows are still placed 383px apart. That is 4 columns at every desktop width.
+  - Once a tile is wider than about 234px (a set page at about 1550px or wider with the sidebar), each row is taller than its pitch, and the next row covers the footer's number and rarity.
+  - Measured at 1600px: rows 442px tall placed 383px apart, an overlap of 10.8px.
+
+**Implications:**
+- **The printed-code table.** A new set that prints a code needs a row in `scan/ocr/codes.ts`, which it already needs for the scanner. Until it has one, its tile falls back to the symbol image.
+- **The tile footer's height has one source.** Change the footer only through `CARD_TILE_FOOTER_H`. The footer box is fixed to that height, so content can never make it taller than the row arithmetic expects.
+- **The remove button stays on the art.** A list tile's remove button is the only control on the art, at the top-right corner.
+- **premium.css.** Its z-index rule for `.px-card-counters` / `.px-card-badge` now applies only to that button. `px-card-counters` stays on the counters as the hook `tests/browser/writes.mjs` uses to find them.
+- **Rows are about 12px taller** (footer 74 → 86px). The strip is reserved even when it is empty, so names and numbers line up across a row.
+- **Wiki.** UI-Spec §3.2 ("+N Variants badge: overlay on the image", "Footer block height 74px") describes the old tile and needs an "OURS, 2026-11-27" row when this merges.
+
+## 2026-11-27 — Spacing and motion tokens, one close control, drag-to-dismiss sheets
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The design system gains the two foundations it never had, and the overlay chrome is rebuilt on them.
+
+- **Spacing.** `--spacing: 4px` in theme.css's `@theme`, so Tailwind's numeric utilities are the scale (`p-4` = 16px). A fixed list of sanctioned steps (px, 0.5–3.5 in half steps, then 4, 5, 6, 7, 8, 10, 12, 14, 16, 20) is written beside it, mirrored in `lib/spacing.ts` and `apps/web/scripts/spacing-audit.mjs`, and held together by `lib/__tests__/spacing.test.ts`. Three roles are theme keys and so utilities: `--spacing-gutter` (16), `--spacing-hit` (44, `size-hit`), `--spacing-corner` (8, `top-corner right-corner`).
+- **Motion.** `--duration-instant|fast|base|slow|slower` (120/160/220/300/420ms) and `--ease-standard|enter|exit|sheet|spring`, mirrored for JavaScript in `lib/motion.ts` and pinned by `lib/__tests__/motion.test.ts`. Rules: arrivals decelerate, departures accelerate, exits are shorter than entrances, overlays travel on `ease-sheet`, and reduced motion removes travel but keeps fades.
+- **One close control.** `components/ui/CloseButton.tsx`: a bare ✕ with no disc, `text-secondary` at rest, a 44px box pinned `--spacing-corner` from the top and the side. Sheet's header, the card sheet and Deck-E's chat use it.
+- **One close control for the phone drawer**: the header's Menu button, which now morphs into the ✕. The drawer's own "Close navigation" button is gone visually; it stays in the dialog as a visually hidden, non-tabbable button so a screen reader inside the modal still has a labelled dismiss (A11Y-05). The drawer's Tab loop includes the header button.
+- **Drag to dismiss.** On phones the whole sheet bar is a drag handle (pointer events, `touch-action: none`, pointer capture), and a pull down on the body at scroll-top drags the sheet too (non-passive `touchmove`, decided on the first move). The panel follows 1:1 on `transform` only; let go, it is thrown off at the release speed or springs back carrying the release velocity (a `linear()` spring easing, cubic fallback). The decision uses the UIScrollView projection (0.998) with a flick floor. Physics in `components/ui/sheetDrag.ts`, unit-tested.
+- **Scroll edge.** Content scrolling under a bar fades (a mask on the scroller) and blurs (a backdrop-filter strip over the edge), ramping with scroll distance. `lib/useScrollEdge.ts` drives it; sticky content marked `data-scroll-edge-pin` is kept whole. Every Sheet has it, the app header has a strip under it, and /design's tab row uses the horizontal form.
+- **FAB clearance.** While Deck-E's launcher is mounted, `html[data-fab]` gives `.app-content` `--fab-clearance` of bottom padding.
+
+**Why:** The owner's 2026-11-27 review on an iPhone: "wonky spacing issues here and there… define that into the design system", "incorporate animation into the design system… really think through the… timing", the drawer "just snaps open", two X's on the open drawer, the card sheet's X "way too close to the edge… closer to the top than it is to the side" and "make the X's just the icon… across the whole app", the grabber "really glitchy… very choppy" (it had no gesture at all — the browser took the touch as a scroll), a hard shadow cut under the sheet header ("more iOS like where it… fades out… and kind of blurs… a pattern change everywhere"), and the assistant button covering the last row of lists. A token for every value already existed except spacing and motion, which is why those two kept drifting.
+
+**Implications:**
+- The spacing migration is NOT done. `components/ui/`, the app shell and /design are on the scale; about 2,250 bracketed spacing utilities remain elsewhere (≈1,960 on-scale and mechanical, ≈290 off-scale). /design → Pending carries the count and the plan; recount with `node apps/web/scripts/spacing-audit.mjs --files`. Migrate one file at a time, by its owner, never by a repo-wide codemod.
+- New code writes the step (`px-4`), never a bracket (`px-[16px]`), and takes durations and curves from the motion tokens rather than writing `220ms cubic-bezier(…)` inline.
+- Any new sheet header must carry `data-sheet-handle` (use `SheetBar`) or it will not drag. A sheet that refuses `onClose` after being thrown springs back up.
+- The critical-path budget (`apps/web/scripts/check-critical-path.mjs`) stays at 230 kB gzipped. The drag physics, the scroll-edge hook and the close control add about 2.5 kB to Sheet, which was on the critical path only because the header's bug reporter imported it through `ListModals`. The bug reporter now loads lazily (`components/BugButtonLazy.tsx`), which takes the whole Modal/Sheet stack off the first paint: 220.8 kB after this change, measured by the build's own check.
+- The page dims behind the drawer by fading `main` (as before), now as a transition; a scrim was rejected because it would have to beat every z-index the routed pages use inside `main`.
+- The drag was verified with CDP touch input in headless Chromium (1:1 tracking, spring back, throw, body pull at top, no sheet movement when the body is scrolled) but not on a physical iPhone; `tools/ios-sim` is the next check.
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-27_
