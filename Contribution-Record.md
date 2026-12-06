@@ -365,5 +365,10 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 | 2026-11-27 | Claude Opus 5.5 | @cheyras | Scanner review list. [#417](https://github.com/cheyras/deckpal/pull/417): a row's remove control hits its own row (the lost Galvantula), removes can be undone from a toast, and the list no longer stalls the first scroll. |
 
 | 2026-11-27 | Claude Opus 5.5 | @cheyras | Scanner repeat and flip. [#419](https://github.com/cheyras/deckpal/pull/419): "Already scanned" is gone; any flip after a break is captured with a 540 ms flash; the same card after a break is kept as its own row flagged "Same as last scan" with a one-tap Undo; a status-line arbiter ends the flicker; the capture travels from the camera into the list as one image; tick-trace v2 records the episode for the next tuning pass. |
+| 2026-12-06 | Claude Opus 5.5 | @cheyras | Scanner round 12-05. [#433](https://github.com/cheyras/deckpal/pull/433): basic energies land named with a printing pick instead of as needs-you, bare set numbers are read for energy sets, several frames can outvote a wrong first number read, the picker gains search, the list scrolls to the top for a new card, the camera runs full width, and Add waits until every printing is picked. |
+| 2026-12-06 | Claude Fable 5.2 | @cheyras | Platform hardening. [#430](https://github.com/cheyras/deckpal/pull/430): malformed API and MCP requests get JSON 4xx errors instead of 500s; sign-in focus, page titles and return paths fixed. |
+| 2026-12-06 | Claude Fable 5.2 | @cheyras | Deck hardening. [#431](https://github.com/cheyras/deckpal/pull/431): deck import limits, Test Hand on an empty deck, and builder art and error states at 390px. |
+| 2026-12-06 | Claude Fable 5.2 | @cheyras | Catalog hardening. [#432](https://github.com/cheyras/deckpal/pull/432): search paging and wildcards, filters kept in the URL, correct set-progress totals, and real 404s for missing catalog pages. |
+| 2026-12-06 | Claude Opus 5.5 | @cheyras | Owner auto-approve. [#434](https://github.com/cheyras/deckpal/pull/434): the workflow runs on `pull_request`, because GitHub now blocks `pull_request_target` on public repos by default, which had stopped every owner PR from merging. |
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-05_
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-06_

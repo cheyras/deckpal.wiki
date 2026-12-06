@@ -28399,4 +28399,557 @@ and the object-key allow-list are unchanged.
 - Docs: AGENTS.md B6, ARCHITECTURE.md, API.md and SECURITY.md describe the
   spelled-out segment.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-05_
+## 2026-12-05 — A request body the parser cannot read is a 4xx in JSON, on the API and on /mcp
+**Decided by:** Claude Opus 5.5 on behalf of @cheyras (hardening pass, platform area)
+
+**Decision:** Two defects with one cause: `express.json()` refuses a body before
+any route runs, and only the oversize refusal (413) had been translated.
+
+1. **REST API** (`errorMiddleware`, `apps/api/src/http.ts`). A body that is not
+   valid JSON answered `500 Internal server error` and was logged as
+   `[deckpal-api] unhandled`. It is now `400 bad_request` ("Request body is not
+   valid JSON."). An aborted body and a Content-Length mismatch are 400 too; an
+   unsupported charset or Content-Encoding is `415 unsupported_media_type`.
+   Keyed on body-parser's own `type` tags, not a bare `status`, so an unrelated
+   error carrying a status cannot choose its own response.
+2. **Hosted MCP endpoint** (`createCloudApp`, `apps/mcp/src/cloud.ts`). It had no
+   error middleware at all, so express's fallback answered: an HTML page that,
+   outside production, prints the stack with file paths, to a caller who has not
+   authenticated. A body that is not JSON now gets `400` with the JSON-RPC parse
+   error (`-32700`, `id: null`); a body over 1 MB gets
+   `413 {error:{code:"payload_too_large"}}`.
+
+Neither forwards the parser's message, which quotes the offending input.
+
+**Why:** A script author with a typo in their JSON was told the server was
+broken, and every such typo wrote an "unhandled" line to the function logs, which
+is the line someone reads when looking for real faults. On `/mcp` the answer was
+not even JSON, so an MCP client could not show anything useful.
+
+**Implications:** A malformed body on `/mcp` is answered before the token is
+checked (the parser runs first), so it is 400 rather than 401 even with no
+credential. It reveals nothing and costs no database work. Tests:
+`apps/api/src/__tests__/bodyLimits.test.ts` and
+`apps/mcp/src/__tests__/cloud.test.ts`. `SECURITY.md` (Body-size limits),
+`API.md` and `apps/mcp/SPEC.md` say the same.
+
+## 2026-12-05 — Catalog hardening: URL state, search paging and missing-progress totals
+**Decided by:** Claude Fable 5.2, on behalf of Chey (hardening pass; owner to review)
+
+**Decision:** Six rules for the catalog pages, each from a defect reproduced against
+production on this date.
+
+1. **Free-text search params are read as text whatever JSON made of them.** The router
+   JSON-parses search values, so a link the app did not build (`/search?q=151`,
+   `?card=4`) delivers a number. `text()` in `routes/searchParams.ts` keeps numbers and
+   booleans as their text for `q` and `card`; objects, arrays and null still fall back.
+2. **The Pokédex index keeps generation, ownership and search in the URL**
+   (`routes/dexSearch.ts`), with defaults stripped and every change a history REPLACE.
+   The species page's back pill, which is a link and not `history.back()`, carries the
+   filters the index was left on (in memory, for this visit only).
+3. **Typing in a search box replaces the history entry; everything else pushes.** A patch
+   that only changes `q` (`isTypingPatch`) is the box being typed in. Sort, filter, view
+   and page changes remain steps Back returns to. The list route also strips its default
+   params, as the set, deck and search routes already did.
+4. **`GET /search` orders by a unique key, escapes LIKE wildcards, and reports the real
+   total on a page past the end.** The order now ends `, c.number_sort ASC, c.id ASC`.
+   `escapeLike()` (`apps/api/src/http.ts`) is applied to `/search` `q`/`attack`/`ability`,
+   the set page's `q` and the Pokédex `q`. An empty page beyond page 1 counts the same
+   filter instead of reporting 0. The web page separately sends an empty later page to the
+   last page (or the first, when the count is unknown).
+5. **A set with no `user_set_progress` row reports catalog totals with owned 0.**
+   `GET /sets/:setId` counts the three denominators by `recomputeSetProgress`'s own
+   definitions when the caller has no row. The header additionally never prints a
+   fraction of zero: Standard set falls back to the set's card count, other goals read
+   "0 Collected".
+6. **A catalog 404 is "<Thing> not found"; any other failure offers Retry.**
+   `errorState()` in `lib/siteMeta.ts` is the on-page twin of `errorMeta()`.
+
+**Why:**
+- `/search?q=151` silently became a bare `/search`; `?card=4` on Base Set never opened
+  Charizard. Deck-E writes such links in chat.
+- Browsing Gen 7 of the Pokédex, opening a species and going Back reset to "All".
+- Typing "pikachu" with two pauses added three history entries.
+- Paging `q=1&sort=number` returned 720 rows over 12 pages of which 474 were distinct;
+  `q=%` matched all 21,455 cards; `q=pikachu&page=999` said "No cards match" for 231.
+- Signed in, an untouched 102-card set read "0 / 0 Collected" — every set, for a new
+  account.
+- A mistyped card URL read "Something went wrong / No card 'swsh9-TG30'", and a real
+  outage had no Retry.
+
+**Implications:**
+- **The three API changes were not run against a real Postgres.** They are pinned by
+  mocked-client tests that drive the real handlers (`search-paging.test.ts`,
+  `set-progress-baseline.test.ts`); `pnpm dev` talks to production's API, so only the web
+  changes were exercised in a browser. Run the integration suite before deploying.
+- The baseline count is one extra query on a signed-in set read with no progress row,
+  and the past-the-end count is one extra query only on an empty page > 1.
+- Series pages still read missing progress rows as 0 totals; they show a percentage, not
+  a fraction, so nothing wrong is printed, but the denominators there are still absent.
+- `search_cards` (agent tools) has its own SQL and was not changed here.
+- A new catalog page with a search box should use `text()`, `isTypingPatch()` and
+  `stripSearchParams`; a new record page should render failures through `errorState()`.
+
+## 2026-12-05 — Deck hardening pass: import bounds, honest test hand, deck screens that degrade
+**Decided by:** Claude Fable 5.2
+
+**Decision:** Six defects found in a hardening pass over the deck screens and their API are fixed, each in its own commit:
+- **Import, zero count.** A decklist line whose count is 0, or too large to be an integer, is an unparseable line (`UNRESOLVED_CARD`, with the reader's text), for PTCG Live and Mass Entry alike.
+- **Import, line bound.** `POST /decks/import` refuses more than 120 card lines (`IMPORT_MAX_LINES`) with a `400` before any line is resolved.
+- **Test Hand.** `GET /decks/:id/testhand` returns `keepable`. When it is false the note names the cause (no cards, no Basic Pokémon, or the mulligan cap ran out) and the modal shows "No keepable hand" with no opponent-draw count.
+- **Card art.** Deck rows, add-cards results, the test hand, the buy-missing list and legality thumbnails render through `CardImage`.
+- **Tab load errors.** The Battles and History tabs show a sentence and a Retry (`TabLoadError`) when their list fails to load.
+- **Long words.** The strategy guide card and the battle review panel use `overflow-wrap: break-word`.
+
+**Why:**
+- A `0 Pikachu` line parsed as a card. The dry run accepted it, then the write hit `deck_card`'s `CHECK (quantity BETWEEN 1 AND 60)` and the import failed with a 500 that named no line.
+- Import bounded only the text, at 20,000 characters. That is room for about 3,000 short lines, each resolved with sequential queries, so one paste could hold a function and a connection until it timed out. Check and import/fix already bound lines at 60. Import allows 120, twice a legal deck, the same allowance deck odds makes for a list in progress.
+- Every deck has no Basic Pokémon until its first one is added. Test Hand on such a deck ran out the 8-mulligan cap and said "Drew 8 mulligans before a keepable hand — your opponent may draw 8 extra cards" above a hand that cannot start a game.
+- Bare `<img>` art that failed to load (offline, a cold image tier) drew the browser's broken-image glyph with the card name spilling out of a 37px box.
+- The two tabs printed the bare transport error ("HTTP 500") and offered nothing to do about it.
+- One unbroken URL in a strategy guide made the whole deck page scroll sideways at 390px. `anywhere`, already used on the review panel, was tried there first and broke table words mid-word ("Match/up"), which is the defect the review panel turned out to have.
+
+**Implications:**
+- `drawOpeningHand` still reports 8 mulligans for a deck with no Basic Pokémon; `keepable` is the field that says whether the hand counts. `mulligans` and `opponentDraws` are unchanged in the response.
+- A client that sends more than 120 card lines to import now gets a `400`. The web dialog shows it as it shows any refused import.
+- The deck thumbnails now take `CardImage`'s direct-CDN path first, like the card grids.
+- The web changes were rendered against a mocked API at 1280 and 390, not against a signed-in session on the live backend. Screenshots are under `deckpal-data/hardening-1205/decks/`.
+- `API.md` describes `keepable` and both import rules.
+
+## 2026-12-05 — Scanner: a new scan always brings the review list to its top
+**Decided by:** @cheyras, in the 2026-12-05 field session. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:** when a scan lands in the review list, the list goes to its top so the reader sees it land, wherever they had scrolled. There is one exception: a finger held on the list. Then nothing moves under it, "N new ↑" shows, and the list goes to the top as soon as the finger lifts, with no extra wait.
+
+This **amends** the list-scroll part of `2026-11-27-a-flip-is-always-captured-the-same-card-after-a-break-is-a-flagged-row-with-undo.md`, DESIGN §4.5: "do not scroll for them", the 160 px follow zone, and "1 new ↑" for a scrolled-down reader. The rest of that decision stands.
+
+- `handoff.ts listScrolledAway` is now "is a finger on the list" (`data-touch`). The `scrollTop ≥ 160` rule and the one-second quiet period after a user scroll are gone. A wheel, or a flick that has already ended, holds nothing and never defers.
+- The scroll is ours (`handoff.ts scrollListToTop`): duration `clamp(160, distance / 6, 300)` ms on the enter curve, instant under reduced motion. It stops if a finger lands. It runs through `scrollOurselves`, so it is never mistaken for the reader's own scroll.
+- The courier homes on the row while the list moves. The flight has a per-frame step cap (`COURIER_MAX_STEP_PX` = 40, with up to `COURIER_CATCHUP_MS` = 240 extra to arrive). This also fixes the `scanReviewMotion` "h-4: courier jumped ~51 px in one frame" failure that main carried. The 48 px bar was not raised.
+
+**Why:** the owner, 12-05: "when it scans, I'm noticing if we're scrolled down on the page, it's not scrolling up to show it land … which I would rather have it do that." He scanned a Slowking while a Ciphermaniac's row was in view and never saw the Slowking land.
+
+The held-finger exception keeps the 11-27 fix ("I won't be able to start scrolling"): a list that jumps against a thumb is worse than one that waits a moment.
+
+**Implications:**
+- A reader reviewing far down mid-scan loses their place on each landing. That is the trade he asked for, and the Verify step is a separate screen that is unaffected.
+- `tests/browser/scanReviewMotion.mts` 4d now asserts the list is at its top within 400 ms of the row landing, with no pill. The new 4d2 asserts the held-finger case. Five consecutive runs pass at 390×844 and 428×926, with the max courier step at 40 px.
+- If "always" should mean always, even under a finger, drop the `landedAbove && away` branch in `VerifyFeed.tsx`: a three-line change.
+
+## 2026-12-05 — Scanner camera fills the phone's width; the list is one row shorter
+**Decided by:** @cheyras, in the 2026-12-05 field session. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:** on a portrait phone, the scan step's camera square is as wide as the screen. There are no bars beside it, and the square is not cropped. The review list below gets the rest of the height, down to a floor of its header plus one whole row (`SCAN_LIST_FLOOR_PX` = 160). That floor keeps the newest scan visible when it lands.
+
+- **One function sizes it.** `coords.ts cameraSlotHeight(colW, colH)` returns `min(colW, colH − SCAN_TOOLBAR_PX − SCAN_LIST_FLOOR_PX)` in portrait. Off portrait it returns `null`, and landscape and desktop keep the old `flex-[3]`/`flex-[2]` split with the `min(w, h)` square. **Capping the camera** ("at most N px", "at most X % of the screen") **is a change to this function only.**
+- `Scan.tsx` measures the stage with a `ResizeObserver` and gives the camera wrapper a fixed height: the slot plus the 44 px capture bar. The list becomes `flex: 1 1 0` with the floor as its `min-height`. `CameraStage.tsx` and its `squareSide` are unchanged. The box is still the square of the slot it is given, so the 2026-09-04 "actually square" fix stands. The engine, the reticle and the canonical frame are untouched.
+- **Recovering height on a short phone.** The 46 px "Scan" title row folds away on the scan step only when the square would otherwise fall short of the screen's width. Its help button then moves into the capture bar. Of the five sizes measured, only 390×664 needs this. The plan listed "Capture and Voice as overlay buttons on the camera" as the first recovery. It was not needed: the fold alone reaches full width at every measured size, and overlay buttons would compete with the reticle and the status pill.
+
+**Why:** the owner, 12-05, on the black bars beside the camera: he wanted the square viewport "scaled up … to fill the sides", and he accepted a shorter list. His phone in Safari is 428×781. The old slot there was 428×309, a 309 px square with 59 px bars on each side.
+
+**Implications:**
+- Measured on the real route (`tests/browser/scanLayout.mts`, fake camera, no account):
+
+  | Size | Square | Side bars | List height | Title row |
+  |---|---|---|---|---|
+  | 390×844 | 390 | 0 / 0 | 300 | shown |
+  | 428×926 | 428 | 0 / 0 | 344 | shown |
+  | 428×781 | 428 | 0 / 0 | 199 | shown |
+  | 390×664 | 390 | 0 / 0 | 166 | folded |
+  | 1280×800 | 361 (unchanged) | n/a | 271 | shown |
+
+- The list on the owner's phone goes from about 238 px to 199 px, which is its header plus about one and a half rows. Reviewing a long batch means more scrolling, or the Verify step.
+- O6: the longest status lines ("9 scans need you — they're in the list below", "Same card again · kept as a copy") fit the pill at 390 px, so the copy is unchanged.
+- The suite mounts the real `Scan` route under a memory router (`scanLayoutFixture.tsx`) because the live `/scan` needs a sign-in. It measures layout only: the engine's model assets do not load there.
+
+## Follow-up, same day: two whole rows always, and crop before bars
+**Decided by:** @cheyras, on the first build's screens: the camera stays full width, but the list ALWAYS keeps at least two whole rows. At 428×781 the 199 px list showed about one. He preferred a top/bottom crop of the camera to side bars, as long as the reticle stays usable. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**This supersedes the floor and the "not cropped" lines above:**
+- **The floor is two rows.** `SCAN_LIST_FLOOR_PX` = header 52 + 2 × row 148 + gap 10 = **358**. The 148 is a row with its printing control ("pick a printing"), measured at 390 and 428 wide (`scanReviewList.mts` `rowHeights`). An open row is 111 and a row whose printing is known is shorter still, so 148 is the tall case. The 52 is the sticky header (48) plus the rows' top padding (4).
+- **Crop before bars, never into the reticle** (`coords.ts cameraBox`). When the floor leaves the slot shorter than the column is wide, the box stays full width. `object-fit: cover` then crops the picture top and bottom, into the canonical square's empty bands above and below the reticle (`RETICLE_MARGIN_FRAC` 0.06 each). Once the whole reticle (88 % of the square, plus 4 px clear) would no longer fit, the box narrows to the widest that still shows all of it. The side bars come back there, narrower than a square's would be. The engine, the canonical frame and the overlay mapping (`canonicalSquareMap`, valid for any box) are unchanged. Desktop and landscape keep the square.
+- **The status pill hangs from the slot,** not the box, so a narrowed box does not clip it: the pill keeps the column's width.
+
+| Size | Camera box | Side bars | List height | Why |
+|---|---|---|---|---|
+| 390×844 | 390×378 | 0 / 0 | 358 | full width, cropped 6 px top and bottom |
+| 428×926 | 428×428 | 0 / 0 | 390 | the square fits under two rows |
+| 428×781 (owner's Safari) | 348×315 | 40 / 40 | 358 | full width would crop into the reticle |
+| 390×664 | 215×198 | 88 / 88 | 358 | as above, and it is a short screen |
+| 1280×800 | 361 square (unchanged) | n/a | 271 | desktop |
+
+**Implications:**
+- On the owner's phone the list goes from 199 px (about one row) to 358 px (two whole rows). The camera goes from 428 to 348 wide: the bars he disliked come back at 40 px each side, against 59 before WI-3.
+- **390×664 is the hard case.** Two whole rows leave a 198 px camera, and the reticle-safe width there is 215. A card in the reticle is then about 135 px wide on screen. That is still usable, but it is small. If the owner would rather see one-and-a-half rows on that size, the floor constant is the only change.
+- To recover more width, the next steps are: crop into the reticle's own margin (the reticle would sit on the box edge), or move the capture bar onto the picture. Both are owner calls, and neither was taken.
+- `tests/browser/scanLayout.mts` now asserts, at each phone size:
+  - two rows: list ≥ `SCAN_LIST_FLOOR_PX`;
+  - the whole reticle on screen;
+  - a box no narrower than the reticle allows;
+  - no bars at 390×844 and 428×926;
+  - no status line clipped.
+
+  Screens are in `scan-reviews/2026-12-05/screens-wi3b/`.
+
+## 2026-12-05 — Scanner energies: a bare number counts when the picture agrees, a badge asks the picture, and a sure picture names the family
+**Decided by:** @cheyras, ruling on the 2026-12-05 plan (WI-5, WI-7, WI-8). Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:** the resolve ladder (`apps/api/src/scan/resolve.ts`) and the scan list treat a basic energy, and any card whose picture several printings share, in four ways.
+
+1. **A bare number counts when the picture agrees.** A set code plus a number with no denominator (`MEE` + `004`) is honoured only for a set that prints no denominator (`printed-set-code.json` `denominator: null`: SVE, SVP, MEE, MEP). It is confident only when the image index agrees:
+   - the vector's top-1 is the card itself or shares its picture; or
+   - the top-1 is a basic energy of the same type, and no other card of that type in the set is one digit different (MEE 001 and 009 are both Grass, so a Grass picture does not confirm `001`); or
+   - the top-1 is within the margin of the card.
+
+   With no image index at all, a phash within the confident bar may vouch, but never for an energy. Otherwise the answer asks, with the read card first. SVI and every other denominator set never take this rung on a bare number.
+2. **A badge with no number asks the picture.** `"badge+picture"`: when the picture is sure of one same-picture group (`fuse.ts groupVerdict`: its top-1 is decisive against everything outside the group), and exactly one member of that group is in the badge's set, the ladder names that member. If the picture is sure only of an energy TYPE, the answer is that type's family, with the badge's set first. If neither applies, `"badge-set"` lists the set's cards that the picture or the hash nominated, or the whole set when it has at most 30 cards. That list is unconfident and never auto-added. It is skipped when the picture is decisive on a card of another set, because the badge is then a misread.
+3. **A sure picture names the family.** When the picture is sure of a family (one picture, or one basic-energy type) but not of its printing, the response carries `open: { kind, label }` alongside `printingOpen`. The row lands NAMED ("Lightning Energy · which printing?") in a terminal `open` state, for every same-picture family, not only energies. Its choices are ordered: the read set's printings, then the picture's, then the type's, then the newest. A `"name-family"` answer becomes open the same way when the vector's top-1 is among its printings and its whole list is one showable family. An unindexed namesake holds the family back.
+4. **The client** (WI-8):
+   - The picker shows no hash percentages.
+   - "Not this card?" on an open row returns it to unidentified.
+   - An open row counts as a printing to pick, not as an unidentified card.
+   - "Same as last scan" compares open rows by family. It never fires on furniture words ("Energy", "Basic Energy"), or on two reads whose set codes and numbers differ.
+
+**Why:** in the owner's 2026-12-05 session, nine basic energies scanned. Several landed as "needs you" with the right card buried in the list. Others carried the hash's 91 % on two printings of one picture, which he read as a confidence. The plan's ledger (F11–F13, F15–F22, F30, O2, O10) traces each case.
+
+The rulings:
+- a bare number is accepted with guards, and the picture-agreement check is the guard;
+- a row is named at family level when the picture is sure of the family;
+- percentages go;
+- the repeat flag only fires on a specific card or family.
+
+Precision over recall stays the rule: nothing here may add a WRONG confident answer.
+
+**Implications:**
+- Measured on `scripts/scan-bench` (`bench/` under `scan-reviews/2026-12-05/`). The gates were hard and all hold:
+
+  | Set | Before | After |
+  |---|---|---|
+  | Real crops, no frames | AUTO-ID 232, WRONG 0, NEG-FALSE 0/11 | 232 / 0 / 0/11, NAMED-OPEN 28 (truth offered in all 28, in the first 3 in all), WRONG-TYPE 0 |
+  | Real crops, `--strip-frames jitter:4:4` (gate ≥ 233 / 0) | 233 / 0 | 233 / 0, NEG-FALSE 0/11, NAMED-OPEN 27, WRONG-TYPE 0 |
+  | Synthetic White Flare (bar: WRONG ≤ 1, the same row) | 95 / 1 (sv10.5w-033:7) | 95 / 1, the same row; 6 Energy Retrieval rows needs-you → open |
+  | energy-synth (330 basic energies × 5, gate WRONG 0 / WRONG-TYPE 0) | 112 / 2, both of another type (sve-006 read `005`; mee-009 hash-named Therapeutic Energy) | 112 / **0**, WRONG-TYPE **0**; NAMED-OPEN 1242 (truth offered in all 1242, in the first 3 in 833); needs-you 1536 → 296 |
+
+  energy-synth by era class (`by-era.ts`; X is placeholder art, so not a fair row):
+
+  | Class | Rows | AUTO-ID before → after | WRONG | NAMED-OPEN after | needs-you before → after |
+  |---|---|---|---|---|---|
+  | A (code + bare number) | 200 | 27 → 27 | 2 → 0 | 159 | 171 → 14 |
+  | B (number pair) | 1145 | 85 → 85 | 0 → 0 | 1018 | 1060 → 42 |
+  | C (no number) | 65 | 0 → 0 | 0 → 0 | 65 | 65 → 0 |
+  | X (placeholder art) | 240 | 0 → 0 | 0 → 0 | 0 | 240 → 240 |
+
+- The energy-synth dataset, the era audit (`energy-eras.data.json`) and the per-class table are WI-5a/5c. See `scripts/scan-bench/README.md`.
+- **Two more narrowings, both from energy-synth:**
+  - **The hash may not name a card alone when a basic energy is among its next four matches** (`artFamilies.ts hashMayNameAlone`, the `/scan` route). A special energy is printed on the basic energies' template: the hash named Therapeutic Energy at distance 6 for a MEE Basic Grass Energy whose picture the vector was sure of. The resolve leg decides those now. Real crops and White Flare are unchanged by it.
+  - **An open energy family is listed whole** (`resolve.ts familyList`), up to 50 printings (Fighting). Cards outside the family only fill up to the old 25. Cut at 25, the list left the truth out of 383 of 1241 named rows.
+- The first attempt widened rung 2 to any set badge. It cost three real-crop AUTO-IDs (229): a misread badge plus a picture decisive on another set's card. Rung 2 now steps aside whenever the picture is decisive elsewhere. That narrowing is the plan's fallback ("require a second signal").
+- energy-synth with `--strip-frames siblings:4`: AUTO-ID 178 → 178, WRONG 2 → 0, WRONG-TYPE 2 → 0, NAMED-OPEN 1179, needs-you 1470 → 293.
+- **Not measured:** the field gates (18/18 non-energy field cards, ≥ 8/9 field energies). The 2026-12-05 field dataset needs the scan-flags endpoint, which answered 401, and this round does not sign in.
+- The response gains `open`, `badge+picture` and `badge-set` (API.md). Older clients ignore `open` and see an unconfident, printing-open answer, as before.
+- `catalogPort.bySet` caps a set listing at 31 rows: one past `SMALL_SET_MAX`, so a bigger set is recognised and not listed.
+
+## 2026-12-05 — Scanner: hold the hash claim until the resolve leg reports
+**Decided by:** @cheyras, through the 2026-12-05 scanner round plan: **Option 1, keep it off; the flag and the bench's hash-first line stay.** Drafted by Claude Opus 5.5 on behalf of @cheyras. The owner confirms it at the round's PR review. No code changes: the flag ships `false`.
+
+**Decision:** keep `HOLD_HASH_CLAIM` off. As originally proposed: `HOLD_HASH_CLAIM` in `apps/web/src/scan/ui/identity.ts` chooses between two behaviours. It defaults to `false`, which is today's behaviour.
+
+- **Off (today).** The tie-gated dHash names a card on its own (distance at most `PHASH_SOLO_MAX` = 7, and `TIE_MARGIN` clear). The capture then settles at once and lands in the review list under the hash's name. If the resolve leg (vector + OCR + `/scan/resolve`) later confidently names a different card, `Scan.tsx`'s late correction (`narrowedIdentity` → `feed.resolveRow`) swaps the row.
+- **On.** The hash's claim is held (`IdentityState.heldClaim`). The capture stays `pending` on the camera, and the pill reads "Scanned ✓ identifying…", until the resolve leg reports. It then settles once, with the name today's late correction would have left on the row:
+  - the ladder's confident answer when that answer is a different card;
+  - otherwise the hash's card, with its identity and meter.
+
+  The final card is the same in both settings; only the time a name first appears changes. The one exception is the 12 s fuse (`IDENTITY_BACKSTOP_MS`). If the resolve leg never reports, a held claim settles `needs-you`, with the hash's card first in the picker, rather than an unconfirmed name. With the flag on, the identity record gains `hashClaim`: the card the hash said, whatever the capture became.
+
+**Why this is a call, with the numbers:**
+
+*Where a wrong hash name shows today.* The pill does not show it: since #419 it waits for the final name. The tray thumbnail does not show it either: a tick, no name. The **review-list row** does. It shows the hash card's name, set and number, catalogue art and "Match N% · dist D", and it starts loading that card's printings. This lasts from landing until the resolve answer arrives:
+- landing = the hash's answer + `DURATION.confirmTick` (240 ms) + the 420-720 ms courier;
+- an estimated ~2-2.5 s at p50 and ~4 s at p90 on the field timings below.
+
+The swap does not happen at all, and the wrong name stays, when the reader has already ticked the row as verified, changed its quantity, or has its picker open (`narrowedIdentity`'s guards and `pickerRowRef`). The hold covers those cases too.
+
+*How often (bench, `scripts/scan-bench/bench.ts`, new "hash-first" line):*
+
+| set | hash-named alone | hash wrong | resolve leg confirmed / silent / overruled |
+|---|---|---|---|
+| real crops (276 cards, 7 datasets incl. field 11-25/26) | 8 (2.9 %) | 0 | 7 / 1 / **0** |
+| synthetic White Flare captures (104) | 14 | 1 (Joltik → Raticate, 5 bits) | 13 / 0 / **1** |
+
+With the hold on, the synthetic run goes from WRONG 1/96 to **0/96** and from AUTO-ID 95 to **96**. The real-crop numbers are unchanged (232/276, WRONG 0). The owner's 2026-11-27 field captures, 37 settled identity records, include **0** hash-named captures, because real camera crops sit 10-13 bits from the right card and the hash names alone only at 7 or less. The October telemetry (09-07..09-27) has 10 of about 135. The owner's Lillipup → Herdier row read "dist 12", so the ladder, not the hash, named it (#416). **The hold would not have changed that row.**
+
+*What it costs (owner telemetry, `msToResolve` of identity records):*
+- The resolve leg reports at p50 **3.7 s** and p90 **5.3 s** after the shutter (Nov 2026, n=31, none backstopped); the October numbers are 4.1 s and 7.1 s (n=106).
+- The hash's claim lands at p50 **1.1 s** (n=10, Oct; 0.4-4.2 s).
+- So on a hash-named capture the hold adds roughly **2.6 s at p50 and ~4-5 s at p90** before the thumbnail leaves the camera.
+- No other capture waits longer: anything the hash does not name already waits for the resolve leg.
+
+**Options for the owner:**
+1. Keep it off (today). The first name is ~2.6 s faster on the ~3 % of real captures the hash names alone. A wrong first name was measured 0 times in 276 real crops and once in 104 synthetic blurred and glared ones, and it is corrected in place within seconds unless the row was already touched.
+2. Turn it on. No hash name is ever shown before the resolve leg has had its say, which is the "precision over recall" ruling applied to timing. The cost is ~2.6 s (p50) more on the camera for that ~3 %. A capture that would otherwise show a name unchecked shows "identifying…" and, at the 12 s fuse, asks.
+
+**Implications:** Flipping it is one constant. Nothing else in `Scan.tsx` changes, because the late correction becomes a no-op when the row lands already corrected. `bench.ts --hold on` scores the on setting. If it is turned on, watch `hashClaim` against `cardId` in the identity records: a mismatch is a wrong name the hold kept off screen.
+
+## 2026-12-05 — Scanner picker searches the whole catalogue
+**Decided by:** @cheyras, in the 2026-12-05 field session (ledger O4, the way out for F17–F19). Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:**
+
+1. **A search box in the row picker.** On the Verify list, the "Which card is this?" picker (`AlternatesPopover`, `searchable`) has a "Search cards" box under its title. The OCR read stays as a chip under the box. The chip is no longer drawn with a search icon, because it is not an input. Typing two or more characters asks the same public catalogue search the header uses (`GET /api/search`, `q`, 20 results, newest set first). It asks after a 250 ms pause and aborts the previous request, so a slow answer to an abandoned query never renders.
+2. **Results replace the suggestions while there is a query.** Cards from the set the read pointed at come first; otherwise the catalogue's order is kept. A result shows no percentage, because the catalogue did not look at the capture. Clearing the box brings the suggestions back. A failed search says "Search is unavailable" and leaves the suggestions in place.
+3. **A result is picked exactly as a suggestion is.** `toSearchCandidate` (`pickerSearch.ts`) gives it the picker's shape (`from: 'search'`, no distance or confidence), and `toPickedMatch` turns it into a reader's pick. Scan.tsx `correctEntry` then names the row (`feed.resolveRow`) and loads its printings, so the row asks "Which printing?" like any other pick, and Add waits for that pick.
+4. **The keyboard.** On focus, the list scrolls the row to just under its sticky header. If the box would still sit below what is visible (the list's bottom edge above the Add bar, or the visual viewport when the keyboard shrinks the page), the list scrolls on until it does not. This runs again when the visual viewport resizes, as the keyboard arrives. The picker keeps its height at focus as a minimum, so a shorter "Searching…" state cannot let the list scroll back under the keyboard. The input is 16 px so iOS does not zoom.
+5. **Ranking and percentages of the suggestions are unchanged** by this change. The suggestion markup is untouched; the WI-8 branch owns them.
+
+**Why:**
+- On 12-05 the Grass, Water and Fighting energies (MEE 001, 003, 006) landed in "Needs your input" with the right card absent from the picker (F17–F19), and the only way out was "Discard and retake". The owner asked for search (O4).
+
+**Implications:**
+- `tests/browser/scanPickerSearch.mts` (suite `scan-picker-search-proof`) checks this at 390×844, 428×926 and 428×781 with touch, and at 1280×800. iOS cannot be run on this Windows machine (`tools/ios-sim` is macOS-only), so the keyboard is modelled two ways: as an overlay (box above a 336/346 px keyboard: at 428×781 its bottom is at 384 against a keyboard top of 435) and as a shrunk page (viewport 346 px shorter: box at 306–340, Add bar at 381). In the shrunk 435 px page there is room for the box but not for the results under it, so they need a scroll. A real-device check on the owner's phone is still owed.
+- When WI-8's read-set ordering (`orderCandidates`) lands, `readSetFirst` here should use it, so suggestions and results agree.
+- Prefilling the box (for example with the row's label) is not done. Open rows belong to WI-8.
+
+## 2026-12-05 — Scanner reads the number strip off several frames of the card and believes only a key two frames agree on
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The scanner reads the bottom strip of up to four LATER frames of
+the same presented card. When the capture crop's own OCR read found no number
+pair, it fills one in (with its set code) only if at least two frames read the
+same pair and no other pair has as many votes. When the capture read a pair of
+its own, frames that agree on a DIFFERENT pair and outvote it may replace it,
+but only if the card the new pair resolves to is the one the read name or the
+picture already point at (owner ruling, same day, below).
+
+- **Where the frames come from.** While the presentation episode (#419) is
+  WATCHING the card just captured and the engine still locks that track, the
+  page grabs a re-warped crop of the latest frame (`ScanEngine.capture`), at
+  most one every 250 ms, inside 2.5 s of the shutter, at most four
+  (`scan/ui/stripReread.ts`, `REREAD_DEFAULTS`). A different card, a broken
+  episode or a lost lock ends the session. The grab is a warp and a JPEG
+  encode, no OCR.
+- **When they are read.** After the capture's own read returns, in the same
+  OCR worker, strip band only (no name band, no corner or escalation rung), as
+  the frames arrive. Reading stops the moment more frames could not change the
+  answer (`stripVoteSettled`): a capture whose own pair two frames back stops
+  there, and nothing runs past 7 s from the shutter. OCR stays off the capture
+  path.
+- **The vote** (`scan/ocr/stripVote.ts`, pure):
+  1. The capture's own pair counts as ONE vote. It is replaced only when at
+     least two frames agree on a different pair (rules 2, 2b) that outvotes it
+     — the capture plus every frame that read the capture's pair — and only
+     through the guard below. A tie with it, or no majority among the frames,
+     leaves it as it is.
+  2. A re-read pair counts only if at least `STRIP_AGREE_MIN` (2) frames read
+     the same number and denominator, and it beats every other pair outright.
+     A tie is no answer.
+  2b. A re-read pair must look printed: the number zero-padded to the
+     denominator's width (2+ digits) and not zero. Frames of one card share its
+     blur and on the bench agreed on misreads like `03/159`, `00/1`; every
+     right pair on the real-crop bench is three digits over three.
+  3. The set code is taken only from frames on the agreed pair, by majority. A
+     badge with no number never votes.
+  4. Nothing else changes: name, `pass`, `ms` stay the capture's.
+- **The override's guard** (`scan/ui/stripOverride.ts`, owner ruling
+  2026-12-05: "only if the agreed pair is consistent with the identity evidence
+  already in hand ... If the agreed pair points to a different card than the
+  name/picture, do not override; the row asks as today"). The proposed read is
+  resolved first and kept only when the ladder is sure of one card and, if the
+  read name is long enough to say anything, it is that card's name (number-only
+  words such as the HP are ignored); with no readable name, the card must be
+  among the picture's candidates (phash top matches or the image vector's).
+  Otherwise the capture's own read is resolved instead, exactly as before. Both
+  happen before the identity is decided. The device and the bench call the same
+  function.
+- **It lands once.** The voted read is folded into the single read handed to
+  the resolve leg, before the identity is decided. A row never lands as
+  needs-you and then changes itself, so the 2026-09-07 ruling ("If it isn't
+  totally resolved, it stays in the side") holds, and a row the user
+  confirmed is never touched. `identityRecord` gains `stripVote`
+  ({frames, votes, pairs, used, overrode?, rejected?}) for telemetry.
+
+**Why:** The single capture crop finds a number pair on 29 of 116 real
+full-resolution crops (#416). Re-reading that one frame harder bought as many
+wrong numbers as right ones. A wrong read is a property of one frame's pixels;
+two frames agreeing on the same wrong pair is much rarer than on the right one.
+
+Measured (right / wrong number pairs and set codes on cards with printed
+truth; AUTO-ID = identified without asking; WRONG = confident wrong identities).
+"fill only" is the first cut (frames used only when the capture read no pair);
+"+ override" adds the guarded override.
+
+| bench | frames | pair right | pair wrong | code right | code wrong | AUTO-ID | WRONG | needs-you |
+|---|---|---|---|---|---|---|---|---|
+| real crops (276; pairs scored on 116 full-res) | none (before) | 29 | 5 | 19 | 3 | 232 | 0 | 44 |
+| | jitter σ4 ×4, fill only | 32 | 5 | 20 | 3 | 233 | 0 | 43 |
+| | jitter σ4 ×4, + override | 33 | 4 | 20 | 3 | 233 | 0 | 43 |
+| | jitter σ8 ×4, fill only | 33 | 5 | 20 | 2 | 233 | 0 | 43 |
+| | jitter σ8 ×4, + override | 34 | 4 | 20 | 2 | 233 | 0 | 43 |
+| synth White Flare (104) | none (before) | 44 | 9 | 6 | 3 | 95 | 1 | 8 |
+| | jitter σ4 ×4, fill only | 46 | 9 | 7 | 2 | 95 | 1 | 8 |
+| | jitter σ4 ×4, + override | 46 | 9 | 7 | 2 | 95 | 1 | 8 |
+| | 4 sibling renders, fill only | 78 | 9 | 15 | 0 | 101 | 1 | 2 |
+| | 4 sibling renders, + override | 83 | 4 | 17 | 0 | 102 | 1 | 1 |
+| video replay (175 captures, 21 videos) | none (before) | 8 | 5 | 3 | 14 | — | — | — |
+| | real later frames, default plan | 10 | 5 | 4 | 14 | — | — | — |
+
+Wrong reads and WRONG identities did not rise on any bench. The real-crop
+datasets hold one frame per capture, so "jitter" re-warps the capture crop with
+its corners moved (a pessimistic proxy: the frames share all the blur) and
+"siblings" uses the other synthetic renders of the same card (an optimistic
+proxy: fully independent draws).
+
+- **Energy Retrieval (`WHT 082/086`).** On siblings it resolves without asking
+  on three variants that asked before (fill), and the override adds 082:2,
+  whose capture read `08/006`: three frames agreed on `082/086 WHT`, the read
+  name is Energy Retrieval, and it now resolves to sv10.5w-082. sv01-171
+  resolves on two more variants.
+- **The overrides.** Siblings: 5 proposed, every one replacing a wrong capture
+  pair, all 5 kept and all now right. Real crops σ4: 4 proposed; 2 kept
+  (denominators fixed, `157/163` → `157/165`, `121/162` → `121/182`, both
+  right), 2 rejected by the guard (one row still identified by its picture,
+  one still asks). σ8: 2 kept; one is a low-resolution crop whose kept pair
+  fixed the denominator but still reads 125 for 126, and the ladder still named
+  the right card. Synth σ4: 1 kept (`001/006` → `081/006`, Cheren, right card).
+  No override changed a confident identity to a wrong one.
+- **Video.** The replay uses the real later frames the engine sees, but YouTube
+  footage is 480–810 px across the card and often captioned over its bottom,
+  so its strips mostly cannot be read. The default plan proposed no override;
+  a 125 ms plan proposed one (wrong capture pair → right), counted before the
+  guard because the replay does not run the resolve ladder.
+- The one WRONG on synth (a phash match) predates this.
+
+**Cost per presentation:** up to four extra warps + JPEG encodes on the main
+thread while the card is watched (the same work as one capture each). Strip
+reads: median 206 ms per frame in node on the video frames against 888 ms for a
+capture read (about 23%), at most four, read as they arrive and stopped as soon
+as more could not change the answer. With the override, a capture that read its
+own pair now reads frames too, but stops after the first two that agree with
+it (about 0.4 s of OCR, and the second frame arrives ~0.5 s after the shutter).
+A proposed override costs one extra resolve round trip when the guard rejects
+it. The resolve can wait at most until 7 s after the shutter, inside the 8 s
+embed budget and the 12 s identity backstop.
+
+**Implications:**
+- The re-read helps only when the user holds the card long enough for later
+  frames: on the video replay the default plan found 2+ frames for 66 of 175
+  captures. A quick swap gets the capture read alone, as before.
+- Owner ruling 2026-12-05 (this file's second commit): a strip vote may
+  overrule the capture's own pair, guarded as above; a row whose override is
+  inconsistent asks as it did before.
+- Not decided here (owner): whether to shorten the gap (4 frames at 125 ms
+  gained 5 pairs on video against 2, no new wrongs), and whether older sets
+  that print unpadded numbers should get help from the re-read (rule 2b
+  excludes them).
+- Unverified: real-phone frame-to-frame independence and timing on an iPhone;
+  the bench numbers are the floor and ceiling of what the phone will see.
+- Benches: `scripts/scan-bench/bench.ts --strip-frames jitter:K:SIGMA|siblings:K`
+  and `scripts/scan-bench/video/replay.ts --rereads N` +
+  `scripts/scan-bench/video/strip_vote.ts`.
+
+## 2026-12-05 — Scanner review: Add waits for every printing; the toast counts cards
+**Decided by:** @cheyras, in the 2026-12-05 field session. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:**
+
+1. **Add waits for every printing.** A named row whose card has more than one printing to choose from, with none chosen, blocks Add. The bar reads "Pick printings for N cards", where N counts rows. It looks disabled (`aria-disabled`) but stays tappable. A tap sends nothing: it scrolls to the first such row and pulses its printing select. With nothing left to pick, the bar reads "Add N cards" as before. The "N scans unresolved — commit without them?" question for unidentified rows is unchanged (2026-09-05 ruling) and comes after the picks.
+   - The row no longer takes the primary printing on its own (`Scan.tsx loadVariants`), and neither does the commit path (`commit.ts planCommit`). A row takes a printing by itself only when exactly one is there to take. Otherwise it waits for the reader, or the voice.
+   - A right swipe in swipe review does not accept a card whose printing is not picked. The card springs back and its select is brought forward.
+2. **Which printings decide.** Only the **standard** tier counts (`FeedVariant.tier`), for example Normal and Reverse Holofoil. One standard printing plus stamped or special ones (Play! Pokémon and Prize Pack stamps) resolves to the standard one, with no pick. A card with no standard printing counts all of them. This is the planner's default for a question the owner has not answered. It is one constant: `printing.ts SPECIAL_PRINTINGS_FORCE_A_PICK` (false). Setting it to true makes every printing count.
+3. **"Added N cards" counts cards.** The toast prints the sum of the copies written (`feed.ts commitCounts`, `CommitResult.cards`). That is the same sum the Add button showed. The API's `applied` counts lines after folding, one per printing, which is why "Add 10" used to become "Added 8". If the server applied fewer lines than were sent, the toast says "Added some of these — check your collection." and logs it, rather than print a number that may be wrong.
+4. **Smaller fixes in the same pass:**
+   - **O1:** re-entering the scan step replays no old status event (`statusLine.ts initialStatus(now, seen)`). A successful Add forgets the "Same card again" flag of the rows it sent.
+   - **O5:** a row says "You picked this card" for the reader's pick. It says "Matched from the printed number" only when a printed-key rung named it (`FeedEntry.namedBy` / `resolvedBy`).
+   - **O7:** when the count chip's named form does not fit, it reads "N repeated" and never cuts a word.
+
+This **completes** the 2026-09-04 "no silent default" ruling for the scanner. It **amends** the first Implications line of `2026-12-05-scanner-review-leftovers-printing-pick-has-no-preselection-one-reachability-answ.md` ("A row still commits its primary printing if the reader never picks …"): it no longer does.
+
+**Why:**
+- The owner, 12-05, on the energies: the scanner should not "just pick one" when a card comes in more than one printing.
+- Asked about the "Add 10" → "Added 8" toast (F09, F29), he wants the number he tapped to be the number he is told.
+- The "Which printing?" placeholder from the leftovers branch was cosmetic while the commit still sent the primary behind it. Now it is true.
+
+**Implications:**
+- A batch of energies, each with Normal and Reverse, needs one pick per row before Add. That is the trade the ruling asks for. Voice picks count.
+- `tests/browser/scanReviewList.mts` covers this at 390×844, 428×926 and 1280×800:
+  - three rows read "Pick printings for 3 cards";
+  - a tap sends no batch, shows the first row and pulses its select;
+  - picking all three gives "Add 3 cards", then "Added 3 cards to your collection.";
+  - one row of three copies gives "Add 3 cards" and "Added 3 cards";
+  - every `variantId` sent is the one the reader chose.
+- Unit tests:
+  - `add-waits.test.ts`: tiers, the three `commitGate` outcomes, the O1 replay (reproduced without the fix, absent with it), and the chip's short form.
+  - `commit-counts.test.ts`: 10 rows with three copies of one printing make 8 lines and 10 cards.
+- The "pill is never 'same' after returning from Add" check is a unit replay of the status clock, not a browser run. The browser fixture has no camera step.
+
+## 2026-12-05 — Scanner review leftovers: printing pick has no preselection; one reachability answer per page
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Three leftovers from the 2026-11-27 White Flare scan session (SCAN-SPEC S5) were checked against current main.
+
+1. **"Pick a printing" on every row.** The rule the owner asked for is already the code: `printingState` (`scan/ui/printing.ts`) resolves a card with one catalog printing straight to its chip, and `variantConfidence` (`@deckpal/matching`) requires a choice only above one legal variant. The prompt was on every row because every White Flare common and uncommon has three or four standard printings (Normal, Reverse Holo, Poké Ball and Master Ball reverses; measured over all 86 cards via `/api/cards/:id`). Only the five Double Rare ex have one standard printing. That rule is unchanged. What did change: the printing select in the list row (`FeedEntryCard`) and in swipe review no longer shows the primary printing as chosen before the reader chooses. It shows a disabled "Which printing?" placeholder. A `<select>` fires no change event for the option already showing, so a reader holding a Normal copy, the commonest printing, chose "Normal" and the row stayed orange. Every printing, the primary included, is now a real pick.
+2. **The launcher over the last row's controls.** #417's `data-fab-bar` / `data-fab-clear` already fixed this. Re-measured with `tests/browser/scanReviewList.mts` at 428×926, 390×844 and now 1280×800: no overlap with the last row's controls, the Add or Verify button, or the bin's last row. No code change.
+3. **`/api/me` 401s.** This is not a signed-out loop. The 401s are the offline banner's reachability probe, which is uncredentialed by design. #417 throttled the per-focus re-probe. One cause remained: the hook lives in AppShell's `PwaUi`, and AppShell remounts on public/private navigation, on chromeless pages, and on the identity key, and each mount probed again. On deckpal.app, signed out, /series → /auth → /series → /features → /pokedex → /auth → /search made 4 probes in 21 s. The probe's answer and its in-flight request now live at page scope (`createProbeState` in `lib/connectivity.ts`). A mount asks only when a focus would, and joins a probe already in flight. The same walk on this branch makes 1 probe, and React StrictMode's dev double-mount no longer makes 2.
+
+**Why:** Owner ruling 2026-09-04: identity and printing carry separate confidences, and a multi-printing card needs the reader's pick, with no silent default. A select that shows the primary as already chosen is a silent default that also cannot be confirmed. The probe changes how often it runs, not what it does.
+
+**Implications:**
+- A row still commits its primary printing if the reader never picks (`commit.ts` fallback, unchanged). Blocking Add on an unpicked printing is the remaining step of the 2026-09-04 ruling and needs an owner decision.
+- `useConnectivity` state is now per page, not per mount. `online`/`offline` events still always probe, and the offline back-off is unchanged.
+
+## 2026-12-05 — Scanner says so when a flip was missed
+**Decided by:** @cheyras, through the 2026-12-05 review plan (WI-10, ledger F25 and F14). Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:**
+
+1. **A record of every missed card.** `apps/web/src/scan/ui/missedFlip.ts` watches the auto-capture verdict each tick (Scan.tsx feeds it; it changes nothing the policy does). A run of at least 3 *uncovered* lock ticks (about 375 ms at 8 Hz) that ends with the card gone for 3 ticks, with no capture during it, is an **episode miss**. Uncovered means the presentation machine is IDLE or BROKEN, the states in which a lock is a card the policy should take. A card back is not a card. The record says which gate held each tick (`size`, `focus`, `busy`, or `unsteady` when the machine had nothing to offer), how long the run lasted, and how long after the last capture it started. It goes out as an `episode-miss` event inside the existing image-less `tick-trace` record (`flags.ts recordTraceEvent`). There is no server change.
+2. **The card just taken leaving is not a miss.** After a break, the card just taken usually stays locked for a few ticks while the hand lifts it away. A lock within `QUIET_MAX` of the last capture's look counts as that card leaving, whatever its track. So does an unsteady lock on the capture's own track. These ticks are counted separately (`departTicks`).
+3. **The reader is told only while flipping, and only for a real hold.** The status line shows **"Missed one — hold it a moment"** (its `notice`: priority 1, 2 s dwell) when two things hold. The run was at least `MISS_NOTICE_MIN_LOCK_TICKS` = 5 ticks (about 625 ms). And there was a capture in the 3 s before the miss, or a new card locks within 1.5 s after it, in which case the notice shows on that lock. A single card set down out of the size gate's reach and picked up again is recorded and says nothing.
+4. **The notice keeps its 2 s against the next card's capture.** In `statusLine.ts`, a new capture used to preempt any lower-priority line at once. It no longer preempts an active notice. "Captured" shows after the notice's dwell if it is still current. Without this, the next card, usually taken within half a second, wiped "Missed one" before it could be read.
+
+**Why:**
+- F25: Nidorina was never captured during the fast-scan test (F14), with no row, no needs-input entry and no trace. The owner could not tell whether it was his mistake. WI-0 (reading the production tick traces) was skipped by the owner, so this ships the record that would answer that next time, plus the one line that tells him while it happens.
+- Measured on the offline video replay (`scripts/scan-bench/video`, run `runs/wi10-miss2`: the 7-video set plus the stack-flip set, 10 videos, 1049 s of labelled card appearances, 117 appearances that locked and were never captured):
+
+  | notice bar | notices | over a missed card | false | false per 60 s of cards |
+  |---|---|---|---|---|
+  | 3 ticks | 52 | 39 | 13 | 0.74 |
+  | **5 ticks (shipped)** | **32** | **30** | **2** | **0.11** |
+
+  Records are the same at both bars: 60, of which 45 fall on a missed card. Of the 13 false notices at 3 ticks, 11 were short size-held runs inside a card that was taken: the card just captured, lifted and re-identified. The 5-tick bar removes those. The 2 that remain are both on RLULfTjTFSs: one inside a taken card's stretch, one before the first labelled card. On the 12-card flip, held-card and set-down unit tests (`__tests__/missedFlip.test.ts`) the notice never fires.
+- Captures are unchanged: on the 7-video set, captured 66/192 (34%) with 1 confident-wrong (a transition), the same as before. On the flip set (`flip_swaps.py`), swaps taken within 2 s are 99/177 (56%), and 84/122 (69%) of those not held for size, also the same as before.
+
+**Implications:**
+- **Coverage is 49%, not the plan's 80%.** 57 of the 117 uncaptured locked appearances get a record (35% on the 7-video set, 54% on the flip set). Of the 60 without one: 31 had fewer than 3 uncovered ticks (a glimpse the reader would not have seen either), 26 were judged to be the last card leaving (a new card that looks like the last one, such as two energies of one type), and 3 never left WATCHING (the machine never saw a break, which no tick-level signal can tell from the card staying). All gates in the footage were the size gate, because the videos cannot bring a card closer. The field record will show the device's mix.
+- The thresholds can be swept offline without replaying video: `missed_resim.ts --tuning`, scored by `missed_flips.py` (README in `scripts/scan-bench/video`).
+- The episode-miss record is the evidence that F27 lacked. Reading it still needs the owner-gated `/api/dev/scan-flags`.
+
+## 2026-12-06 — Owner auto-approve runs on pull_request, not pull_request_target
+**Decided by:** Chey (the owner asked to get the PR flow working again); built by Claude Opus 5.5
+
+**Decision:** `.github/workflows/owner-approve.yml` now triggers on `pull_request`
+(the same activity types as before) instead of `pull_request_target`. Nothing else in
+the job changed. It still checks that the PR author is the owner and that the head
+branch is in this repository, and it still makes one API call to approve the PR.
+
+**Why:**
+- **GitHub blocks the old trigger.** From 2026-12-02 GitHub enforces a default Actions
+  policy that blocks `pull_request_target` on public repositories that have no event
+  policy of their own.
+- **Every run failed.** All five PRs opened on 2026-12-05 hit `startup_failure`, so none
+  was approved, and the ruleset's one-approval rule blocked every merge without `--admin`.
+- **GitHub recommends `pull_request`.** Its guidance is to use `pull_request` when a
+  workflow needs no secrets, and this job needs none.
+- **The scopes are right.** A branch in this repository gets the requested
+  `pull-requests: write`; a fork gets a read-only token.
+- **No settings change.** Allowing `pull_request_target` would mean a repo-level Actions
+  policy, which is an infrastructure setting (B9) and weaker than GitHub's default.
+
+**Implications:**
+- **The workflow file comes from the PR's merge ref.** Anyone who can push a branch here
+  could edit it, so with write access a collaborator could make it approve their own PR.
+  Today only the owner has write access. If collaborators are added, move the approval
+  behind a policy or drop this workflow.
+- **Waiting PRs need a new event.** A PR opened before this change needs one to be
+  approved: close and reopen it, or push to it.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-06_
