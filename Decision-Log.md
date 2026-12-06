@@ -27221,6 +27221,244 @@ Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11
 - **A desktop bug the recording found:** a mouse drag on the card image started the browser's native image drag and cancelled the pointer after one move. The card wrapper now prevents `dragstart`.
 - **Not done here:** the camera's courier/stack hand-off and row height changes when a printing list loads. The owner should judge those on a phone first.
 
+## 2026-11-27 — A flip is always captured; the same card after a break is a flagged row with Undo, not Already scanned
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The scanner stops asking the camera "is this the card I already scanned?" and asks "has the card I took stayed in view since?" (design: `.cache/tack-2026-11-27/scan/DESIGN.md`, by the design advisor). This supersedes the 2026-11-26 decision's blocking "Already scanned" and its "Tap to scan again".
+- **The presentation episode** (`scan/ui/presentation.ts`, one pure machine). A capture opens an episode.
+  - **WATCHING:** the card stays in view. Nothing fires. The pill says "Scanned ✓ {name}", a positive statement that is true by construction. "Scan again" stays on it.
+  - **BROKEN:** a hand over the card, the card leaving, the look moving off it. Any break, then a steady card, is captured. Always.
+  - Each tick is classed by the lock's look against the episode's reference (the median of its first three steady lock looks). When nothing is locked on the episode's spot, the **spot look** stands in: the engine's look of whatever lies on that quad now (`EngineState.spotLook`, `engine.watch`). So a detector dropout over an untouched card reads quiet, and a hand reads hard.
+  - **Thresholds (the design's starting values):** quiet ≤ 0.60, hard > 0.90 or a null look. A break is 2 hard ticks in 12 (1.5 s), or 1 hard and 2 soft. A drift is 8 soft ticks with no hard tick, and fires a silent probe. The settle after a break is 2 steady lock ticks.
+  - **Two track rules added to the design (supporting evidence, never proof):** the tracker re-identifying the lock on the card's spot counts as one hard tick (`reidIsHard`). After a break, a track the episode never saw fires on its lock as a fresh lock does (`freshTrackFires`). See the deviations below.
+  - **The old policy is removed, not left running beside it:** the per-track refractory, `regions.ts`, `rearm.ts`, `REPEAT_OFFER_MS` and the repeat hold.
+- **Same card or not is decided afterwards, by identity** (`scan/ui/repeat.ts`), against the capture the episode broke from:
+  - a different card is a row;
+  - the same card is a row **flagged "Same as last scan"**. The pill says "Same card again · kept as a copy" with **Undo** for 4 s, and the row carries the chip;
+  - unknown is a row;
+  - a drift probe of the same card at a close capture look (≤ 0.60) is dropped. It is the only capture ever dropped, and nobody saw it happen.
+  - Same means equal card ids, or else equal OCR names (≥ 4 letters) with numbers equal where both have one.
+  - Two rows stay two rows (2026-09-07). There is no merge.
+- **The kill switch:** `SAME_AFTER_BREAK: 'keep-flagged' | 'ask'` in `repeat.ts`, default `'keep-flagged'`. `'ask'` holds the thumbnail in the tray with "Same card again — add a copy?" (Add copy / Skip), adds nothing until tapped, and skips it when the next capture fires.
+- **The capture flash:** 540 ms (`DURATION.instant + DURATION.slower`). It rises to 0.92 in 50 ms (linear), holds to 120 ms, then falls on `EASE.enter`, fired at the shutter. The captured quad's outline goes white for the hold.
+  - Reduced motion keeps it: peak 0.5, no hold, gone over `DURATION.fast`.
+  - Captures are never closer than 400 ms (`MIN_FIRE_GAP_MS`), so it stays under 3 flashes a second.
+- **The status pill** (`scan/ui/statusLine.ts`, pure). Facts go in; a priority order, enter delays, minimum dwells and exit holds decide what shows. "Already" appears nowhere.
+  - The pill says "Captured ✓" for at least 1.2 s.
+  - "Scanned ✓" waits 1.5 s after the capture (S1).
+  - Aiming advice is not offered while a card is being watched.
+  - While "Scanned ✓" shows, the tray thumbnail or list row it is about carries a 2 px `ring-action-primary`.
+- **The camera → list hand-off** (`scan/ui/handoff.ts`): one capture, one visible image, at every frame.
+  - The tray slot and the row picture are inserted hidden. Each leg's courier is made in the same frame and homes on its target every frame (requestAnimationFrame, transform and opacity only; a documented exception to `ui/motion.ts`'s WAAPI rule). It is swapped for the target on the landing frame.
+  - Landings queue at least 150 ms apart. The bin stays newest first, in shutter order even when cards settle out of order (`feed.addArrival`).
+  - A reader who has scrolled the bin is not scrolled. A landing above them moves the scroll position by exactly the insert, so their rows stay put. The courier fades at the list's top edge, and "1 new ↑" appears.
+- **Tick trace v2** (`flags.ts`). Each row carries the machine's state, `d`, the tick class, the spot flag, the episode and the break. `episode-fire` and `repeat-outcome` (with `undone`, the label that calibrates the rule) ride inside the same image-less `tick-trace` record.
+
+**Why:** The owner's 2026-11-27 field session (SCAN-SPEC S1-S3, S5). His closing words: "It's been pretty frustrating, actually."
+- **S3, the false "Already scanned".** In his words: "So I have flipped. I didn't move my camera. But I flipped to another card, and it's saying, already scanned, so that's not correct". And: "that's a false signal… that will confuse people and make them not trust the scanner."
+  - **The diagnosis (design §1):** "not provably different by look" was shown as "already scanned". 19 % of 6,156 unrelated pairs of his own crops sit under the re-arm's 1.0. PR #416 measured his White Flare cards at 0.44–0.99 from each other.
+  - The regions re-anchored to the next card put on the spot, and held it for up to 30 s.
+  - No local pixel test separates same from different at the tails; identity has to.
+- **S1, the capture must be unmistakable.** "make it way more clear when there's a scan, like have the whole camera like flash to white and then fade back… there's no question that it captured just now."
+- **S2, the pill flickered.** "The little message under there changes too much."
+- **S5, the hand-off.** "it can't feel glitchy and it can't feel like it just… goes away and appears somewhere else… it needs to feel fluid and smooth". For 300 ms one capture was on screen three times, and the courier landed where the row had been.
+- **Pushing back on #397's conclusion, not its measurements.** #397 showed that no transition signal can decide by itself whether to capture without creating duplicates. Here the transition signal only decides whether to look again, and identity decides what it was. The one case identity cannot settle is kept, flagged and undoable instead of refused.
+
+**The trade-off, stated:** a hand that fully covers the card, or the phone leaving and coming back, is the same pixels as an identical copy swapped in. Either one now yields a **flagged extra row with Undo**: visible as it happens (flash and pill), in the list (the chip) and at Verify. It never yields a silently refused card. If the owner finds that worse than a tap, `SAME_AFTER_BREAK = 'ask'` flips it. His standing priority (regions.ts, 2026-09) is that a duplicate row costs less than a refused card, and his stated goal is that a flip counts without a tap.
+
+**Deviations from the design, each for a stated reason:**
+- **After a break, a track the episode never saw fires on its lock (`freshTrackFires`).** The design's two-tick settle applied to every lock after a break. On the 7-video bench, cards in a flip-through that were never steady for 2 ticks were missed.
+  - Captures fell to 53 of 192 appearances (28 %). The regions took 63 (33 %), and the design's own bar is ≥ 31 %.
+  - The settle exists for the tracker following one object mid-slide, so it still applies to a track the episode saw. A new track is a new object, the IDLE rule.
+  - With the rule: 66 (34 %).
+- **The tracker re-identifying the lock on the episode's spot counts as one hard tick (`reidIsHard`).** PR #416 measured the owner's White Flare cards at 0.44–0.99 from each other by look, so a swap can read as quiet. A re-id plus any other hard tick (the hand) is a break; a re-id alone is not.
+  - It is neutral on the video bench (53 → 53 by itself, 66 → 66 with the rule above).
+  - It costs only on the desktop fake camera, which re-ids one static card fifteen times: e2e round 2 goes 4 → 7, round 3 goes 6 → 8.
+- **A second card locked elsewhere, steady for 2 ticks, while the first still lies on its spot, is a break.** The design's machine would leave that card waiting until the first is moved, which is a silent refusal.
+- **A vacancy (8 ticks with nothing locked) keeps the comparison.** The next capture is `disturbed`, not `first`, and is compared with the last capture. The design's table gives IDLE→first no flag, but its own phone script step 5 ("point the phone at the table for two seconds, come back") expects "Same card again".
+- **Manual captures:** the Capture button is a plain row (the §2.3 table). "Scan again" is flagged when it names the same card (§2.5).
+- **The tray → row courier:** `EASE.enter`, 420–720 ms by distance (`COURIER_MAX_SPEED` 2.6 px/ms), not 420 ms on `EASE.sheet`. That flight is about 600 px on a 390×844 phone. The sheet curve's fastest frame then moves 96 px, twice the design's own 48 px smoothness bar. Measured: 43 px. The tray leg keeps `EASE.sheet` and may stretch to `DURATION.slower`.
+- **The status arbiter adds one rule:** outside the capture events, two changes are never closer than 800 ms. The design's table alone does not hold its own "≤ 1 change per 800 ms" bar, because "Point the camera" has no dwell.
+- **"Got it — {name}" waits for the final name.** PR #416 found the hash can name a wrong card first (a blurred Joltik hashed 5 bits from Raticate), which `narrowedIdentity` corrects a moment later.
+  - The pill says "Scanned ✓ identifying…" until the capture's second answer has reported, then names the card that stuck.
+  - The row keeps the recognition lane's behaviour.
+  - A "Same as last scan" flag set on the hash's name is re-asked after that correction.
+- **The trace events ride inside `tick-trace`, not as their own record types.** The scan-flags endpoint accepts one image-less type, and the web and API deploy together, so this needs no server change.
+- **Undo goes through the review-list lane's door (`undoRemove.ts`, #417).**
+  - The pill's Undo removes the flagged row with `removeWithUndo`, so its toast names the card and offers the row back. It also records `repeat-outcome {undone: true}`.
+  - It withdraws "Same card again" from the pill at once; the status line drops a one-shot whose fact is gone.
+- **The row picture is `self-start`.** It is the courier's landing target, and the stretched box put the landing 20 px off the picture.
+- **The flash reaches 0.9 within one frame of 60 ms** (53–67 ms measured). The design's own 50 ms rise starts on the frame after the shutter, so 60 ms flat cannot be met at 60 Hz.
+- **A landing above a reader who has scrolled the bin is compensated by hand.** The scroll position moves by the insert, so the rows hold within 0.5 px. The scroller gets `overflow-anchor: none` (iOS has no scroll anchoring). This was left to this lane by #417, and it is built on #417's touch and idle tracking.
+
+**Not done, and why:**
+- **Step 0, replaying the owner's 2026-11-27 tick traces, was not done.** They are on the server behind `GET /api/dev/scan-flags` and a QA sign-in, and no one working on this may sign in.
+  - So the thresholds are the design's provisional values, checked only on the offline replays below.
+  - Trace v2 measures `d` directly, so the next field session calibrates them.
+
+**Measured** (the before/after numbers are in the PR):
+- **Unit tests:** the four cases, the edges, the §2.3 table, and a property test of the arbiter over random sessions.
+- **The regression fixtures are re-baselined**, not deleted. Each file states its old and new numbers.
+  - owner session 1: regions 33 auto-captures, 10 of 21 presses saved, 4 duplicates. Episode 58 / 14 / 8, every duplicate a flagged row.
+  - owner session 2: 35 of 35 locked presentations captured once each, at the floor.
+  - e2e round 3, one card on a fake camera: regions 7, episode 8 to 11. Round 2: 9, episode 7 to 9.
+  - round 5's re-id churn: no duplicate.
+- **The video bench** (`scripts/scan-bench/video`, 7 videos, 192 capturable appearances, `score_video.py`). Before is today's regions and re-arm, replayed on the same engine.
+
+  | | captured | auto-ID | captures | duplicates | strays | confident wrong |
+  |---|---|---|---|---|---|---|
+  | before (regions + re-arm) | 63 (33 %) | 39 (20 %) | 85 | 10 | 10 | 1 (a transition) |
+  | the design as written | 53 (28 %) | 34 (18 %) | 78 | 13 | 10 | 1 |
+  | **shipped (+ both track rules)** | **66 (34 %)** | **39 (20 %)** | 93 | 14 | 11 | 1 |
+  | settle 1 tick instead of 2 (not taken) | 79 (41 %) | 50 (26 %) | 112 | 19 | 12 | 1 |
+
+  - **Settle at 1 tick is not taken.** It measured best, but the replay does not model the focus gate, which on a device holds the mid-motion frames 1 tick would take. It is the one constant (`SETTLE_TICKS`) to move if the owner's phone session agrees.
+  - **Duplicates** are extra captures inside one appearance. On a device identity flags them "Same as last scan" when it names the same card.
+- **The stack-flip videos** (5 videos; `flip_swaps.py`). This counts each swap that ever locked and was taken within 2 s of its first lock:
+  - before: 49 %, or 50 % of the locks the size gate did not hold;
+  - the design as written: 48 % (55 %);
+  - shipped: 56 % (69 %).
+  - The design's ≥ 95 % bar is not met. Most of the remainder is the size gate on footage that cannot come closer.
+
+**Implications:**
+- **Watch the false copies.** Hand-held cards break continuity more often than a card on a table, so those users get more flagged rows. `repeat-outcome.undone` rates are the number to watch after release.
+- **More captures means more `/scan/embed` calls**, one per presentation including false breaks. No paid AI call is involved.
+- **The owner's phone script** (design §5.5, in the PR) is the acceptance test. Its v2 traces and Undo taps are the labelled data for the next tuning pass.
+
+## 2026-11-27 — A verified price-link entry is checked in its own group by the self-source, and the import keeps hand-matched set groups
+**Decided by:** Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** Two changes to how the card-art self-source checks a card's linked product.
+
+1. **A verified entry is the stronger record.** The verified per-printing link table moves its rows
+   to `@deckpal/db/priceLinkOverrides` (`packages/db/src/priceLinkOverrides.ts`), so the image tier
+   can read them. The logic that applies them to the catalog stays in
+   `apps/sync/src/catalog/priceLinkOverrides.ts`. When a card's linked product is exactly an
+   entry's product, and the card is still the one the entry pins (same set, number and name), the
+   self-source (`apps/api/src/images/selfSource.ts`, `verifiedArtLink` / `checkArtProduct`)
+   looks the product up in the entry's group instead of the set's. The entry's checked identity
+   then stands in for the product's listed collector number. The product's name must still name
+   the card. tk-sm-r-3 joins the table for this reason: upstream already links it right, but the
+   product record lists the #2 card's number.
+2. **The catalog import keeps a hand-matched set group.** `catalogSetGroup` in
+   `apps/sync/src/prices/linkMatch.ts` makes the import write a `KNOWN_SET_GROUPS` group instead of
+   upstream's value, the same precedence the link pass already used. Before, every weekly import
+   reset those sets to upstream's none, and they stayed group-less until the next link pass.
+
+**Why:** The image warm that runs right after a catalog refresh still refused cards whose links had
+been verified by hand.
+- **Sets with a hand-matched group** (cel25cc, exu, mfb) had just been reset to no group by the
+  refresh, so the check found "no product group to check against". The set-to-group map already
+  listed them, and every group was re-checked against a fresh product listing on 2026-11-28.
+- **Products the entry records in another group** (sm10-195a, mep-Museum) were refused as "not in
+  the set's group".
+- **Products whose record lists the wrong number** (tk-xy-n-29, tk-sm-r-3) were refused on that
+  number.
+
+In each case the entry records the group and identity that were verified, which is stronger
+evidence than the set default.
+
+**Implications:**
+- **Every other check is unchanged.** Every card that no entry covers keeps the full name-and-number
+  check in its set's group. The image must still be card-shaped and large enough, and a placeholder
+  is still refused.
+- **An entry counts only for its own product.** If upstream relinks the card to another product, or
+  renames or renumbers it, the ordinary check applies again.
+- **Tests:** `apps/api/src/images/__tests__/selfSource.test.ts` covers both sides: an override case
+  that now passes, and refused cases that stay refused. `apps/sync/src/prices/__tests__/linkMatch.test.ts`
+  covers the import's group precedence.
+- **No new secret, variable or migration.** It takes effect for the fill on the next image warm.
+  For the set groups to be in place, the next catalog import (or link pass) has to have run first.
+
+## 2026-11-27 — Anthropic models call Anthropic directly, with the AI Gateway as credit fallback
+**Decided by:** @cheyras (2026-11-27); implemented by Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** With `ANTHROPIC_API_KEY` set, every call to an Anthropic model —
+end-user Deck-E turns (Quick/Standard/Deep tiers, triage, consult, Deep Think
+research legs) and the deck import fix — goes to the Anthropic API first, on
+the owner's key, through `@ai-sdk/anthropic@4.0.63` (the release built on the
+same `@ai-sdk/provider` 4.0.18 / `provider-utils` 5.0.47 as the pinned
+`ai@7.0.113` and `@ai-sdk/gateway@4.0.91`). The routed model lives in
+`apps/api/src/decke/aiRoute.ts` and replaces `createGateway` at the two
+runtime call sites (`api/chat.mjs`, `apps/api/src/routes/deckImportFix.ts`).
+Non-Anthropic models get the Gateway's own model object, untouched. With the
+key unset, `createModelProvider` returns the Gateway provider itself.
+
+The SAME request is retried through the Gateway only when the direct call is
+refused because the Anthropic account cannot serve it, and only before any
+output exists:
+- HTTP 402, or error type `billing_error`;
+- message "credit balance is too low" (Anthropic sends it as a 400
+  `invalid_request_error`);
+- message "reached your specified API usage limits" (also a 400);
+- HTTP 429 with `error.details.error_code` = `enforced_spend_limit_reached`
+  (the monthly spend cap — the one 429 a retry cannot clear), or a 4xx whose
+  message names a spend limit/cap;
+- HTTP 401 / `authentication_error` (key revoked or rotated).
+Not triggers: any other 400, 403, 404, 413, a plain 429 rate limit, any 5xx,
+529 overloaded, network errors, aborts, and refusals (a `stop_reason`, not an
+error). Message patterns are never matched on a 5xx. A refusal-shaped error in
+the stream before its first content part also falls back; one after output has
+started is returned as the stream's error — two streams are never spliced.
+After a trigger the process skips the direct road for 60 s
+(`DIRECT_COOLDOWN_MS`), recorded as `gateway_fallback`.
+
+Metering: Anthropic reports tokens, not dollars, so the direct road prices the
+same token counts at the Gateway's own published per-token rates
+(`DIRECT_MODELS`, copied from `https://ai-gateway.vercel.sh/v1/models` on
+2026-11-27, including Haiku 5.5's >100k-token band), in exact 12-place decimal
+arithmetic, and records it as `provider_reported` like the Gateway's cost. The
+routed model reports the Gateway's `provider` and `modelId`, so the operation
+row's begin and finish values are identical on all three roads; only
+`generation_id` (`msg_…` vs `gen_…`) and the new `route` column differ. An
+Anthropic model with no rate row is not routed directly. The boot model check
+compares the table with the Gateway's live prices and reports drift
+(`deckeModels.priceDrift` on `/health`, a boot warning).
+
+Observability: migration 092 adds `decke_ai_operation.route`
+(`direct` / `gateway` / `gateway_fallback`); one `[ai-route] mode:` line at boot
+in both functions; `/health` `aiRoute`; one `[ai-route]` line per fallback.
+
+The key is set only by the owner with `pnpm ai:set-anthropic-key`
+(`scripts/set-anthropic-key.mjs`): hidden input, `sk-ant-` check, optional free
+`GET /v1/models` check, `.env` line upsert, `vercel env add … --environment
+production --sensitive` with the value on stdin (`--force` after a confirmed
+replace), optional Preview/Development, then prints what changed and how to
+redeploy.
+
+**Why:** The owner wants Claude spend on their own Anthropic credits first, with
+the Gateway as a safety net so Deck-E keeps answering when those run out. The
+fallback list is deliberately narrow: only an account-level "cannot pay / cannot
+authenticate" is a property of the road rather than of the request, so only that
+is safe to retry elsewhere without hiding outages or double-billing. 401 is
+included although it is not "credit": a rotated key would otherwise take every
+Claude call down for every user, while the Gateway serves the identical request
+at the identical metered price. Pricing with the Gateway's own table, rather
+than Anthropic's price page, is what makes a credit cost the same on both roads.
+`cost_source` stays `provider_reported` because the owner asked for identical
+meter rows and `route` already says which road priced it.
+
+**Implications:**
+- The Gateway's model-level failover (`providerOptions.gateway.models`, e.g.
+  Standard → Gemini) does not run on the direct road: an Anthropic 5xx or 529
+  outage is now surfaced to the reader after the SDK's own retries, where the
+  Gateway would have failed over. Plain 429s are Anthropic's own rate limits on
+  the owner's account tier. Both follow the owner's "ordinary errors are not
+  fallback triggers" rule; revisit if outages bite.
+- `DIRECT_MODELS` must change with the Gateway's prices; the boot check names
+  the drift. Adding an Anthropic model to `models.ts` without a row keeps it on
+  the Gateway (a test fails so that is never by accident).
+- Import-fix settlements leave `route` NULL (their SECURITY DEFINER finish
+  function is unchanged); the fallback log line still shows them.
+- Owner tooling under `scripts/` (evals, probes, `triage-issue.sh` in GitHub
+  Actions) still calls the Gateway directly; those measure the Gateway on
+  purpose and the Action's secret is infrastructure (B9).
+- The privacy page now says Claude requests may go straight to Anthropic under
+  Anthropic's commercial terms — owner to confirm that wording before setting
+  the key.
+- Live behaviour on a real key is UNVERIFIED by the agent (no paid calls were
+  made): everything was proven against the real provider with a stubbed fetch.
+
 ## 2026-11-27 — Card detail tabs head one panel, and energy symbols are raised tokens
 **Decided by:** Chey (via Claude Opus 5.5)
 
@@ -27249,6 +27487,254 @@ Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11
 - **`divide-y` needs a `divide-*` colour.** It does not take `border-*`; without one the hairlines fall back to currentColor (white).
 - **Energy colours are now card-printed.** Any other use of `--color-energy-*` (deck art, set marks) inherits them.
 - **The future traced glyphs** replace `energyGlyphs.tsx` under its stated contract: a 24×24 box, `currentColor` ink, `var(--energy)` cut-outs. `ENERGY-ICONS-NOTICE.md` is updated with them.
+
+## 2026-11-27 — Deck boxes wear generated art recoloured per deck, and print the deck's name
+**Decided by:** Chey (via Claude Opus 5.5). Approved after review on 2026-11-27: "Deck art looks freaking cool, let's finish that up and ship it."
+
+**Decision:**
+- **Two layers of generated art.** The /decks deck box's panel and its studio backdrop
+  are generated artwork, replacing pass 1's painted SVG motifs. There are 53 images:
+  - **Panels:** 33 (11 energy-type families × 3 variants).
+  - **Studios:** 20 (5 deck-style families × 4 variants).
+  - **How they were made:** with the Codex CLI's image tool, from prompts in
+    `tools/deck-art/library.mjs`.
+  - **What ships:** grayscale WebP at 1x/2x/3x (panel) and 1x/2x (studio), 1.36 MB for the
+    whole library.
+  - **Provenance:** recorded per file in
+    `apps/web/src/components/deckArt/art/MANIFEST.json`.
+- **Recolouring.** Each image is recoloured per deck by an SVG `feComponentTransfer`
+  gradient map, built from the palette pass 1 already derives.
+- **Picking.** The panel family is picked by the deck's leading energy type, and the studio
+  family by a new **deck style**: power, engine, control, swarm or balanced, read off the
+  list. The variant within each family is picked by the deck's hash.
+- **The deck's name on the box.** It is printed in one of seven title treatments: foil,
+  varsity, outline, stencil, serif, arcade or crest.
+  - **Choosing a treatment:** from the deck's style, then by the deck's hash.
+  - **Fonts:** only the app's two existing fonts.
+  - **Fitting:** measured once per name with a canvas, and drawn with SVG `textLength`.
+  - **Long names:** up to three lines, with an ellipsis clamp for anything longer.
+
+**Why:**
+- **The owner's review:** the art and backdrop should be "more complex" generated
+  treatments, varied by what is in the deck and its type, with colour filters. He wants
+  the deck's own name on the box in "canonical text treatments of different kinds".
+- **Why grayscale plus gradient maps:** one image serves every palette a deck can derive.
+  It is a per-pixel table lookup done when the tile is painted, so scrolling repaints
+  nothing.
+- **Why no new fonts:** the critical path stays unchanged at 222.8 kB, and nothing can
+  shift when a font arrives.
+
+**Implications:**
+- **Rendering changes from pass 1.** The tiles no longer use `content-visibility: auto`.
+  With richer tiles it pushed each tile's layout and paint into the frame it scrolled into
+  view. Instead, the first six tiles are dressed in the first render, and the rest in idle
+  slices, two at a time, never mid-scroll. That brought a throttled scroll back to 0
+  dropped frames.
+- **Asset loading:** art files are hashed `/assets/` files, so they are immutable and
+  cached. They are outside the PWA precache, and are fetched only when a tile is near the
+  viewport, about 25 kB per tile at 3x.
+- **Regenerating art:** run `tools/deck-art/generate.mjs` (this needs a logged-in Codex
+  CLI), then `process.mjs`. The manifest is rewritten from the files on disk, and a test
+  fails if they drift.
+- **Repo config:** `.gitignore` gained a negation for the art directory, because the
+  blanket `**/*.webp` rule would otherwise swallow it silently.
+- **Changing a rule:** bump `DERIVE_VERSION` (now 2) whenever a derivation rule changes,
+  so devices re-derive their cached specs.
+
+## 2026-11-27 — Deck tiles show a derived deck box instead of a cropped card
+**Decided by:** Chey (via Claude Opus 5.5). Approved after review on 2026-11-27: "Deck art looks freaking cool, let's finish that up and ship it."
+
+**Decision:**
+- **What a tile shows:** each tile on `/decks` shows a studio-lit deck box instead of a
+  cropped strip of one card.
+  - The box is coloured by the deck's leading energy type.
+  - It carries a generated motif in the deck's other colours.
+  - Its label band carries the deck's energy types.
+  - Its main attackers stand in front of it.
+  - The backdrop is lit in the colour of the main attacker's art.
+- **Where the rules live:** in `apps/web/src/components/deckArt/derive.ts`, which is
+  pure and deterministic. They are written up in `research/DECK-BOX-ART.md`.
+- **How it renders:** inline SVG and DOM, with the "3D" painted in. The front face is
+  square-on, so nothing is transformed. There is no CSS 3D, no WebGL, no filters and no
+  continuous animation.
+- **How it gets its data:** the client derives the spec from `GET /decks/:id`, plus
+  `GET /cards/:id` for up to four candidates.
+  - A tile only asks once it is within 400 px of the viewport, two decks at a time.
+  - The finished spec is cached in localStorage, keyed by deck id, version, updated-at,
+    card count and `DERIVE_VERSION`.
+  - The cache is pruned to the deck list and cleared on sign-out.
+- **The badges:** the Legal and format badges became solid chips, at ≥ 7:1 contrast.
+
+**Why:**
+- **The ask:** the owner asked for tiles that say what the deck is, built "properly",
+  without slowing the page (feedback 2026-11-27, D).
+- **Why not CSS 3D:** it puts several GPU layers in every tile, and mobile Safari is
+  known to fail at that.
+- **Why not WebGL:** it redraws every frame while scrolling and adds three.js to the
+  route.
+- **Why not cached bitmaps:** they mean a worker, blob storage and invalidation plumbing,
+  for a first render that costs more than painting the SVG.
+- **Measured on a throttled phone profile:** the SVG/DOM version scrolls like the old
+  tile (0–1 frame over 20 ms across 3 runs, against 0–1 for `main`). It adds about
+  9.8 kB gzipped to the lazy /decks route and nothing to the critical path.
+
+**Implications:**
+- **First-visit cost:** a deck's first visit on a device costs one deck-detail request
+  and up to four card lookups, sharing the query cache with the deck page and card
+  sheet. Later visits cost nothing.
+- **Where it should go next:** `GET /decks` already loads every deck's rows and types, so
+  computing the spec there would remove the per-deck fetch. That is an API change, needs
+  `pnpm dev --local` to test, and was out of scope here.
+- **Changing a rule:** bump `DERIVE_VERSION`, or devices keep their cached specs.
+- **The type colours** in derive.ts (`TYPE_COLORS`) are art direction seeded from the
+  `--color-energy-*` tokens, not tokens themselves. A token change does not reach the
+  box until they are updated together.
+
+## 2026-11-27 — Delta Reign and McDonald's 2026 imagery from Bulbagarden Archives
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Owner's acceptance, 2026-11-28.** Asked in this session, naming the three files below (`File:ME6 Logo EN.png`, `File:SetSymbolDelta Reign.png`, `File:SetSymbolMcDonalds Collection 2026.png`) and the Bulbagarden source: "May I use those three files and ship it?" Chey's answer, verbatim: "Yeah get delta reign up." This accepts these three files only; it is not a precedent for the slot.
+
+**Decision:** Three Bulbagarden Archives files join the set-image crosswalk
+(`packages/storage/src/setImageFallback.ts`):
+
+| Pair | File | Verified 2026-11-27 |
+|---|---|---|
+| `me06` logo | `File:ME6 Logo EN.png`, served at MediaWiki's 800px rendition `…/thumb/e/e9/ME6_Logo_EN.png/800px-ME6_Logo_EN.png` | 200 `image/png`, PNG magic, 800×383, 445,714 B, no redirect. Original 1920×919, sha1 `015fc7c10415d5dd7c9674d12ebe682db3c5608a` (matches the wiki's record). Looked at: the "Mega Evolution / Delta Reign" logo, reads on dark and light. |
+| `me06` symbol | `File:SetSymbolDelta Reign.png` | 200 `image/png`, PNG magic, 47×27, 651 B, sha1 `5ae99b4f…`. Looked at: the printed "DLR" set-code box. |
+| `2026me` symbol | `File:SetSymbolMcDonalds Collection 2026.png` | 200 `image/png`, PNG magic, 150×83, 17,755 B. Looked at: the "M26 EN" box; soft (upscaled upstream), legible at tile size. |
+
+**Why:** Delta Reign (`me06`, released 2026-11-06) shows no logo or symbol;
+the owner noticed it first on 2026-11-27 ("We need to find it."). No approved
+source has it:
+
+- **TCGdex** (primary): the set API returns no `logo`/`symbol` field for
+  `me06` in en, fr, es, it, pt or de (ja, ko, zh-tw, zh-cn, id, th do not have
+  the set). The asset CDN 404s for `{lang}/me/me06/logo.{webp,png,jpg}` in every
+  language and for `univ/me/me06/symbol.{webp,png,jpg}`. The set's source file
+  in tcgdex/cards-database carries no imagery fields; TCGdex simply has not
+  uploaded the assets yet.
+- **pokemontcg.io** (approved fallback): `images.pokemontcg.io/me6/logo.png`
+  and `/symbol.png` 404 (so do `me5`'s — sets from that point on are hosted on
+  a successor CDN that is not approved), and `api.pokemontcg.io` answered
+  500/502 on every attempt.
+- **Bulbagarden Archives** has both, under its usual
+  `{{i-Fairuse-tcg-noncard}}` tag. Bulbagarden files have entered this table only
+  as per-file owner acceptances — 2026-08-29 ("not a precedent for the slot")
+  and 2026-09-03 — and the table is frozen to the owner's approval, so this is
+  that acceptance, asked for these three files only.
+
+McDonald's Collection 2026 is included because it is the same question about
+the same source on the same day: the McDonald's *symbols* are the class the
+owner already accepted (2026-08-29); its *logo* stays excluded under the
+2026-08-10 trademark ruling, and a test pins that.
+
+**Implications:**
+
+- Relies on #407 (merged: the API reports a crosswalk URL as the set's
+  `logoUrl` / `symbolUrl`). Without it the API reports `card_set.logo_url`,
+  which is NULL for `me06`, and the series row and set header never ask for
+  the logo.
+- The fill is the deployed image tier's own lazy fill after deploy (or
+  `pnpm --filter deckpal-images warm:cloud -- --assets sets`); provenance is
+  `fromUrl(<URL actually fetched>)` through `putStorageAsset`, as for every
+  crosswalk row.
+- The 800px rendition is used instead of the 1.59 MB original because the tier
+  stores set imagery as fetched; 446 KB is in line with the largest logos
+  already served (e.g. `sve`, 438 KB).
+- When TCGdex publishes Delta Reign's assets, the next catalog refresh fills
+  `card_set.logo_url`/`symbol_url`, which wins over these rows. Only the
+  already-stored object would still be Bulbagarden's until it is refreshed.
+- The remedy if Bulbagarden's posture is ever challenged is removing these
+  three rows and their objects, as for the earlier files.
+
+## 2026-11-27 — Energy glyphs are traced from the printed cards, and colorless gets a rim
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:**
+- **The 11 energy glyphs are traced from the printed cards.** `energyGlyphs.tsx` now holds the glyphs traced in the 2026-11-27 design review (E2), in place of the hand-drawn geometric ones.
+  - Sources: Grass through Metal from Basic Energy `sve-001`–`sve-008`, Fairy from `xy1-140`, Dragon from Double Dragon Energy `xy6-97`. Colorless is a six-point star fitted to the attack-cost icon on `sv06-130`.
+  - The token (disc, colours, raised treatment, ink choice) is unchanged. Ink stays dark, with white on the Darkness disc only.
+  - The editable master stays outside the repo, in the maintainer's review folder; `ENERGY-ICONS-NOTICE.md` names it.
+- **Cut-outs are holes.** Each glyph is one `evenodd` path in `currentColor`, so the veins, flame, highlights, eye and mouth show the disc itself. `var(--energy)` cut-out paint is no longer used, but the contract still allows it.
+- **Path data** is the traced SVGs made relative and rounded to 0.01 unit. Rasterised at 960 px, it differs from the source by at most 0.03% of a glyph's pixels.
+- **At 14px and below, two glyphs simplify.** Grass drops its veins and Psychic its iris highlight (`ENERGY_GLYPHS_SMALL`, `SMALL_GLYPH_MAX = 14`). Their outlines are unchanged. Every other type, and every larger size, draws the full trace.
+- **Colorless gets a rim.** `.energy-token` gains `inset 0 0 0 1px var(--energy-rim, transparent)`. Only `[data-energy='colorless']` sets `--energy-rim`, to its own colour mixed 70% with black. The rim sits under the specular. It applies in both skins and both top bars, since the token is skin-independent.
+- **The licence notice is rewritten.** `ENERGY-ICONS-NOTICE.md` now says the glyphs are traced copies of © Pokémon / Nintendo / Creatures / GAME FREAK artwork, lists the source card per type, and drops the CC0 claim. DeckPal claims no rights in them, so neither CC0 nor the repo's AGPL-3.0 covers them. The earlier original glyphs, and their CC0 grant, stay in git history.
+  - `apps/web/public/brand/README.md` said energy symbols were "not drawn, traced or approximated"; it now says they are traced.
+
+**Why:**
+- **The owner's call:** *"The energy symbols are perfect. Keep them dark, swap the new ones in."* That settles the open question the review README raised: whether to ship traced TCG marks at all.
+- **The old notice would have become false.** It said the glyphs were original, "not copied, traced, or extracted", and released CC0. Shipping traced shapes under that text would claim rights the project does not have.
+- **Small sizes:** captured at 1x, a 13–14px Grass token's vein cut-outs fall under a pixel and read as noise. Psychic's eye blurs into a smudge of rings. Dropping one detail makes both read as a leaf and an eye again. Fighting, Fire and Metal stay legible at 13px, so they keep the full trace. 13–14px is only the GLC deck-type pills (`DecksIndex`, the deck header).
+- **The rim:** the review sheet showed the Colorless disc vanishing on light grounds. In the app it can sit on light deck art (the `DecksIndex` pill) or a pale card scan. Its lit face is lighter than those, and the 0.5px ring alone was a hairline. On dark surfaces the rim reads as a coin edge.
+
+**Implications:**
+- **Do not describe the energy glyphs as original or CC0** anywhere: docs, credits or a licence file. A fork that needs licensable artwork has to replace `energyGlyphs.tsx`.
+- **The size threshold is CSS px, not device pixels.** A 13px Grass token on a 3x phone also draws the simplified leaf. That was accepted as the simpler rule. If it ever matters, the choice belongs in `energyGlyphs.tsx`, not the token.
+- **New uses of `EnergyIcon` at 14px or below** get the simplified Grass and Psychic automatically.
+- **Other tokens can opt into a rim** by setting `--energy-rim`. No other type needs one today: Metal, the next palest, reads clearly against white in the captures.
+- **`energyToken.test.ts` now also pins** that every glyph path is `evenodd` and that Colorless has its rim.
+
+## 2026-11-27 — Homepage redesign: show more than tell, detail moves to /features
+**Decided by:** Chey (owner brief, with TypoTab and Mumble as references); built by Claude Opus 5.5
+
+**Decision:** The marketing home page (`/`) tells the whole story in a few big,
+friendly lines and lets the product show itself. In order: a hero (one line, one
+sub line, one Start free button) with a 16:9 hero video slot right under it,
+visible above the fold on phone and desktop; "How it works" as a timeline (dashed
+line, round badges, a bold word and one line per step); four short beats (Plan,
+Playtest, Tune, Build), each a headline, two or three lines and a small looping
+mock with real card art; a card orbit of real card art around the live catalog
+count; the AI apps it works with; three one-line promises (pay what you want,
+private, open source); the FAQ; the closing band. No eyebrow labels on the home.
+
+Everything the old page said at length moved, intact, to a new public page,
+`/features`: the loop diagram, the four stage deep dives with their working demos,
+the example conversation, "Ask it anything", "Give it a job", "And more" and the
+open-source facts. The AI-app comparison chart stays where its full version
+already was, `/connect` (the home links to `/connect#compat`); the landing's
+at-a-glance copy of it and its connect steps were retired rather than duplicated.
+
+`/features` is wired like `/connect`: lazy route, chrome-free and public
+(`lib/landingRoute.ts`), cloud-only, prerendered to `features.html` for crawlers,
+rewritten by `middleware.ts`, excluded from the precache, listed in
+`sitemap-pages.xml` and llms.txt.
+
+The hero film is not in this change. `landing/heroVideo.ts` is the one place to
+point at it; while `sources` is empty the slot is its poster and requests no
+media.
+
+**Why:** The owner found the old home "an overwhelm of information" (16,300 px tall
+on a phone) and asked for TypoTab's personality: big friendly type, sections that
+animate in, very little copy that still tells the whole story, a video that does
+much of the talking, and an orbit of real Pokémon cards in place of app icons.
+The second reference (Mumble) added: model the loop on a vertical timeline, tilt
+small things, keep blocks to two or three lines, show looping UI instead of
+explaining, be "less techie" (few eyebrows, chips or mono labels), and keep
+DeckPal's own palette. Detail was to move to pages you click into, not vanish.
+
+**Implications:**
+- Type is Fraunces at weight 800 with `SOFT` 100, the app's own display face
+  (already loaded in full by theme.css), so the friendlier look costs no bytes.
+- Motion uses the #410 tokens, moves only transform and opacity, and runs only on
+  screen: the orbit rings are CSS animations paused by `data-play`
+  (`usePlayWhenVisible`), the mocks are `useStepLoop` timelines that stamp
+  `data-sN` attributes without re-rendering React. Reduced motion stops the orbit
+  and sparkles and shows every mock's finished frame.
+- The landing prerender preloads the hero poster (its phone LCP). Measured on
+  Lighthouse's mobile profile (Slow 4G, 4x CPU, 412x823), median of 7, local
+  production build: before LCP 3.07 s, FCP 2.32 s, TBT 327 ms, CLS 0, 946 kB;
+  after LCP 3.10 s, FCP 2.50 s, TBT 180 ms, CLS 0, 742 kB. Without the preload
+  the after LCP was 3.31 s and FCP 2.32 s; LCP was preferred. The Landing chunk
+  went from 9.6 kB to 4.2 kB gzipped; the critical path is unchanged (budget 230 kB).
+- `landingCopy.test.ts` now holds the home to a 450-word story (FAQ aside) and
+  checks /features carries every deep dive the old page had. The simulator caveat
+  stays on the home page itself (owner ruling 2026-10-12). `tests/browser/landing.mjs`
+  checks both pages signed out at 390 and 1440 (axe, no sideways scroll, video slot
+  16:9 above the fold, no media while no film, orbit paused off screen, reduced motion).
+- A film hosted anywhere but this origin would be blocked by the CSP's
+  `media-src 'self' blob:`; changing that is the maintainer's call (B9).
 
 ## 2026-11-27 — McDonald's Collection 2026 is held from TCGplayer's listing until TCGdex publishes it
 **Decided by:** Chey (via Claude Opus 5.5)
@@ -27288,6 +27774,172 @@ Bench (scripts/scan-bench, all datasets plus the 15 labelled captures of 2026-11
 - **Verified:**
   - Pure tests cover the list (`apps/sync/src/catalog/__tests__/supplements.test.ts`).
   - A real-Postgres CI case (`apps/api/src/__integration__/supplementSets.mjs`) covers the copies, idempotence, and a real `importCatalog` run re-keying the rows in place.
+
+## 2026-11-27 — Paper cuts: touch-hit, settled 4xx not retried, sheets return focus
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The account and app-chrome paper-cut loop (the owner's "keep looping… fix little paper cuts" instruction) settles four app-wide behaviours. Everything else it changed is local to one page.
+
+- **`touch-hit` utility** (theme.css, `@utility`). On a coarse pointer it centres an invisible box of at least `--spacing-hit` (44px) on a control drawn smaller, so dense rows keep their look and still take a thumb. It sets `position: relative` and uses `::after`, so it must not go on a control that paints its own `::after`: premium.css draws the sheen of `.btn-fill-*`, `.bg-action-*` and `.bg-surface-tertiary.rounded-full` there, and those rules are unlayered, so they win. The back plate gets the same 44px box through its own `.back-plate::after`. KebabMenu rows use `pointer-coarse:min-h-hit`.
+- **A settled 4xx is not retried.** The QueryClient's `retry` is now `failures < 1 && !isSettledAnswer(error)`. A settled answer is an `ApiError` 400–499, except 408 and 429. The retry held a missing list or deck on a blank page for an extra second or more before the page could say "not found". 5xx and network failures still get their single retry.
+- **Sheets return focus to their opener.** `Sheet` reads `document.activeElement` during its first render, before a child's `autoFocus` (which React applies at commit, before effects) can move focus inside. On close it returns focus only once the panel has left the document, so StrictMode's rehearsal unmount does not take focus off the autofocused field, and only to a node that is still connected. KebabMenu moves focus back to the ⋮ before running an item, because the item unmounts with the menu. Deck-E's chat no longer treats `<body>` as a return target, and it looks for the remounted launcher for up to about 90 frames, not one.
+- **Small overlays enter on the motion tokens.** New `popover-in` (KebabMenu: `fast`, `ease-enter`, 4px drop and 0.97 scale from the trigger's corner) and `toast-in` (save/undo toast, PWA update toast, offline banner: `base`, `ease-enter`, 8px rise). Under reduced motion both only fade.
+
+**Why:** Each of these was a paper cut the owner asked to have removed, and each recurred in more than one place. Measured at 390/428 touch: deck-row steppers were 26px, the back plate 28px, menu rows 36px, and the Deck-E chips 34px. Five sheets (New Deck, Import, both Add Cards pickers, and anything opened from a ⋮ menu) dropped focus on `<body>` when they closed.
+
+**Implications:**
+- Use `touch-hit` rather than enlarging a control's drawing when a row is dense. Leave about 12px between neighbours so the 44px boxes barely meet.
+- A query that wants a 4xx retried (none does today) must set its own `retry`.
+- Deck-E's launcher stays bright and tappable above the open phone drawer on purpose. Tapping it closes the drawer and opens the chat (the `a11y-drawer-to-chat` case in tests/browser/a11y.mjs). It is not a paper cut to dim it.
+- Not verified on a physical iPhone. Touch was emulated in Chromium (`hasTouch`, `isMobile`, `pointer: coarse`).
+
+## 2026-11-27 — Printed set-code marks drawn as the card prints them
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** The owner, after #409 made set tiles draw their code as text: "we should make it look like the real thing." So the tile now draws the printed mark itself, not a generic pill.
+
+- **`PrintedSetMark`** (`components/PrintedSetMark.tsx`, geometry in `components/printedMark.ts`) draws the plate as printed:
+  - a fixed 1.75 : 1 black plate, corner radius 0.135 of its height;
+  - a black rim and a white keyline (each about 1/20 of the height) just inside the edge;
+  - white capitals in a condensed extra-bold grotesque, cap height 0.58 of the plate;
+  - "EN" at 0.43, on the code's baseline, against the right edge, with the code from a fixed left margin. A wide code (TWM) is set tighter, because the plate never grows.
+- **The letters are 36 original vector outlines (A–Z, 0–9), not a font.** They are generated by `apps/web/scripts/build-printed-glyphs.mjs` into `components/printedMarkGlyphs.ts`, about 3.5 kB gzipped.
+- **`SetSymbolTile` moved out of `ui.tsx` into `components/SetSymbolTile.tsx`.** `ui.tsx` is in the entry chunk; the tile and its outlines now load with the pages that show a set. The critical path went from 222.1 to 221.2 kB.
+- **Per placement:**
+  - Series rows (36px), the set header (40px) and the series index (48px) show the plate with EN, on the white tile.
+  - The card sheet (28px) shows the card's own print line, `[H] [SCR EN]`. That is the card's regulation box (`regulationMark` from the card) beside the plate. The tile widens to hold it.
+  - Set-level tiles never show a regulation mark.
+- **Hinting.** The rim and keyline are held at no less than one device pixel. They are drawn at their true weight on 2× and 3× screens and do not smear into grey at 1×.
+- **Coverage.** Every code was checked against crops of real cards from the image tier: 2–6 cards per set, across 33 sets.
+  - All 26 codes the scanner's table (`scan/ocr/codes.ts`) supplies are right.
+  - Four sets print a code that table lacks or misspells. They are drawn from `CODES_READ_FROM_CARDS` in `lib/printedSetCode.ts`:
+    - `2023sv` M23 and `2024sv` M24. The table has MCD23 / MCD24, which are not printed.
+    - `2026me` M26.
+    - `30th` 30C.
+  - Still excluded: `svp` keeps its Black Star, although it prints SVP. `mfb` prints no code; checked on four cards. `30th-c` reprints keep their original print lines, so the set has no single code.
+- **Gallery.** `/design` has three entries:
+  - `SetSymbolTile`, in its own gallery file;
+  - `PrintedSetMark`, shown on the dark surface;
+  - "PrintedSetMark — real vs ours". It crops each card's print line live from its art in the image tier and shows ours beside it at the same scale, with an overlay toggle. It covers SV, ME, energy, promo, McDonald's, 30th, and an ME gold knock-out.
+
+**Why:**
+- **What the real mark is, measured.** The sharpest copy the app holds is the 228px MEP set symbol, the official plate artwork. It gave:
+  - the plate's proportions, rim, keyline and radius;
+  - stems at 0.17 of the cap height and horizontals at 0.14;
+  - E 0.33 cap wide, P 0.46, and M 0.60 at the top and 0.73 at the foot (its sides splay).
+  
+  600px scans of every SV and ME set confirmed the plate size (38 × 22 px), the cap height and the EN placement. An overlay of ours on the scans at 4× lines up.
+- **Scarlet & Violet and Mega Evolution print the same mark.** On standard cards the plate, keyline, face and proportions match to the pixel; only the regulation letters move on (G/H/I to I/J). What differs is per-card finish:
+  - ME's gold Mega Hyper Rares print the mark knocked out, so the gold shows through the letters and keyline. SV's gold cards keep white ink.
+  - White Flare's special rares print it in grey.
+  - 30th Celebration's R/RGB card prints a green plate.
+  
+  Those belong to one printing, not to a set, so the tile draws the standard mark.
+- **Outlines, not a font.**
+  - The face is near Futura Condensed ExtraBold, which is not free.
+  - A free condensed webfont would be a second font request for three letters a tile, and would flash the fallback face on first paint. It would also only approximate the face.
+  - Outlines for a fixed alphabet render on the first frame, ride in a lazy chunk, and are drawn to the measurements.
+- **EN on set tiles.** The plate is a fixed size, so EN takes the margin and not the code's height. The code's cap height is the same with or without EN. At 2× and 3× EN reads; at 1× it is texture, the way it is on the card. The owner asked for the real thing, and on a card EN is always there.
+- **Regulation mark only on the card sheet.** It is a property of a card, not of a set: sv07 prints G and H. The card sheet is also the only place the app shows a card's regulation mark beside its set.
+- **The four extra codes.** Their upstream symbols are small rasters (43–150px wide) of the same plate, with the same smudge #409 fixed for the others. The codes were read off 3–6 cards each.
+
+**Implications:**
+- **A new set that prints a code** needs a row in `scan/ocr/codes.ts`; the tile picks it up. A row in `CODES_READ_FROM_CARDS` is only for a code the scanner's table lacks. A test fails once the scanner's table agrees, so the override is deleted rather than left to drift.
+- **For the scanner work:** `scan/ocr/codes.ts` should gain `30C` (`30th`) and `M26` (`2026me`), and its McDonald's rows should read `M23` / `M24`. Cards print those, so a scanner read of "M23" matches no row today. That is the same shape of miss as DLR before 2026-11-25.
+- **Glyphs:** change `scripts/build-printed-glyphs.mjs` and re-run it. Never hand-edit `components/printedMarkGlyphs.ts`. A code with a character outside A–Z and 0–9 cannot be drawn, and a test checks every code in the table.
+- **`SetSymbolTile` import:** import it from `components/SetSymbolTile`. Re-exporting it from `ui.tsx` would put the outlines back on the critical path.
+- **Not touched:** DeckBuilder's inline `PrintedSetCode` chip, an outlined 14px text tag. It is a separate placement and could adopt `PrintedSetMark` later.
+- **Wiki:** UI-Spec §3.7 (the set-symbol tile) describes the image-only tile. It needs an "OURS, 2026-11-27" note when this merges, along with the Decision Log and Contribution Record.
+
+## 2026-11-27 — Scanner review list: removes hit their own row and can be undone
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** From the owner's 2026-11-27 scan session (S5 of the Tack spec):
+
+1. A review-list row's remove is in the row's own control line, never on its
+   edge. On a card row it is the stepper's left button while the quantity is
+   one (drawn ×, named "Remove <card>"); at two or more that button is the
+   minus again. A needs-input row has "remove" beside "pick a match". The
+   absolutely-positioned 22px × at each row's top-right corner is gone.
+2. A remove is honoured only for the row that was under the finger: the list
+   (`VerifyFeed`) records when its rows last moved — a row closing up, a scan
+   landing at the top, the header changing height, the list resizing, a
+   scroll the list started — and a remove pressed less than 300ms after that,
+   or on a row that moved between finger-down and finger-up, does nothing.
+3. Every destructive remove in the scanner — the row's remove, the stepper
+   going below one (list and swipe review), "Discard and retake" — names what
+   it removed and offers Undo through the app's toast ("Removed Galvantula ·
+   Undo"), restoring the row to its place in scan order exactly as it was.
+   Voice keeps its own Undo. The scanner's bottom bar publishes its height as
+   `--toast-lift` so the toast stands above "Add N cards".
+4. `/scan` holds `html[data-fixed-screen]` (`useFixedScreen`): the document
+   behind the fixed screen cannot be scrolled by the reader, and the list has
+   `overscroll-behavior-y: contain`.
+5. The scanning bin follows the newest scan to the top only once the reader
+   has let go of the list and been idle for a second.
+6. The scanner's bottom bar, a bar-less list and the bottom notices honour
+   Deck-E's launcher (`[data-fab-bar]`, `[data-fab-clear]`, `[data-fab-lift]`
+   under `html[data-fab]`).
+7. The count chip names the repeat — "9 cards · 2× Durant" (up to two names,
+   then "N duplicates") — instead of "9 cards · 8 unique", and truncates
+   rather than wrapping the header.
+8. The offline banner's reachability probe (an uncredentialed `GET /api/me`,
+   so a 401 every time) re-asks on window focus only when its last answer is
+   older than 60s or was not "reachable"; offline re-probes back off from 5s
+   to 60s.
+
+**Why:** A tap meant for a Herdier removed the Galvantula two rows down
+("Verify (9). I had 10 before… I swear"), silently, with no way back but a
+rescan. Replaying the trace (tap at viewport y≈322 on "Remove Galvantula") at
+428×926 puts the list at scrollTop 218, where the Herdier's name and its own ×
+(y=166) are under the sticky header and the only × beside the visible half of
+the Herdier is Galvantula's, directly under the Herdier's stepper: the × sat on
+the boundary between rows and read as belonging to the row above. A quick
+second tap also removed the next row as it slid into the first one's place.
+The scroll stall ("for a second I was trying to scroll and it wasn't doing
+it") came from the document behind the fixed screen being scrollable (the
+shell's 100vh is the toolbar-hidden viewport on iOS; the trace shows a tap with
+pageY − clientY = 34): swipes on the chrome or off the list's end scrolled an
+invisible document, and while it coasted iOS gave it the next touch. In the
+bin, a landing scan also smooth-scrolled the list to the top under a dragging
+thumb. No non-passive touch listener of the app's sits on the scroll path
+(measured), so the main thread does not gate list scrolling.
+
+**Implications:** The remove control's move is visible to the owner: the ×
+is now in the stepper. Anything new placed at a row's top edge reintroduces
+the boundary ambiguity. Another fixed full-screen route can opt into
+`useFixedScreen`. `tests/browser/scanReviewList.mts` (suite
+`scan-review-list-proof`) replays the trace and checks remove placement,
+the double tap, Undo, scroll containment, the follow rule, launcher clearance,
+the chip and the probe cadence at 390×844 and 428×926. WebKit has no scroll
+anchoring, so a scan landing above a scrolled reader in the bin still moves
+the rows by one (the remove guard covers it); anchoring them belongs with the
+capture-to-list animation work.
+
+## 2026-11-27 — Scanner: the print picks the printing, the picture picks the card; a ladder-named row's meter is the picture's
+**Decided by:** Chey (via Claude Opus 5.5)
+
+**Decision:** Three changes, from the owner's White Flare (sv10.5w) session (SCAN-SPEC S4). No threshold moves.
+- **Picture-family corroboration** (`fuse.ts` `corroborateByPicture`, used by `resolve.ts` `agreement`). Over a list a PRINTED key built (badge+number, number+denominator, name+number, name+denominator), the vector's top-1 is read as a picture: the top-1 plus its same-art siblings (`artFamilies.ts`). When exactly one printing of that picture is in the list, and the picture stands at least the model's `marginMin` clear of every card outside it, that printing is the answer (`corroborated`, `keyedBy` the rung). The print picks the printing; the picture picks the card. Name-family and family-text lists are untouched, because a name cannot rule a sibling out.
+- **A misspelt evolution line is furniture** (`ocr/fields.ts` `cleanNameLine`). A run of letters within two edits of `evolvesfrom` drops the whole line, as a correctly spelt one already did. Otherwise what is left is the PRE-evolution's name, and it outnumbers the title's letters (`EvohvesfromLiiipuy` was a Herdier's name read).
+- **The row's match meter shows what named the card** (`identity.ts` `rowMeter`, `FeedEntryCard`). On a row the hash named, it shows the hash's `Match N% · dist D`, as before. On a row the ladder named, it shows the picture's cosine when the vector nominated the card, and otherwise "Matched from the printed number". `ScanResolveMatch` now types the `similarity` the server already sent.
+- **`scripts/scan-bench/synth.py`**: camera-like captures from high-res catalogue art, for a separate bench root. It reproduces a mechanism when no field capture is on record (README "Synthetic captures").
+
+**Why:**
+- **Energy Retrieval asked although the card prints `WHT 082/086`.** The row's hint was `read "Energy Retrieval"`, which `ocrHintLabel` shows only when no badge and no number were read. sv10.5w-082 is sv01-171's picture: the catalogue images hash to dHash 0, and the vector puts them 0.001-0.005 apart, either way round. So with no printed key the printing guard has to ask, and that part is right. The defect is in what happened when the strip WAS partly read. Replaying the ladder: `082/086` alone asked whichever twin the vector put first. When sv01-171 was first, it was outside the keyed list. When sv10.5w-082 was first, it was not "separated" from its own twin. `08/086` plus the name (a dropped digit) asked the same way.
+- **"Match 81% · dist 12" on almost every row** is neither a cap nor a constant. It is the hash's bit-similarity, 1 - 12/64. On real camera captures the right card's art sits 10-13 bits away (median 12 on the 2026-11-25/26 field captures). The ladder, not the hash, names nearly every card: 223 of 231 confident bench answers. So the meter reported a demoted bystander, and it read 80-84 % whatever the card.
+- **Lillipup "identified as Herdier" is not a recognition error.** Lillipup is indexed (dHash and vector gallery hold all 173 sv10.5w cards). On synthetic Lillipup captures the vector's top-1 is Lillipup at 0.90-0.95, and Herdier is not in its top 25 (below 0.44). The dHash puts Herdier 11-19 bits away, and it may name a card alone only at 7 or less. OCR reads "Lillipup", and no card prints that title but Lillipup. The Herdier row's "dist 12" means the ladder named it and the hash merely listed it, which fits a real Herdier capture. The owner then said he did have a Herdier. The same session says Lillipup "didn't scan": the "Already scanned" refusal took it (S3). See Implications. The nearest real recognition hazard runs the other way. A Stage 1 card prints its pre-evolution's name, and a misspelt "Evolves from" line slipped past the furniture filter on 2 of 276 real crops and 2 of 104 synthetic ones, handing the ladder the pre-evolution's name.
+- **"pick a printing" on every row is right for this set.** Every White Flare common and uncommon has three or four standard printings (Normal, Reverse Holofoil, Poké Ball and Master Ball pattern reverses), and the scanner has no foil signal. Whether the row should ask less loudly is a review-UI question.
+
+Bench (`scripts/scan-bench/bench.ts`):
+- **Real crops, all datasets:** AUTO-ID 231 → 232 of 276, WRONG 0 → 0, NEG-FALSE 0 → 0. The new one is a Rellor sv10-024 read `024/182`, which shares its picture with sv08-013.
+- **Synthetic White Flare captures** (12 session cards plus sv01-171, 8 each): AUTO-ID 94 → 95 of 104. The new one is Energy Retrieval read `08/086` plus the name. WRONG stays at 1, a hash-first answer (see Implications). The two misspelt evolution lines now read `Herdier` and `Gothorita`.
+- **Leave-one-set-out** (me06 unindexed): WRONG 0.
+
+**Implications:**
+- **The Energy Retrieval capture the owner saw still asks.** Its strip produced nothing. The shipped OCR reads a number pair on about a quarter of real full-res crops (29 of 117) and the badge on fewer (20). The field strips are blurred while the white-on-black badge often stays legible. Extra passes over the same crop (tighter ROI, 4x, inverted, contrast-stretched) each added one to three right numbers and as many wrong ones, so none shipped. A badge read without a number is also not trusted yet: 3 of the 6 such reads on real crops were false (`POR` off "Pokémon ex rule"). What would fix that capture is more strip evidence, a multi-frame strip re-read in the capture code, which is the next step #398 named.
+- **The hash can still name a wrong card first.** One synthetic Joltik (blurred, glare) hashed 5 bits from Raticate with a clear tie margin, and it settled before the vector and the name (both Joltik) arrived. Production heals this with the late correction in `Scan.tsx` (`narrowedIdentity`), after a visible swap; the bench does not model that. Holding a hash claim for the resolve leg would close it, at the cost of that leg's latency on hash-named captures. That is a capture-timing decision for the scan UI rework.
+- **For S3 ("Already scanned"):** the look re-arm (`rearm.ts`, `REARM_NEW_MIN` 1.0) cannot tell White Flare cards apart. Between the session's cards (Lillipup, Herdier, Cheren, Gothorita, Galvantula, Durant, Energy Retrieval), synthetic captures measure 0.44-0.99 by `lookDistance`, all under 1.0. In a silver-frame set, every flip in place reads as the same card.
 
 ## 2026-11-27 — Set chrome reports the approved crosswalk; 15 approved logos were hidden by a catalog-column gate
 **Decided by:** Claude Opus 5.5 on behalf of @cheyras (2026-11-27 feedback pass, workstream F); @cheyras reviews before merge
@@ -27420,4 +28072,331 @@ exist.
 - The page dims behind the drawer by fading `main` (as before), now as a transition; a scrim was rejected because it would have to beat every z-index the routed pages use inside `main`.
 - The drag was verified with CDP touch input in headless Chromium (1:1 tracking, spring back, throw, body pull at top, no sheet movement when the body is scrolled) but not on a physical iPhone; `tools/ios-sim` is the next check.
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-27_
+## 2026-11-27 — Template set logos ship and become the standard for sets without an official logo
+**Decided by:** @cheyras (approval, 2026-11-27); implemented by Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** The 59 set logos drawn from DeckPal's four PhotoCraft templates
+(promo-stack, energy-row, subset-tag, product-plate) ship in the app, and the
+template system is now the standard way a logo is made for any set that has no
+official logo of its own. The owner, after reviewing the renders: *"The other
+logo treatments also look great. Let's get all of it in, and yeah whatever
+system you came up with let's make that our go to for those."* "All of it"
+was the answer to the two open questions put with the renders: replace the
+shared generic PROMO star on all nine promo pools (not only fill `mep` and
+`miscp`), and give `30th-c` and `cel25cc` Classic Collection ribbons.
+
+- **What ships:** 11 promo pools (`mep`, `svp`, `swshp`, `smp`, `xyp`, `bwp`,
+  `hgssp`, `dpp`, `np`, `basep`, `miscp`), 2 energy sets (`mee`, `sve`), 11
+  subsets (the four Trainer Galleries, `swsh12.5gg`, `swsh4.5sv`, `sma`,
+  `cel25cc`, `30th-c`, `exu`, `xya`), and 35 product plates (20 trainer kits,
+  13 McDonald's collections, `ex5.5`, `bog`).
+- **Serving path:** bundled static files, `apps/web/public/set-logos/<setId>.webp`,
+  mapped in `apps/web/src/lib/releasedSetAssets.ts` (`TEMPLATE_SET_LOGOS`) and
+  drawn by `SetLogo`. Not the image tier.
+- **Precedence:** a set's own official logo always wins. A template outranks
+  the image tier only when the API's `logoUrl` for the set is `null` or is
+  exactly the placeholder the template was made to replace (`replaces`: the
+  generic PROMO star on TCGdex or pokemontcg.io, the generic Pokémon TCG
+  wordmark, a parent set's wordmark), as the live API reported on 2026-11-27.
+  Any other `logoUrl` means upstream has published the set's own logo; it wins
+  and the template steps back to being the last-resort fallback.
+- **The system lives in the repo:** `tools/set-logo-templates/` (templates,
+  data-set CSVs, the build, the pinned source manifest, a README covering how to
+  add a set). `add-tcg/image-slots.md` and `fill-missing-assets` now say a set
+  with no official logo gets a template logo, never a blank.
+
+**Why:** The owner asked for real logos on the rows that showed a set's name or
+a logo shared with other sets. Bundling, not the image tier: the template logos
+are DeckPal's own compositions, built from a repo tool, so git history is their
+provenance record, where the image tier's `image_asset` rows exist for bytes
+fetched from upstream (B1) and a template has no upstream URL to record.
+Putting them in the tier would also have meant writing to production storage
+and colliding with the path (`sets/<id>/logo.webp`) where the tier caches the
+very placeholder being replaced. Deciding precedence in the browser from the
+`logoUrl` the API already reports needs no API change and no deploy ordering,
+and it encodes "official wins" as data instead of as a promise to delete rows.
+
+**Implications:**
+
+- **Supersedes the 2026-08-29 Trainer Kit ruling.** The kits kept a text
+  treatment because the only artwork was one generic "Trainer Kit" wordmark
+  shared by four sets, which "reads as a bug". Each template plate carries the
+  kit's own Pokémon and era wordmark, so no two rows look alike; the owner
+  approved them. The crosswalk's exclusion of the shared pokemontcg.io
+  wordmark (`setImageFallback.ts`) still stands: that file is still not used.
+- **Supersedes the generic-star promo treatment** for all nine promo pools, and
+  the light plate those stars needed: a template logo is drawn for the dark
+  slot and never takes the plate, whatever `setLogoContrast.ts` says about the
+  set's placeholder.
+- **`30th-c` no longer borrows the parent 30th Celebration logo**
+  (2026-09-21); `30th` keeps it.
+- **The frozen crosswalk is untouched.** Its `svp`, `sve`, `bog`, subset and
+  `cel25cc`/`sma` logo rows still fill the image tier and still appear as
+  `logoUrl`; the app simply ranks the template above them. A web test fails if
+  a crosswalk logo for a template set is not in that set's `replaces`.
+- **McDonald's (2026-08-10) is unchanged:** plain type over the era's TCG
+  wordmark, never the Golden Arches or McDonald's artwork.
+- **Delta Reign (`me06`) is out of scope.** Its official logo exists and is a
+  separate owner decision (branch `fix/delta-reign-logo`); it gets no template.
+- **The Pokémon Company's raw images are not committed** (2026-07-24). The
+  tool fetches set logos and official artwork from the app's image tier into
+  gitignored caches and checks each against `sources/tier-sources.json`
+  (tier URL, upstream URL, SHA-256). Rebuilt that way from a clean checkout,
+  every input and all 59 renders were pixel-identical to the approved review
+  files. The committed `.pcraft` templates embed one example data set's pixels
+  each, and the shipped WebPs are composites, like the bundled 30th logo.
+- **Energy rows** (`mee`, `sve`) rasterise E2's traced energy glyphs, which are
+  not the CC0 originals `EnergyIcon` draws. Shipping them inside two set logos
+  is covered by this approval; adopting the traced glyphs as app icons is E2's
+  separate licence question, and their SVGs are not committed.
+- **Budgets:** 59 WebPs, ~2.4 MB in total (22-62 KB each), fitted to 870x396
+  (the 290x132 set header at 3x). None is precached (`globPatterns` does not
+  match `.webp`) and none is on the critical path (the 59-row table adds
+  0.8 kB gzipped to it: 220.8 -> 221.6 of 230 kB); a new service-worker route
+  (`deckpal-set-logos-v1`, stale-while-revalidate) caches the ones a visitor
+  sees, so pages that worked offline with tier logos still do.
+- `check-precache.mjs` now reads every bundled set-logo path from
+  `releasedSetAssets.ts` and fails the build if one is missing from `dist/`;
+  `.gitignore` and `.vercelignore` carry the `set-logos/*.webp` exception, and
+  `.vercelignore` drops `tools/set-logo-templates` from the upload.
+
+## 2026-11-27 — Wrong or missing TCGplayer links are corrected by a verified per-printing override table
+**Decided by:** Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** A card's TCGplayer price and its "Buy on TCGplayer" button both come from
+`card_variant.(tcgplayer_product_id, tcgplayer_printing)`. The owner asked for the links of about
+thirty cards that had none, or the wrong one, to be made accurate. They are now corrected by a small
+hand-verified table, `apps/sync/src/catalog/priceLinkOverrides.ts`: 28 printings of 24 cards, keyed by
+TCGdex card id + variant kind, each with the group, product and printing TCGplayer lists it under and
+an evidence note quoting TCGplayer's own name and number for the product (TCGCSV `/3/<group>/products`
+and `/prices`, checked 2026-11-27).
+
+- **Wrong ids replaced (TCGdex's value is wrong, so the weekly import kept restoring it):** Aquapolis
+  50b, 74b, 95a and 103b carried their a/b twin's product (both twins quoted one price); Classic
+  Collection CC020 Reshiram and CC021 Zekrom carried the main Celebrations cards (002/025, 010/025)
+  instead of 113/114 and 114/114; two My First Battle Switch printings carried Potion products; SM
+  Trainer Kit (Alolan Raichu) Lightning Energy #2 and #3 shared the #3 product; Unbroken Bonds 195a
+  Dedenne GX was linked as Normal to a product TCGplayer prices only as Holofoil.
+- **Missing ids filled (the link pass is right to refuse these in general):** five XY Trainer Kit
+  (Noivern) and three (Sylveon) cards TCGplayer names with a deck qualifier ("Poke Ball (Noivern)"),
+  HS Trainer Kit (Gyarados) #20 ("Gyarados (#20 Non-Holo)"), the two Yellow A Alternate cards
+  (Alternate Art Promos, non-holo), and XY promos XY39, XY46 and XY68, which TCGplayer lists only as
+  their prerelease printing and a staff one (the catalog carries one printing for each).
+- **Left unlinked on purpose:** printings TCGplayer does not list. MEP 064, 067, 074, 075, 076, 077
+  (plain holo: TCGplayer lists "<Name> - 0NN", which TCGdex already links to the set-logo-stamped
+  printing, and "[Staff]"), MEP 120 Celebratory Fanfare (listed only at 028), SVP 190 Pikachu (one
+  product, linked by TCGdex to the Worlds 2024 stamped printing) and Detective Pikachu 25 Lt. Yoshida
+  (the group lists 1-18). Linking them to a neighbour would quote another printing's price.
+- **Already right:** SM Trainer Kit Lightning Energy #3 (TCGplayer files "Lightning Energy (#3)" with
+  the number 2/30; the name is right, and the #2 card was the one at fault) and MEP "Pikachu at the
+  Museum" (a Jumbo Cards product, correctly linked, but never priced; see below).
+
+Both writers of the pair honour the table. The importer writes an override in place of TCGdex's value
+(and of the release overlay's). The link pass writes it first on every run, over whatever is there,
+clearing a stored `tcgplayer_url`, and its planner treats the override's (product, printing) as taken.
+An entry also pins the set, collector number and card name, and is refused (logged, upstream kept)
+when TCGdex re-keys or renames the card, so it can never apply to another printing. The price ingest
+also prices an override whose product is listed outside its set's TCGplayer group from that group,
+by product id, and only that product: the set walk joins a set's own group, so Dedenne GX 195a, the
+two Yellow A Alternate cards and "Pikachu at the Museum" could not be priced before.
+
+**Why not extend the release overlay (`releasePriceLinks.ts`)?** It is the wrong shape for every one
+of these. It is set-scoped (one group per set) where these span 11 sets, three of them with a product
+listed in another group than the set's; it covers only a card's canonical single variant where
+these include reverse and stamped printings of multi-variant cards; and its contract is that an
+upstream id always wins, which is
+exactly what has to be reversed for a wrong id. Its two sets and their invariants are left as they
+were. A separate per-printing table also lets the link pass apply the same entries without loading
+the overlay's set model, so a correction lands on the next daily price run instead of the next
+weekly import.
+
+**Implications:**
+- Merging changes nothing by itself. The next `prices-tcgcsv` run writes the overrides (the link pass
+  runs first) and prices the cross-group products; the weekly `catalog-refresh.yml` (or a dispatch of
+  it) then writes the same values from the import. `prices link-tcgcsv --dry-run` reports
+  `overridesApplied` / `overridesRefused`; the catalog job summary shows a row for overrides and lists
+  any refused.
+- No migration, secret or variable. Overrides are written as `id_source = 'variant'`, confidence 100,
+  the same as the release overlay.
+- A new entry needs the same evidence: TCGplayer's own record must name the card at its number
+  (letter suffix included; a reprint prints its original number), in the printing the variant means,
+  and no two entries may share a (product, printing) (the index throws).
+- An override that goes stale when TCGdex fixes its id is harmless (the values agree); prune it when
+  the catalog job summary shows TCGdex now carries the same id.
+
+## 2026-11-28 — Hero film ships in the home page's 16:9 slot
+**Decided by:** Chey (owner approval of the animatic, the Veo pilot and the main run); built by Claude Opus 5.5
+
+**Decision:** The home page's hero video slot (`landing/heroVideo.ts`) now plays the
+finished 28 s anime-style film: `hero.webm` (VP9, about 3.5 MB) first, then
+`hero.mp4` (H.264 High, `+faststart`, about 4.5 MB), both 1920x1080, 24 fps and
+silent. The poster (`hero-*` AVIF/WebP at 2560/1600/960) is the film's first frame,
+so the swap from poster to film is invisible. Nothing about how the slot loads
+changed: poster first as the LCP, the film attached only after load and idle,
+muted inline autoplay while on screen, a pause button, no autoplay under reduced
+motion, no film at all on Save-Data or 2G.
+
+**Why:** The redesign (2026-11-27) left the slot ready for "a video that does much
+of the talking". The film tells the site's own loop in pictures: scan a card, see
+it in the collection, plan a deck with Deck-E, playtest, tune, build, and win at
+league night. Every screen in it is a real DeckPal screen composited in, not drawn by
+a model, so it shows what the app really looks like and does.
+
+**Implications:**
+- Same origin, so the CSP's `media-src 'self' blob:` is unchanged (no B9 change).
+- The service worker still does not precache video (vite.config.ts precaches
+  js/css/html/woff2/svg/png only), so only visitors who reach the home page pay
+  for it, and only after first paint.
+- The poster is heavier than the old photograph: 1600w AVIF 93 KB (was 67 KB),
+  960w AVIF 29 KB (was 32 KB). On a phone the LCP is the headline, so the phone
+  path is unchanged; on desktop the poster is the LCP candidate and grew by about
+  26 KB.
+- `tests/browser/landing.mjs` now allows media requests once a film is configured,
+  but only for the configured same-origin files, and checks the film plays muted.
+- A 1:1 cut exists (made for phones and ads) but is not shipped: the slot is 16:9
+  by the 2026-11-27 decision. Using it would need `media`-matched sources and a
+  phone-only aspect ratio in `HeroVideo`.
+- Provenance (models, what was composited, card art) is in
+  `public/marketing/landing/CREDITS.md`. The film's prompts, takes, music and build
+  scripts live in the owner's separate `deckpal-marketing` workspace, not in this repo.
+
+## 2026-11-28 — Phones get the hero film's 1:1 cut
+**Decided by:** Chey (the owner chose 1:1 for the mobile hero); built by Claude Opus 5.5
+
+**Decision:** Below 640px wide (`HERO_PHONE_MEDIA` in `landing/heroVideo.ts`), the home
+page's hero video slot turns square. It plays the film's 1:1 cut instead:
+- `hero-square.webm` (VP9, about 3.0 MB) first, then `hero-square.mp4` (H.264 High,
+  `+faststart`, about 3.8 MB), both 1080x1080, 24 fps and silent;
+- with the square poster `hero-square-*` (AVIF/WebP at 1080/720/480), which is the cut's
+  own first frame.
+
+Wider viewports, including a phone turned sideways, keep the 16:9 cut from the decision of the
+same date. `home.css` repeats the breakpoint for the box's `aspect-ratio`.
+
+**Why:** On a portrait phone a 16:9 film is a short strip, about 190px tall at 390px wide.
+The 1:1 cut fills the column (about 350px) and was reframed shot by shot for that shape, so
+the phone screens and the card slam read at phone size. The slot still sits above the fold
+at 390x844.
+
+**Implications:**
+- **Each viewport fetches only its own files.**
+  - The poster is art-directed: the `<picture>` gets `media`-matched square sources first,
+    through `Photo`'s new `art` prop.
+  - The prerender's poster preload is now two hints, split by `media`.
+  - The film's sources are picked in JS when the film is attached (after load and idle),
+    and a `matchMedia` listener swaps the cut if the viewport crosses the breakpoint.
+- **The phone LCP is unchanged.** On a phone the LCP is still the headline. The square
+  poster fetched there is 720w or 1080w AVIF (about 69 KB or 142 KB at DPR 2 to 3), against
+  the 16:9 still it replaces (960w or 1600w, about 29 KB or 93 KB).
+- **`tests/browser/landing.mjs`** now checks:
+  - the slot is 1:1 at 390 and 16:9 at 1440;
+  - the poster `<img>` shows the right still;
+  - only that viewport's poster family is requested;
+  - only that viewport's film files are requested;
+  - the film plays muted.
+- **Infrastructure:** no CSP, Vercel or service-worker change. The files are same-origin,
+  and video is still not precached.
+
+## 2026-11-28 — Sideways card art is turned upright and the Unown ! and ? art addresses are spelled out
+**Decided by:** @cheyras; implemented by Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** Two card-art fixes, in the owner's words:
+
+> "On ones where only a sideways image exists, it's OK TO rotate them to be
+> vertical and have the content be sideways."
+
+> "We don't have to use ? and ! In the image address, just use 'question' and
+> 'exclamation'"
+
+1. **A sideways source is turned upright.** The self-source fallback's encode
+   (`encodeToSlot`, `apps/api/src/images/selfSource.ts`) refused every source
+   outside 1.25–1.55 tall per wide. A landscape source whose TURNED shape is in
+   that range is now turned a quarter turn counter-clockwise (`SIDEWAYS_TURN`,
+   sharp's 270°), then encoded to the slot as usual. The content ends up sideways
+   on the card, as printed. A source that is card-shaped neither way stays
+   refused.
+   - **Direction.** It is how the physical cards are printed and how TCGdex shows
+     them in portrait: the card's top edge runs up the left side, the name reads
+     bottom to top, and the HP sits in the top-left corner. All 45 BREAK and
+     LEGEND cards TCGdex has in xy8–xy12 and hgss1–hgss4 (27 BREAK, 18 LEGEND
+     halves) are shown that way, checked by eye on one contact sheet. Our encodes
+     were compared directly with xy9-41 Greninja BREAK (the card 30th-c 009
+     reprints) and hgss4-99/100 Darkrai & Cresselia LEGEND (the cards 30th-c
+     019/020 reprint). Also measured: the mean grey difference between our
+     encode and TCGdex's original is 14.0, 24.8 and 20.4 (of 255) for 009, 019
+     and 020. A clockwise turn scores 51.5–57.0, and a mirrored turn
+     50.0–51.4. The remaining difference is the 30th-anniversary stamp and the
+     scan's colour.
+   - **Cards.** 30th-c 009 (Greninja BREAK) and 019/020 (the two halves of
+     Darkrai & Cresselia LEGEND), whose only source is 920×660. tk-sm-r-14's
+     only source is 1920×1100, a placeholder picture rather than the card, and
+     it stays refused.
+
+2. **The Unown `!` and `?` (set `exu`) get art addresses.** `SEGMENT`, the B6
+   path allow-list, cannot carry either character, so neither card ever had art.
+   The address now spells them out, through one mapping in
+   `packages/storage/src/paths.ts` (`cardImageSegment` / `localIdFromImageSegment`):
+   `/deckpal/images/en/ex/exu/exclamation/low.webp` and
+   `/deckpal/images/en/ex/exu/question/low.webp`, stored as
+   `images/en/ex/exu/exclamation.low.webp` and `question.low.webp`. Card ids,
+   local ids, `number` and the catalog are unchanged.
+   - **Where `%3F` comes from.** From TCGdex, not from us. TCGdex's database
+     names each card's file after its local id, and `?` is not a legal file
+     name everywhere, so the file is `%3F.ts`. Its compiler takes the local id
+     from the file name, so TCGdex's local id is the three characters `%3F` and
+     its card id is `exu-%3F`. Our importer takes the local id verbatim, so the
+     catalog stores `%3F` and the API shows the card's number as `%3F`. The
+     earlier image address `…/exu/%3F/low.webp` decoded to `?` and was refused.
+   - **Every place agrees.** The API's `cardImages()` builds its addresses
+     through the new `cardImageAddress()`, and so does the landing page's demo
+     art. `parseImagePath` maps the segment back to the catalog's local id. The
+     cache key keeps the card id (`card:exu-%3F:low`). The object key and the
+     disk path come from `cardRelativePath`. The scanner's art lookups
+     (`scan:topup`, `scan:index`, `tools/embed-catalog`) now take the shared path
+     algebra instead of rebuilding the layout. The self-host card route,
+     `manifest:backfill`, `rekey:set` and `art:upgrade` map the stored segment
+     back the same way.
+   - **TCGdex's real path.** TCGdex serves no English art for any `exu` card
+     (none of the 28, at any extension). It does serve the French Unown
+     Collection (`fr/ex/ex10`), at `…/!/high.webp` and at `…/%253F/high.webp`
+     but not `…/%3F/…`, so its asset store keys the `?` card by the literal
+     `%3F`. `cardSourceUrl` now percent-encodes the local id once (a no-op for
+     every other id), so the canonical URL is `…/exu/%253F/…` and `…/exu/!/…`.
+     The fetcher's path allow-list (`UPSTREAM_PATH` in
+     `packages/storage/src/upstream.ts`) admits `!` and that one literal escape,
+     and nothing else containing `%`. So the tier really asks TCGdex first, and
+     TCGdex art still wins the day TCGdex has it.
+   - **The product check.** The self-source fallback compares a linked product's
+     number with the card's PRINTED number (`printedLocalId`: `%3F` → `?`).
+     The two linked records read `Unown (!)` `!/28` and `Unown (?)` `?/28`, so
+     both now pass. Before this change `?` failed against `%3F`.
+
+**Why:** Both groups of cards had a usable source and served the placeholder for
+a mechanical reason: a shape check that did not know some cards are printed
+sideways, and a path contract that could not spell two collector numbers. The
+owner's ruling on each removes the mechanical reason without loosening either
+check in general. A non-card picture is still refused, and the path allow-list
+and the object-key allow-list are unchanged.
+
+**Implications:**
+- No production writes from this change. The deployed image tier fills the five
+  cards on first view, and the image-warm workflow covers the rest. The next
+  catalog refresh's `scan:topup` downloads and indexes their art from the new
+  object keys.
+- The old addresses `…/exu/!/…` and `…/exu/%3F/…` stay unservable (no alias).
+  Nothing served them before, and nothing emits them now.
+- A future card numbered with punctuation needs one entry in `SPELLED_OUT`
+  (`paths.ts`). No card is numbered `exclamation` or `question`, so the two
+  segments cannot collide with a real id.
+- Security: the fetcher's path allow-list widened by exactly `!` and the literal
+  `%3F`. `%` alone, `%00`, `%20` and further escape layers are still refused
+  (tests in `upstream.test.ts`). SECURITY.md says so.
+- Tests: rotation direction (a synthetic sideways card, pixel-checked for its
+  edges and corner), both refusals, the mapping both ways, the end-to-end parse
+  of the emitted address, the cache key and TCGdex URL, the product check, the
+  scanner's cache paths and sources, the web object URL and `rekey:set`'s round
+  trip.
+- Docs: AGENTS.md B6, ARCHITECTURE.md, API.md and SECURITY.md describe the
+  spelled-out segment.
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-05_

@@ -360,4 +360,10 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 
 | 2026-11-27 | Claude Opus 5.5 | @cheyras | Design-system foundations. [#410](https://github.com/cheyras/deckpal/pull/410): a 4px spacing scale and motion tokens (durations, easings) in theme.css and on /design; the nav drawer slides and has one close control; one bare-glyph CloseButton app-wide; sheets drag to dismiss on transform-only physics; content fades and blurs under sheet and header edges; page content clears the Deck-E button; the bug reporter loads lazily, keeping first paint at 220.8 kB. |
 
-_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-11-26_
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Scanner recognition. [#416](https://github.com/cheyras/deckpal/pull/416): the printed set code and number pick the printing and the picture picks the card; a hash name the picture and the read name contradict is corrected (Lillipup no longer settles as Herdier); a row named by another rung no longer shows the hash's "Match % · dist" as if it were a confidence. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Scanner review list. [#417](https://github.com/cheyras/deckpal/pull/417): a row's remove control hits its own row (the lost Galvantula), removes can be undone from a toast, and the list no longer stalls the first scroll. |
+
+| 2026-11-27 | Claude Opus 5.5 | @cheyras | Scanner repeat and flip. [#419](https://github.com/cheyras/deckpal/pull/419): "Already scanned" is gone; any flip after a break is captured with a 540 ms flash; the same card after a break is kept as its own row flagged "Same as last scan" with a one-tap Undo; a status-line arbiter ends the flicker; the capture travels from the camera into the list as one image; tick-trace v2 records the episode for the next tuning pass. |
+
+_Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-05_
