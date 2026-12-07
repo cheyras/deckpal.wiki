@@ -370,5 +370,6 @@ documented the assistant layer in `ARCHITECTURE.md` §15b.
 | 2026-12-06 | Claude Fable 5.2 | @cheyras | Deck hardening. [#431](https://github.com/cheyras/deckpal/pull/431): deck import limits, Test Hand on an empty deck, and builder art and error states at 390px. |
 | 2026-12-06 | Claude Fable 5.2 | @cheyras | Catalog hardening. [#432](https://github.com/cheyras/deckpal/pull/432): search paging and wildcards, filters kept in the URL, correct set-progress totals, and real 404s for missing catalog pages. |
 | 2026-12-06 | Claude Opus 5.5 | @cheyras | Owner auto-approve. [#434](https://github.com/cheyras/deckpal/pull/434): the workflow runs on `pull_request`, because GitHub now blocks `pull_request_target` on public repos by default, which had stopped every owner PR from merging. |
+| 2026-12-06 | Claude Opus 5.5 | @cheyras | Scanner verify. [#446](https://github.com/cheyras/deckpal/pull/446): swipe is the default verify view, walks every card in scan order with change, printing, quantity, remove and confirm on each, and shows the capture beside the match with the printed number magnified on both. |
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-06_

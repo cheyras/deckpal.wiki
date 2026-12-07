@@ -28923,6 +28923,18 @@ This **completes** the 2026-09-04 "no silent default" ruling for the scanner. It
 - The thresholds can be swept offline without replaying video: `missed_resim.ts --tuning`, scored by `missed_flips.py` (README in `scripts/scan-bench/video`).
 - The episode-miss record is the evidence that F27 lacked. Reading it still needs the owner-gated `/api/dev/scan-flags`.
 
+## 2026-12-06 — AI SDK 7.0.189: hold custom stream parts, and the SDK now refuses unsettled approvals
+**Decided by:** @cheyras, who asked for the upgrade. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:** Upgrade `ai` 7.0.113 → 7.0.189, `@ai-sdk/gateway` 4.0.91 → 4.0.163 and `@ai-sdk/anthropic` 4.0.63 → 4.0.115. Two SDK changes needed changes on our side:
+
+1. `@ai-sdk/anthropic` now emits a `custom` stream part (kind `anthropic.message_start`, changeset `b5dfea1`) right after `response-metadata` on every stream. The direct-to-Anthropic road in `aiRoute.ts` holds parts until the first OUTPUT part, so that an in-stream billing error before any output can still fall back to the Gateway. It counted `custom` as output, so every direct stream committed at its first event and an early in-stream billing error reached the reader instead of falling back. `custom` is now held with the other preamble parts: a LanguageModelV4 `custom` part is a kind plus `providerMetadata`, with no content the reader sees.
+2. `ai` 7.0.138 (`7d0458b`) removed the exemption for approved tool calls from its missing-result check. A later leg whose wire still holds an approved call with no result is now refused with `MissingToolResultsError` before the provider is called, where before it was sent and the provider got a `tool_use` with no `tool_result`. Deck-E already avoids that wire on both sides (the browser's `settleApprovedCalls`, the server's `followUpMessages`), so no app change was needed; two tests' premise assertions, which pinned the old SDK behaviour of the counter-case, now pin the new one.
+
+**Why:** The fallback is only safe before output; the fix keeps that rule and keeps every existing fallback and no-splice test passing. The approval change is the SDK closing the hole our own code already worked around, so the shipped behaviour — the approved write's result reaches every later leg, and the write runs once — is unchanged and still asserted.
+
+**Implications:** If a future provider emits a `custom` part that does carry reader-visible content, `PREAMBLE` in `aiRoute.ts` must be revisited. A stale browser that still sends an unsettled approval now fails earlier, in the SDK, rather than at Anthropic; it failed either way. `finishReason` can now be `interrupted` (anthropic changeset for partial streams); nothing in Deck-E switches exhaustively on it, and `needsContinuation` only reacts to `length`.
+
 ## 2026-12-06 — Owner auto-approve runs on pull_request, not pull_request_target
 **Decided by:** Chey (the owner asked to get the PR flow working again); built by Claude Opus 5.5
 
@@ -28951,5 +28963,72 @@ branch is in this repository, and it still makes one API call to approve the PR.
   behind a policy or drop this workflow.
 - **Waiting PRs need a new event.** A PR opened before this change needs one to be
   approved: close and reopen it, or push to it.
+
+## 2026-12-06 — Swipe is the default verify view; capture vs match side by side
+**Decided by:** Chey (owner request), implemented by Claude Opus 5.5 on behalf of @cheyras
+
+**Decision:** The scanner's Verify step (`/scan`, step 2) opens on **Swipe**, not
+the list. The List/Swipe toggle stays, and the list view is unchanged.
+
+1. **Swipe walks every card in scan order** (`compare.ts` `swipeQueue`), not
+   only the ones that need attention and not the list's current sort. The
+   owner's choice "for now".
+2. **Swipe can make every edit the list can**, not only yes/no: change the card
+   (the list's own `AlternatesPopover`, with the read's candidates, the hash's,
+   and the catalogue search), pick the printing, change the quantity, remove
+   (discard and retake on a still-unnamed row), and confirm. A change keeps the
+   card in front of the reader (it no longer marks the row verified), because
+   its printing is still to pick. A right swipe on an unpicked printing still
+   does not confirm (2026-12-05, Add waits for every printing).
+3. **The capture and the matched catalog image are side by side**, each with a
+   **magnified callout of the printed collector number** in the corner:
+   bottom-left from Sun & Moon on, bottom-right before (the OCR's `corner` pass
+   says which when it read one, else the set id's series). The capture's
+   callout quotes what OCR read (badge and number, verbatim) and says nothing
+   when nothing was read; the catalog's shows the catalog number. The crop
+   rectangles are in `compare.ts`; the capture ones contain the catalog ones
+   mapped through `rectify.ts`'s 5 % capture margin and the number-line span
+   the OCR bakeoff measured, and the unit tests hold them to both.
+4. **A row keeps a small `read`** (number, denominator, set code or badge text,
+   corner flag; never the name) after it is named, because `identity` is
+   dropped the moment a row is named and the callout needs the read on named
+   rows too.
+
+**Why:** The owner, on the verify step: "I just want to make sure that they are
+able to make the changes they need on that swipe view, rather than it just
+being, you know, yes, that's correct, or no, that's not", and the capture next
+to the match "so they can look at both and say, yeah, that's obviously the
+right one, without having to go back through their cards physically", with the
+numbers magnified in both "see, these are the same".
+
+**Implications:**
+- Commit is unchanged: `commit.ts`, the commit gate, "Add waits for every
+  printing", and the printings-load effect. "Pick printings for N cards" in swipe
+  brings that card to the front of the walk (it scrolled the list before, which
+  swipe does not show).
+- The callout is an `<img>` cropped with percentages (`magnify`), no canvas and
+  no second decode. If `CAPTURE_MARGIN` or the rectified size changes, re-check
+  `CAPTURE_NUMBER_REGION` (the tests will fail if it stops containing the mapped
+  catalog region).
+- Browser check: `tests/browser/scanVerifySwipe.mts` drives every action from
+  swipe at four iPhone Safari sizes and screenshots each state.
+
+## 2026-12-06 — The service worker loads pages from the network first and checks for updates while open
+**Decided by:** Chey (the owner reported that the app never updates in the Tack browser); built by Claude Opus 5.5
+
+**Decision:**
+- **Pages load from the network first.** `apps/web/src/sw.ts` answers a page load from the network and falls back to the precached shell only when the network fails, returns something other than an HTML document, or takes longer than 3.5 seconds.
+- **The navigation route goes first.** The precache route is now added after the navigation route (`precache` + `addRoute` instead of `precacheAndRoute`). Otherwise the precache route would answer `/` from the cache.
+- **Open pages keep checking for updates.** `apps/web/src/pwa.ts` asks for a newer `sw.js` when the page comes back to the foreground (at most once a minute) and every 30 minutes while it is visible. A long-open page now reaches the update toast.
+
+**Why:** Before this change every page load got the precached `index.html`. With `registerType: 'prompt'`, a new worker takes over only after the user taps the update toast. So a browser that never showed the toast kept the old shell and its old hashed chunks for as long as the old worker lived. Browsers that never show it include an in-app web view like Tack's, and any single-page session where route changes are not navigations.
+
+The owner's Tack capture of 2026-12-06 shows exactly this. After a reload mid-session, the app ran `Decke-runtime-BwkRipOi.js`. The live site no longer serves that chunk (404). The scanner was "far behind" in that browser only.
+
+**Implications:**
+- **Online loads are always current**, whether or not anyone taps the toast. Each path also gets its own edge headers instead of the shell's copy.
+- **Offline is unchanged:** the precached shell still renders every route.
+- **The toast stays.** It now mainly activates the new worker, so precached chunks and offline mode catch up.
+- **Verified locally.** A production build was served under `/deckpal/` and the worker was allowed to take control. `index.html` was then edited on disk. The next loads of `/scan`, `/` and `/decks` all got the edited file. With the network off, both `/scan` and `/decks` still rendered from the shell.
 
 _Last updated by Claude Opus 5.5 on behalf of @cheyras -- 2026-12-06_
