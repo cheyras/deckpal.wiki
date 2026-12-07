@@ -28935,6 +28935,139 @@ This **completes** the 2026-09-04 "no silent default" ruling for the scanner. It
 
 **Implications:** If a future provider emits a `custom` part that does carry reader-visible content, `PREAMBLE` in `aiRoute.ts` must be revisited. A stale browser that still sends an unsettled approval now fails earlier, in the SDK, rather than at Anthropic; it failed either way. `finishReason` can now be `interrupted` (anthropic changeset for partial streams); nothing in Deck-E switches exhaustively on it, and `needsContinuation` only reacts to `length`.
 
+## 2026-12-06 — Deck boxes ship their art, feature attackers, use full energy glyphs
+**Decided by:** @cheyras, through the 2026-12-06 Tack review of /decks (pins 1-16). Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:**
+1. The generated deck-box art (`apps/web/src/components/deckArt/art/*.webp`) is a
+   deploy input. `.vercelignore` re-includes it with the same negation `.gitignore`
+   already has. The web build fails (`check-precache.mjs`) if any output file
+   that `MANIFEST.json` lists (every density of every art id) has no hashed file
+   in `dist/assets`, and
+   `scripts/check-deploy-assets.mjs` fails if either ignore file drops it.
+2. The cards shown on a deck box are chosen by a general rule, with no per-deck
+   overrides:
+   - Pokemon named in the deck title come first, in title order. A named card can
+     be written with or without its rule-box suffix, an owner prefix or a regional
+     or Mega prefix. A card's own full name (with or without the rule-box suffix)
+     wins over another card's shortened alias: in "Zoroark / N's Zoroark ex" the
+     first "Zoroark" is the plain Zoroark. An alias counts only where no card is
+     named in full.
+   - Next come attackers, ranked by attack value. A "+" attack counts as base plus
+     its stated bonus. Other scaling attacks count at least 120.
+   - Engines are never featured while an attacker exists. An engine is a card with
+     an activated ability, no scaling attack and a best attack under 150.
+   - Pre-evolutions are never featured.
+   - The second card must score at least 0.3 of the first. Pokemon named in the
+     title are exempt, because the owner's naming is the intent.
+   - A card with no catalog facts is UNKNOWN, never an attacker. Facts are fetched
+     for every unknown card that could be featured before the final pick, and a
+     spec that still depends on an unknown card is never cached.
+   - `DERIVE_VERSION` is 3, and the spec cache key includes the deck name.
+3. The energy tokens on the box render at 18px, so they use the same full glyphs
+   (with cutouts) as card-detail pages. The simplified small glyphs are only for
+   14px and below.
+4. Darkness energy uses dark (black) ink on its teal disc everywhere, as printed.
+5. Box faces have no strokes. A silhouette underlay closes the seams, and the edge
+   highlights are clipped to the box outline. Nothing is drawn outside the box,
+   and the corners meet at every pixel ratio.
+
+**Why:** The owner's review found four faults:
+- No art had ever reached production. The webp glob in the deployed chunk was empty.
+- The boxes featured utility Pokemon: Dudunsparce on Hide 'n' Sneak (Dhelmise), and
+  no Bastiodon on Gengar ex / Bastiodon.
+- The box icons lacked the cutouts that card pages show.
+- Strokes overhung the box edges and corners.
+
+**Implications:**
+- The art ships on the next deploy. No storage upload is needed, because the
+  images are bundled assets.
+- A future ignore-file change that drops the art now fails CI instead of shipping
+  silently.
+- Featured-card tests in `deckArt.test.ts` pin the rule with real card facts.
+- Cached specs from DERIVE_VERSION 2 are re-derived once.
+
+## 2026-12-06 — Loading pass: derived micro/mini card tiers, blur-up, batched deck index
+**Decided by:** Chey (the owner asked for a performance pass "so loading is phenomenal", 2026-12-06 Tack review); built by Claude Opus 5.5
+
+**Decision:**
+- **Two derived card tiers, made on request and never stored.** The cloud image
+  function answers `…/{localId}/micro.webp` (24 px wide, webp q40, about 300 B) and
+  `…/{localId}/mini.webp` (150 px, q60, about 6 KB).
+  - Both are made from the stored `low`.
+  - They write nothing: no bucket object, no `image_asset` or `image_object` row.
+  - Responses carry a week-long edge cache (`s-maxage` 30 days). They are not
+    immutable, because a refresh can swap a card's art.
+  - `parseDerivedCardPath()` is the only parser that accepts them.
+- **Blur-up in the shared card image.** `CardImage`, and the new `ArtFill` for
+  caller-sized boxes, draws `micro` scaled to 1.14 and blurred under the real art.
+  - The real art fades in over it in 420 ms, using opacity only.
+  - Art already in cache shows at once, with no fade.
+  - Reduced motion turns both transitions off.
+  - The placeholder sits in the image's own box, so nothing shifts.
+- **`mini` is offered as a `150w` srcset candidate.** Small renders state their real
+  `sizes`: scanner feed 60px, swipe review 34px, alternates 26px, the Deck-E chat
+  cards 28 to 44px, and the Deck-E grids. A thumbnail of 50 CSS px or less on a 3x
+  phone then downloads 6 KB instead of `low`.
+- **/lists uses the shared component.** The cover mosaic drew raw `<img src={low}>`
+  through the image function, so it paid a function call and a 302 per tile, with no
+  placeholder. It now uses `ArtFill`, which fetches the object directly behind a blur.
+  - It stays capped at `low`, the tier it has always drawn.
+  - The cells now get the equal rows the grid always declared. Before, the first
+    image's natural height stretched row one, so the second row showed as slivers.
+  - The recycle bin waits for the lists to load before it draws. That removes the
+    page's whole layout-shift score of 0.24 to 0.29.
+- **`GET /decks` is one batched read.** It used to run about six serial queries per
+  deck: rows, owned prints, card types and a reprint oracle for each deck.
+  - Now one rows query for all decks (`dc.deck_id = ANY($1)`) and one card-type
+    query.
+  - Plus one reprint oracle per format over the union of facts.
+  - The index skips owned prints, which it never showed.
+- **Deck-E stops costing the page while it is invisible.**
+  - The render loop skips frames while he is dormant: scale zero, no tween or
+    flight, no queued legs, no dirty station.
+  - The warm-up waits for the page's own network to go quiet (`whenPageQuiet`), not
+    for `load`. Before, it fetched about 545 KB during the set grid's image burst.
+- **The set logo loads at low priority** (`fetchpriority="low"`).
+
+**Why:**
+- **Measured first.** Playwright, iPhone 13 profile, 150 ms RTT, 1.6 Mbps down, 4x
+  CPU, QA account at the owner's scale (15 decks, smart lists of 107 to 188 cards):
+  - Production `/api/decks` took 3.1 s unthrottled.
+  - On /lists the mosaic showed nothing until each proxied tile arrived.
+  - On the me06 set page, grey boxes stayed for more than 2.5 s after a fast scroll,
+    LCP was 24 to 25 s, and there were 41 to 43 long tasks (about 9 s). Most were
+    Deck-E's render loop.
+- **Two tiers, because one cannot do both jobs.** The two needs are about 13x apart
+  in size:
+  - **The placeholder** must arrive in one round trip for 50 tiles at once. 24 px is
+    about 300 B (measured: 16w 196 B, 32w 484 to 560 B, 64w 1.5 KB).
+  - **The small render** must look sharp. A 44 px thumbnail on a 3x screen needs
+    about 130 real pixels, and 150w is about 6 KB.
+- **Derived, not stored.** Storing either tier is a production bucket write and a
+  manifest backfill across about 23k cards. That is B9 work, and these bytes are a
+  pure function of `low` (B6). Deriving them in the function the bucket already
+  sits behind adds no new state to keep correct.
+- **Not a mesh gradient or blurhash.** Either would need a stored per-card value, so
+  a migration and a production backfill. Either would also be less faithful than a
+  real 24 px image of the card, and would need a decoder in the client. The micro is
+  a few hundred bytes the browser decodes natively.
+
+**Implications:**
+- **Cost.** One function call per card per tier per edge-cache miss, then CDN hits
+  for a week. A resize from `low` is about 5 to 15 ms of sharp.
+  - To serve these straight from the bucket later, bake them as objects:
+    about 23k cards × 6.3 KB ≈ 145 MB.
+  - That is a B9 production write and was not done here.
+- **Self-host is unchanged.** It has no object tier, so `derivedArtUrl()` is null.
+- **Verification after deploy:**
+  - `node golden-decks.mjs diff` (evidence folder): the batched `/decks` must equal
+    the saved payload.
+  - `node api-timing.mjs`: the new `/decks` time.
+- **Not done.** The client still fetches each deck's art one by one (`useDeckArt`),
+  which the deck-box owner's lane covers. Oversized set logos (me06 is 447 KB) need a
+  production re-encode (B9).
+
 ## 2026-12-06 — Owner auto-approve runs on pull_request, not pull_request_target
 **Decided by:** Chey (the owner asked to get the PR flow working again); built by Claude Opus 5.5
 
@@ -28963,6 +29096,85 @@ branch is in this repository, and it still makes one API call to approve the PR.
   behind a policy or drop this workflow.
 - **Waiting PRs need a new event.** A PR opened before this change needs one to be
   approved: close and reopen it, or push to it.
+
+## 2026-12-06 — Scan screen starts under the whole header and keeps the Verify bar's room
+**Decided by:** @cheyras. On his iPhone 13 Pro Max he reported that the top of the scanner's camera pane was "getting put behind the top bar of the app", with the reticle's top cut off, and that "Verify (17)" was cut off at the bottom of the screen. His standing ruling is that the reticle is always wholly on screen. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:**
+- **The scan screen starts under the whole app header.** `Scan.tsx` positions its fixed screen at `calc(var(--app-header-h) + env(safe-area-inset-top) + 1px)`. That is the header's safe-area padding, its bar and its 1 px border, as `AppShell.tsx` draws it.
+- **The camera is sized without the Verify bar, whether the bar is showing or not.** The PR #440 hotfix takes the column's `[data-fab-bar]` height off before `cameraSlotHeight`. While the list is empty, `PrimaryActionBar reserve` now leaves an invisible copy of the bar out of flow at the column's bottom. It has the same classes, so it has the same safe-area and Deck-E padding. The camera is then the same size before the first scan as after it. Without this, it shrank under the reader's aim when "Verify (1)" appeared: from 348×315 to 256×234 at 428×781.
+
+**Why (root cause):** the reticle was never cropped by the camera box. The 12-05 box math (`cameraBox`, `canonicalSquareMap`) is right for every stream shape. The suite now checks it against a real portrait 1080×1920 and a real landscape 1920×1080 fake stream. Two separate offsets were wrong:
+1. **Top.** `Scan.tsx` used `top: var(--app-header-h)`, which is 64 px. AppShell's header is `env(safe-area-inset-top)` plus 64 plus a 1 px border. In the Home Screen app and in Safari 26's edge-to-edge page, the inset is the status bar, 47 px on his phone. So the whole scan screen started 47 px up, under the header. The owner's screenshot (`deckpal-data/tack-reviews/2026-12-06/reticle/owner-iphone-2026-12-06.png`, 428×926 @3x) shows this. The header ends at 112. The reticle's bottom is at 465, which puts a 428 px canonical square at 63 to 491. So the box was a full-width 428 square starting at 64, and its top 48 px, about 23 px of the reticle's top, were behind the header. The suite's header stand-in was also only `--app-header-h` tall. It agreed with the bug, so the bug could not show.
+2. **Bottom.** The 12-05 slot gave the camera, the capture bar and the two-row list floor the whole column. It never counted the Verify bar, which only appears once there is a row. With rows, the column overflowed by the bar's 81 px (99 px with a home indicator), and `overflow: hidden` pushed Verify below the screen. PR #440 fixed that by subtracting the bar once it shows. The suite never had a row in the list, so it never had a bar.
+
+**Implications:**
+- Measured with `tests/browser/scanLayout.mts`: three rows in the list, Deck-E's launcher on, and both stream shapes. The results are identical for portrait and landscape.
+
+  | Size (visible) | Camera box | Side bars | Box top / header bottom | Reticle (y) | List | Verify bar |
+  |---|---|---|---|---|---|---|
+  | 428×781 (owner's Safari) | 255×233 | 87 / 87 | 65 / 65 | 79–284 | 358 | 700–781 |
+  | 428×833 | 314×285 | 57 / 57 | 65 / 65 | 82–333 | 358 | 752–833 |
+  | 428×845 | 328×297 | 50 / 50 | 65 / 65 | 83–344 | 358 | 764–845 |
+  | 428×926 | 420×378 | 4 / 4 | 65 / 65 | 88–420 | 358 | 845–926 |
+  | 428×926 + 47/34 insets (Home Screen app) | 346×313 | 41 / 41 | 112 / 112 | 131–406 | 358 | 827–926 |
+  | 390×664 | 122×116 | 134 / 134 | 65 / 65 | 72–174 | 358 | 583–664 |
+  | 390×700 | 163×152 | 114 / 114 | 65 / 65 | 74–208 | 358 | 619–700 |
+  | 390×844 | 327×296 | 32 / 32 | 65 / 65 | 83–343 | 358 | 763–844 |
+  | 390×844 + 47/34 insets | 253×231 | 69 / 69 | 112 / 112 | 126–329 | 358 | 745–844 |
+
+- **The camera is smaller than the 12-05 table promised.** That table was measured with an empty list, under a header 47 px too short. At every size the camera now pays for the Verify bar (81 px, or 99 px with a home indicator). In the Home Screen app it also pays for the status bar. None of the camera's height is now hidden behind the header or pushes anything off screen.
+- **390×664 stays the hard case: 122×116.** The column there is 599 px. The capture bar (44), the two-row floor (358) and the Verify bar (81) leave 116. No arrangement that keeps all three can make it bigger. Each of the next levers is an owner call:
+
+  | Lever | 390×664 | 428×781 |
+  |---|---|---|
+  | (current) | 122×116 | 255×233 |
+  | capture bar onto the picture (+44) | 172×160 | 305×277 |
+  | floor of one and a half rows (+74) | 206×190 | 339×307 |
+  | both | 256×234 | 389×351 |
+
+- The suite (`scanLayout.mts`) now fails on either bug. On every phone size and both stream shapes, it asserts:
+  - the box's top is at or below the header's bottom;
+  - the reticle, as `QuadOverlay` places it from the stream's real `videoWidth`/`videoHeight`, is inside the box with its 4 px clear and below the header;
+  - the Verify bar is inside `visualViewport`, and a tap at its centre hits its button;
+  - Deck-E's launcher stays off the button;
+  - the two-row floor holds;
+  - the box is the widest the reticle allows;
+  - the box is the same with and without rows.
+
+  Insets are emulated with CDP `Emulation.setSafeAreaInsetsOverride`. Before and after screens are in `deckpal-data/tack-reviews/2026-12-06/reticle/`.
+- **The flex split's floors give way too (review of #442).** Where the portrait slot does not apply, the camera and list fall back to a 3:2 split, which had fixed floors of 180 and 140. That covers a phone turned sideways, and a short portrait page whose column, once the header's inset and the Verify bar are off it, is wider than it is tall. Once the header's inset was counted, 390×550 with 47/34 insets had a 293 px column, so those floors plus the 99 px bar pushed Verify 27 px off screen. 844×390 and 926×428 sideways were off screen even before this change. The floors are now capped to the measured column: the camera gets at most 60 % and the list the rest. Verify stays inside `visualViewport`, and the list scrolls inside itself. `scanLayout.mts` asserts this at those three sizes. The camera is small at those sizes (74 px at 844×390, behind the 46 px title row), which the tray redesign will revisit.
+
+## 2026-12-06 — Scan tray replaces the list under the camera; processing capped at two
+**Decided by:** @cheyras, owner request 2026-12-06. Drafted by Claude Opus 5.5 on behalf of @cheyras.
+
+**Decision:** on the scan step, the review list under the camera is replaced by a **tray**: one sideways-scrolling row of 64 px thumbnails, newest at the left, `SCAN_TRAY_PX` = 110 px tall including its padding. A captured card flies straight down into the tray; nothing parks beside the camera any more. Each thumbnail shows the captured photo and swaps in place to the catalogue image once the card is named. A round badge in its corner says where it is: queued (muted clock), processing (spinner), done (green check), needs you (orange "?"), needs a printing (pink sparkle). A "same card again" scan keeps its copy badge, bottom-left. Tapping a named thumbnail opens a bottom sheet holding that row's existing `FeedEntryCard` (pick a match, printing, quantity, report, remove, Undo).
+
+- **The 12-05 list floor is gone.** `SCAN_LIST_FLOOR_PX` (and the list header/row constants) are removed; `coords.ts cameraSlotHeight(colW, colH, tray = SCAN_TRAY_PX, toolbar)` reserves the tray instead of a list header plus one row. The 12-05 rule that the camera square fills the phone's width stands, and now holds at every measured size with scans in the tray.
+- **Where spare height goes.** On a tall phone the camera is capped by the column's width, so there is height left over. The strip sits right under the capture bar, and the tray's own ground runs on below it to the Verify bar, so there is no empty band between the capture bar and the strip.
+- **Sideways** (a column wider than tall and under 520 px): the title row folds away and the tray becomes a panel beside the camera, its strip at the bottom by the Verify bar. The camera gets the column's whole height, and keeps it when "Verify (1)" appears: 200 px at 844×390, up from 74.
+- **Opening a row's sheet pauses auto-capture without ending the presentation episode** (`presentation.ts suspend()`). The card still under the camera when the sheet closes is compared with its reference and is not taken again; a card swapped or removed meanwhile is a new presentation.
+- **Processing is capped at two.** `processingQueue.ts` `MAX_CONCURRENT_PROCESSING = 2`. Captures past the cap wait in FIFO order and show the queued badge. A slot is released when the work settles (success or failure) or the capture is discarded. The identity backstop (`IDENTITY_BACKSTOP_MS`) and the strip re-read's settle deadline start when a capture is **dequeued**, not at the shutter, so a capture that waited in line is not timed out for waiting.
+- The verify step, `SwipeReview.tsx` and the Verify (N) bar are unchanged.
+
+**Why:** the owner wanted the camera to be the focus while scanning a stack: the list took a third of the screen to show one or two rows, and cards parked beside the camera were noise. Uncapped processing let a fast scanner start many identifications at once; on a phone they starved each other and the fuses fired on captures that had only been waiting.
+
+**Implications:**
+- Measured on the real route (`tests/browser/scanLayout.mts`, fake camera, 12 scans in the tray):
+
+  | Size | Camera before (12-05 list) | Camera now | Tray |
+  |---|---|---|---|
+  | 428×781 | 275×250 | 428×428 | 110 |
+  | 428×845 | 347×314 | 428×428 | 110 |
+  | 390×664 | 142×133 | 390×381 | 110 |
+  | 390×844 | 346×313 | 390×390 | 110 |
+  | 844×390 (sideways) | 74 tall | 200×200 | beside the camera |
+
+  The "before" column is main before #442; #442's own measurements with the list (428×781: 255×233) are the floor the suite now asserts against.
+
+- Reviewing rows during a scan is now one tap per card (open its sheet) instead of reading a list; the full list review is the Verify step.
+- Scanning faster than two identifications at a time builds a visible queue rather than slowing every card down.
+- `IncomingStack` (the cards parked beside the camera) is no longer rendered on the scan route; `CameraStage` still accepts it for the manual motion fixture.
 
 ## 2026-12-06 — Swipe is the default verify view; capture vs match side by side
 **Decided by:** Chey (owner request), implemented by Claude Opus 5.5 on behalf of @cheyras
@@ -29012,6 +29224,24 @@ numbers magnified in both "see, these are the same".
   catalog region).
 - Browser check: `tests/browser/scanVerifySwipe.mts` drives every action from
   swipe at four iPhone Safari sizes and screenshots each state.
+
+**Review round (PR #446):**
+- A card the reader picked (`namedBy: 'reader'`) is no longer renamed by a
+  late machine answer, confirmed or not (`feed.acceptsLateCorrection`). Change
+  in swipe still does not confirm; Confirm is its own step.
+- Swipe walks the feed (scan order, edited in place), never the sorted list
+  view, so a tie on the capture clock cannot reorder the walk after a rename.
+- The callout is a real inset: the number line alone, enlarged about 2x on the
+  capture (which keeps the quad's vertical slack) and 2.5-3.5x on the catalog,
+  in the corner. The images are width-bound side by side, so on a tall phone
+  the spare height shows the two numbers enlarged again, instead of a band of
+  nothing above the card.
+- Orientation: `rectify.ts` warps a card lying sideways or upside down as it
+  lies, and nothing records which. Where there is no read (a read off the number
+  rows means it was upright), the capture offers a quarter-turn control; the
+  turn applies to the image and the crop follows it (`compare.turnTransform`).
+- The image ladder resets when the row's card changes and skips a failed URL
+  once, and the direct Storage URL is requested CORS-mode, as `CardImage` does.
 
 ## 2026-12-06 — The service worker loads pages from the network first and checks for updates while open
 **Decided by:** Chey (the owner reported that the app never updates in the Tack browser); built by Claude Opus 5.5
